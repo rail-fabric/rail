@@ -1,11 +1,11 @@
 # SPEC-000 — Rail Threat Model, Budgets, and CI Enforcement Architecture
 
 - **Spec ID:** SPEC-000
-- **Status:** DRAFT — AWAITING HUMAN APPROVAL
-- **Version:** 0.1.0-draft
+- **Status:** FROZEN
+- **Version:** 1.0.0
 - **Date:** 2026-12-23
 - **Governing parent:** NONE (initial specification)
-- **Freeze rule:** This document is not frozen and confers no implementation authority. A human must approve it before it is marked `FROZEN` with a content hash. Until then, no runtime implementation code may be written.
+- **Freeze rule:** Frozen on 2026-12-23 by explicit human approval recorded in `specs/gates/LEDGER.md` under GATE-0002. The frozen content hash is recorded in RESULT-0002. Any change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN` (machine-checked with assumptions listed), `MEASURED` (reproduced with command and environment), `PUBLISHED` (cited source, not reproduced), `UNVERIFIED` (reasoning or design target, not yet demonstrated). Budgets in §3 and scores in Appendix A are `UNVERIFIED` until Gate 4 evidence exists.
 
@@ -485,7 +485,7 @@ Model checking and fuzzing are bounded. A bounded pass is not a universal proof;
 - Algorithm identifiers come from IANA registries (COSE Algorithms, COSE Receipts VDS). A new algorithm requires a new spec amendment, dual-verification period, and retention of old public keys for the audit period.
 - Ledger format version 1 is fixed for this repository. A future ledger format change requires a migration entry that preserves the prior chain and verifies both chains during transition.
 - Old receipts remain verifiable offline with the checkpoint and keys valid at signing time. Revocation of a key does not retroactively invalidate receipts unless a signed compromise statement says so.
-- After human approval, `SPEC-000` is marked `FROZEN` with its content hash. Any change to scope, threat model, budgets, or layouts requires a new gate, Gate 1/2 rerun, and a new frozen hash. The first implementation change must reference the frozen hash and implement the gatekeeper in §5.8 before other runtime code.
+- `SPEC-000` was marked `FROZEN` on 2026-12-23 with its content hash recorded in `specs/gates/LEDGER.md`. Any change to scope, threat model, budgets, or layouts requires a new gate, Gate 1/2 rerun, and a new frozen hash. The first implementation change references the frozen hash and implements the gatekeeper in §5.8 before other runtime code.
 
 ## Appendix A — Gate 1 research record and architecture comparison
 
@@ -571,6 +571,6 @@ Why the alternatives lose on the weighted criteria:
 
 ## Appendix C — Approval status
 
-- Human approval: **PENDING**
-- Approval must be recorded before changing status to `FROZEN` and recording the freeze hash in `specs/gates/LEDGER.md`.
-- Until approval, only governance documentation, research, and this draft may change; runtime implementation code is prohibited.
+- Human approval: **APPROVED** by the human reviewer on 2026-12-23 for draft content `sha256:8c07f229da92bf2666beb1c75f16a939f75c9855688519e0a53a9c42572a3804`.
+- Freeze status: **FROZEN** in `GATE-0002`; the frozen content hash is recorded in `RESULT-0002`.
+- Scope of authorization: the gatekeeper in §5.8 is the first engineering change and must be specified in a frozen `SPEC-001` before implementation; other runtime code remains prohibited.

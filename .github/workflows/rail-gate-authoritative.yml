@@ -1,0 +1,70 @@
+name: Rail Gate Authoritative
+
+on:
+  workflow_run:
+    workflows: ["Rail Gate PR"]
+    types: [completed]
+
+permissions:
+  contents: read
+  statuses: write
+  pull-requests: read
+
+jobs:
+  authoritative:
+    name: rail-gate-authoritative
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out trusted default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: trusted
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: trusted/tools/rail-gate/go.mod
+          cache: false
+      - name: Build trusted verifier from default branch
+        working-directory: trusted
+        run: go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail-gate" ./tools/rail-gate
+      - name: Fetch candidate commit as data
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          BASE_SHA: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
+          BASE_REF: ${{ github.event.workflow_run.pull_requests[0].base.ref }}
+        run: |
+          set -euo pipefail
+          case "$PR_NUMBER" in ''|*[!0-9]*) echo "invalid PR number"; exit 1;; esac
+          case "$HEAD_SHA" in ''|*[!0-9a-f]*) echo "invalid head sha"; exit 1;; esac
+          case "$BASE_SHA" in ''|*[!0-9a-f]*) echo "invalid base sha"; exit 1;; esac
+          case "$BASE_REF" in ''|-*|*[!A-Za-z0-9._/-]*) echo "invalid base ref"; exit 1;; esac
+          git check-ref-format "refs/heads/${BASE_REF}" >/dev/null
+          git init --quiet candidate
+          git -C candidate remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="$AUTH"
+          git -C candidate fetch --no-tags origin "+refs/pull/${PR_NUMBER}/head:refs/rail/head"
+          test "$(git -C candidate rev-parse refs/rail/head)" = "$HEAD_SHA"
+          git -C candidate fetch --no-tags origin "refs/heads/${BASE_REF}:refs/rail/base"
+          test "$(git -C candidate rev-parse refs/rail/base)" = "$BASE_SHA"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH
+      - name: Verify candidate with trusted verifier
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          BASE_SHA: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
+        run: |
+          set +e
+          "$RUNNER_TEMP/rail-gate" verify --repo candidate --base "$BASE_SHA" --head "$HEAD_SHA" --json > "$RUNNER_TEMP/verdict.json"
+          code=$?
+          if [ "$code" -eq 0 ]; then state=success; else state=failure; fi
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" -f state="$state" -f context="rail-gate/authoritative" -f description="rail-gate verify exit $code" >/dev/null
+          cat "$RUNNER_TEMP/verdict.json"
+          exit "$code"

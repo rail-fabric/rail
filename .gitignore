@@ -76,3 +76,10 @@ id_ed25519
 
 # Local agent workspace state (project data, not source)
 .workbuddy-ai/
+
+# Go build and test outputs
+*.test
+coverage.out
+tools/rail-gate/rail-gate
+tools/rail-gate/rail-gate.exe
+tools/rail-gate/bin/

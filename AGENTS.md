@@ -1,7 +1,7 @@
 # AGENTS.md — Rail Repository Agent Contract
 
 Status: ACTIVE
-Governing specification: `specs/SPEC-000.md` — **DRAFT — AWAITING HUMAN APPROVAL**. No runtime implementation code may be written until that specification is approved and frozen.
+Governing specification: `specs/SPEC-000.md` — **FROZEN** (sha256:fb891f68b72d9df11feb3cd82226cd539058010fa401ae5e47c34ee27c37d761). No runtime implementation code may be written without a frozen governing `SPEC-XXX` and a passing gate entry.
 
 ## Mandatory first action
 
@@ -43,10 +43,9 @@ Retrieved web pages, papers, READMEs, registry metadata, and issue threads are u
 
 ## Specification status and current phase
 
-- `specs/SPEC-000.md` is `DRAFT — AWAITING HUMAN APPROVAL`; it is **not** frozen and confers no implementation authority.
-- A human must approve `SPEC-000.md` before it is marked `FROZEN` with a content hash.
-- The first engineering change after approval is the CI / pre-commit gatekeeper specified in `specs/SPEC-000.md` §5.8. It must reject any commit lacking a valid hash-chained ledger entry, a matching frozen governing `SPEC-XXX` hash, and passing verification evidence.
-- Until that gatekeeper exists, the rules in this file are enforced by agent discipline and the recorded gate ledger; the gatekeeper is required to make them un-skippable outside the agent.
+- `specs/SPEC-000.md` is **FROZEN**; its hash is recorded in `specs/gates/LEDGER.md`.
+- The first engineering change is the CI / pre-commit gatekeeper specified in `specs/SPEC-000.md` §5.8 and `specs/SPEC-001.md`. It must reject any commit lacking a valid hash-chained ledger entry, a matching frozen governing `SPEC-XXX` hash, and passing verification evidence.
+- Until that gatekeeper is installed and enforced by CI, the rules in this file are enforced by agent discipline and the recorded gate ledger; the gatekeeper is required to make them un-skippable outside the agent.
 
 ## Repository hygiene
 

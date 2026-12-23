@@ -1,0 +1,35 @@
+name: Rail Gate PR
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  advisory:
+    name: rail-gate-advisory
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out pull request head (advisory only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: tools/rail-gate/go.mod
+          cache: false
+      - name: Build advisory verifier from pull request
+        run: go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail-gate" ./tools/rail-gate
+      - name: Run advisory verification
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          case "$BASE_SHA" in ''|*[!0-9a-f]*) echo "invalid base sha"; exit 1;; esac
+          case "$HEAD_SHA" in ''|*[!0-9a-f]*) echo "invalid head sha"; exit 1;; esac
+          "$RUNNER_TEMP/rail-gate" verify --repo "$GITHUB_WORKSPACE" --base "$BASE_SHA" --head "$HEAD_SHA" --json
