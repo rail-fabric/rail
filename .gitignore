@@ -1,0 +1,78 @@
+# Operating system clutter
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+System Volume Information/
+
+# Editor and IDE state
+.vscode/
+.idea/
+*.swp
+*.swo
+*.iml
+*~
+
+# Build outputs and dependency trees
+target/
+dist/
+build/
+out/
+node_modules/
+vendor/
+coverage/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.class
+*.wasm
+*.rlib
+*.rmeta
+
+# Language caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+.pnpm-store/
+.npm/
+.yarn/cache/
+
+# Temporary and recovery files
+*.tmp
+*.temp
+*.log
+*.bak
+*.orig
+*.rej
+*.part
+.cache/
+tmp/
+.tmp/
+
+# Local secrets and credentials (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+id_rsa
+id_ed25519
+.aws/
+.ssh/
+
+# Local agent workspace state (project data, not source)
+.workbuddy-ai/
