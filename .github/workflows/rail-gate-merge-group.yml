@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: 2026 Rail Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+name: Rail Gate Merge Group
+
+on:
+  merge_group:
+
+permissions:
+  contents: read
+  statuses: write
+  pull-requests: read
+
+jobs:
+  rail-gate-merge-group:
+    name: rail-gate-merge-group
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out trusted default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: trusted/tools/rail-gate/go.mod
+          cache: false
+      - name: Build trusted verifier
+        working-directory: trusted
+        run: go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail-gate" ./tools/rail-gate
+      - name: Check out merge group as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify queued pull request head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$MERGE_SHA" in ''|*[!0-9a-f]*) echo "invalid merge sha"; exit 1;; esac
+          cd candidate
+          test "$(git rev-parse HEAD)" = "$MERGE_SHA"
+          BASE="$(git rev-parse HEAD^1)"
+          PR_HEAD="$(git rev-parse HEAD^2)"
+          set +e
+          "$RUNNER_TEMP/rail-gate" verify --repo . --base "$BASE" --head "$PR_HEAD" --json > "$RUNNER_TEMP/verdict.json"
+          code=$?
+          if [ "$code" -eq 0 ]; then state=success; else state=failure; fi
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/${MERGE_SHA}" -f state="$state" -f context="rail-gate/authoritative" -f description="rail-gate merge-group verify exit $code" >/dev/null
+          cat "$RUNNER_TEMP/verdict.json"
+          exit "$code"

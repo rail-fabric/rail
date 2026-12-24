@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Rail Contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package core
 
 // ReasonCode is the stable u16 reason code carried in DecisionResponse and

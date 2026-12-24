@@ -1,0 +1,13 @@
+# Rail code owners. Team handles are declarative distribution identities and
+# must be confirmed by a human repository administrator before publication.
+* @rail-fabric/maintainers
+/core/ @rail-fabric/core-maintainers
+/specs/ @rail-fabric/governance-maintainers
+/tools/ @rail-fabric/tooling-maintainers
+/packages/ @rail-fabric/sdk-maintainers
+/.github/ @rail-fabric/security-maintainers
+/LICENSE @rail-fabric/governance-maintainers
+/LICENSE-APACHE-2.0 @rail-fabric/governance-maintainers
+/NOTICE @rail-fabric/governance-maintainers
+/CLA.md @rail-fabric/governance-maintainers
+/DCO.txt @rail-fabric/governance-maintainers

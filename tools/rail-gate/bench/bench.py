@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Rail Contributors
+# SPDX-License-Identifier: Apache-2.0
+
 """B11 benchmark harness for rail-gate.
 
 Builds a synthetic repository with 1,000 changed files, a ~10 MiB ledger and

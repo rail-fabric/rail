@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Rail Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "rail-wire"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Strict wire-format codec for Rail durable receipt WAL frames (SPEC-003)"
+repository = "https://github.com/rail-fabric/rail"
+readme = "README.md"
+keywords = ["rail", "wal", "wire-format", "verification"]
+categories = ["encoding", "no-std"]
+include = [
+    "src/**",
+    "tests/**",
+    "Cargo.toml",
+    "Cargo.lock",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+]
+
+[lib]
+name = "rail_wire"
+path = "src/lib.rs"
+
+[dependencies]
+sha2 = "=0.11.3"

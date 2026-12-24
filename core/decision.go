@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Rail Contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package core
 
 // Decide is the pure deterministic Decision Kernel (SPEC-002 §3.3, §4.1).

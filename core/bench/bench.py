@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Rail Contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """Cold-process B7 verification benchmark harness for rail-bench.
 
 Runs `rail-bench verify` in a fresh process, captures its JSON report, wall

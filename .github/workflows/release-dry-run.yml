@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: 2026 Rail Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+name: Rail Release Dry Run
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  ci-release-dry-run:
+    name: ci-release-dry-run
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.x'
+          package-manager-cache: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.90.0
+      - name: Check tool versions
+        run: |
+          set -euo pipefail
+          node -e "const v=process.versions.node.split('.').map(Number); if (v[0]<22 || (v[0]===22 && v[1]<14)) process.exit(1)"
+          cargo --version
+          npm --version
+      - name: Run offline package dry-runs and consumer smoke test
+        run: |
+          set -euo pipefail
+          cd tools/release-check
+          go test ./... -count=1
+          go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail-release-check" .
+          "$RUNNER_TEMP/rail-release-check" package --repo "$GITHUB_WORKSPACE" --json

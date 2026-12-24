@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Rail Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+name: Rail Benchmark Diff
+
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  ci-benchmark-diff:
+    name: ci-benchmark-diff
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - name: Compare candidate against base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          case "$BASE_SHA" in ''|*[!0-9a-f]*) echo "invalid base sha"; exit 1;; esac
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          (cd "$RUNNER_TEMP/base/core" && go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail-bench-base" ./cmd/rail-bench)
+          (cd core && go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail-bench-head" ./cmd/rail-bench)
+          mkdir -p "$RUNNER_TEMP/bench"
+          for i in 1 2 3; do
+            "$RUNNER_TEMP/rail-bench-base" decision -rate 5000 -duration 3 -burst-rate 10000 -burst-duration 1 -tight-ops 2000000 > "$RUNNER_TEMP/bench/base-$i.json"
+            "$RUNNER_TEMP/rail-bench-head" decision -rate 5000 -duration 3 -burst-rate 10000 -burst-duration 1 -tight-ops 2000000 > "$RUNNER_TEMP/bench/head-$i.json"
+          done
+          cd tools/release-check
+          go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail-release-check" .
+          "$RUNNER_TEMP/rail-release-check" benchdiff \
+            --baseline "$RUNNER_TEMP/bench/base-1.json,$RUNNER_TEMP/bench/base-2.json,$RUNNER_TEMP/bench/base-3.json" \
+            --candidate "$RUNNER_TEMP/bench/head-1.json,$RUNNER_TEMP/bench/head-2.json,$RUNNER_TEMP/bench/head-3.json" \
+            --json
