@@ -1,0 +1,346 @@
+// SPDX-FileCopyrightText: 2026 Rail Contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Package policyfile compiles human-readable rail.toml and rail.json policy
+// sources deterministically into SPEC-002 canonical binary policy bytes
+// (SPEC-006 §3.1). Parsing is bounded, pure, and panic-free on untrusted input.
+package policyfile
+
+import (
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"rail/core"
+)
+
+// Limits (SPEC-006 §3.1).
+const (
+	MaxSourceBytes  = 65536
+	MaxSourceLines  = 4096
+	MaxSourceLine   = 1024
+	MaxKeyLen       = 64
+	MaxLabelBytes   = 128
+	MaxNestingDepth = 4
+)
+
+// Diagnostic codes.
+const (
+	CodeTooLarge     = "POLICY_TOO_LARGE"
+	CodeSyntax       = "POLICY_SYNTAX"
+	CodeDuplicateKey = "POLICY_DUPLICATE_KEY"
+	CodeUnknownKey   = "POLICY_UNKNOWN_KEY"
+	CodeField        = "POLICY_FIELD"
+	CodeRange        = "POLICY_RANGE"
+	CodeTooManyRules = "POLICY_TOO_MANY_RULES"
+)
+
+// Diagnostic is a single compiler error with 1-based line and column.
+type Diagnostic struct {
+	Line    int    `json:"line"`
+	Column  int    `json:"column"`
+	Field   string `json:"field,omitempty"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// RuleInfo carries display-only metadata aligned with compiled rules.
+type RuleInfo struct {
+	ResourceID uint64 `json:"resource_id"`
+	Label      string `json:"label,omitempty"`
+}
+
+// Result is the deterministic output of a compile.
+type Result struct {
+	Policy      []byte       `json:"-"`
+	PolicyHash  [32]byte     `json:"-"`
+	RuleCount   int          `json:"rule_count"`
+	Rules       []RuleInfo   `json:"-"`
+	Diagnostics []Diagnostic `json:"diagnostics,omitempty"`
+}
+
+// Op names mapped to SPEC-002 opcode bits.
+var opBits = map[string]uint16{
+	"read":               0x0002,
+	"authorize_mutation": 0x0001,
+	"escrow_release":     0x0004,
+}
+
+// OpNames lists the accepted op names in stable order.
+func OpNames() []string { return []string{"read", "authorize_mutation", "escrow_release"} }
+
+// OpMask converts op names to a bitmask; ok is false on any unknown name.
+func OpMask(names []string) (uint16, bool) {
+	var mask uint16
+	for _, n := range names {
+		bit, ok := opBits[n]
+		if !ok {
+			return 0, false
+		}
+		mask |= bit
+	}
+	return mask, true
+}
+
+// OpNameOf returns the canonical op name for a single-bit mask.
+func OpNameOf(mask uint16) string {
+	switch mask {
+	case 0x0001:
+		return "authorize_mutation"
+	case 0x0002:
+		return "read"
+	case 0x0004:
+		return "escrow_release"
+	default:
+		return ""
+	}
+}
+
+// field presence bits.
+const (
+	pfPolicyEpoch = 1 << iota
+	pfAuthorityEpoch
+	pfMinPolicyEpoch
+	pfLeaseTTL
+	pfMaxEscrowTicks
+	pfDefaultOps
+)
+
+const (
+	rfResourceID = 1 << iota
+	rfOps
+	rfMaxAmount
+	rfSpendLimit
+	rfRateLimit
+	rfEscrowThreshold
+	rfRequireEscrow
+	rfLabel
+)
+
+type rawRule struct {
+	resourceID      uint64
+	ops             uint16
+	maxAmount       int64
+	spendLimit      int64
+	rateLimit       uint64
+	escrowThreshold int64
+	requireEscrow   bool
+	label           string
+	seen            uint32
+	line, col       int
+	idLine, idCol   int
+	esLine, esCol   int
+}
+
+type rawPolicy struct {
+	policyEpoch     uint64
+	authorityEpoch  uint64
+	minPolicyEpoch  uint64
+	leaseTTL        uint64
+	maxEscrowTicks  uint64
+	defaultOps      uint16
+	seen            uint32
+	rules           []rawRule
+	line, col       int
+	minLine, minCol int
+}
+
+// CompileTOML compiles a strict-subset TOML policy source.
+func CompileTOML(src []byte) Result {
+	if r, bad := precheck(src); bad {
+		return r
+	}
+	p := &tomlParser{src: src}
+	p.parse()
+	if len(p.diags) > 0 {
+		return diagResult(p.diags)
+	}
+	return compileRaw(p.raw)
+}
+
+// CompileJSON compiles a strict-subset JSON policy source.
+func CompileJSON(src []byte) Result {
+	if r, bad := precheck(src); bad {
+		return r
+	}
+	p := &jsonParser{src: src, line: 1, col: 1}
+	p.parse()
+	if len(p.diags) > 0 {
+		return diagResult(p.diags)
+	}
+	return compileRaw(p.raw)
+}
+
+// CompileAuto selects JSON for .json names or leading '{', TOML otherwise.
+func CompileAuto(name string, src []byte) Result {
+	trimmed := strings.TrimLeft(string(src), " \t\r\n")
+	if strings.HasSuffix(strings.ToLower(name), ".json") || strings.HasPrefix(trimmed, "{") {
+		return CompileJSON(src)
+	}
+	return CompileTOML(src)
+}
+
+func precheck(src []byte) (Result, bool) {
+	if len(src) > MaxSourceBytes {
+		return diagResult([]Diagnostic{{Line: 0, Column: 0, Code: CodeTooLarge, Message: "policy source exceeds 65536 bytes"}}), true
+	}
+	if !utf8.Valid(src) {
+		line, col := 1, 1
+		for i := 0; i < len(src); {
+			r, size := utf8.DecodeRune(src[i:])
+			if r == utf8.RuneError && size == 1 {
+				line, col = offsetLineCol(src, i)
+				break
+			}
+			i += size
+		}
+		return diagResult([]Diagnostic{{Line: line, Column: col, Code: CodeSyntax, Message: "invalid UTF-8"}}), true
+	}
+	return Result{}, false
+}
+
+func offsetLineCol(src []byte, off int) (int, int) {
+	line, col := 1, 1
+	for i := 0; i < off && i < len(src); i++ {
+		if src[i] == '\n' {
+			line++
+			col = 1
+		} else {
+			col++
+		}
+	}
+	return line, col
+}
+
+func diagResult(diags []Diagnostic) Result {
+	sort.SliceStable(diags, func(i, j int) bool {
+		if diags[i].Line != diags[j].Line {
+			return diags[i].Line < diags[j].Line
+		}
+		return diags[i].Column < diags[j].Column
+	})
+	return Result{Diagnostics: diags}
+}
+
+func compileRaw(raw rawPolicy) Result {
+	var diags []Diagnostic
+	add := func(line, col int, field, code, msg string) {
+		diags = append(diags, Diagnostic{Line: line, Column: col, Field: field, Code: code, Message: msg})
+	}
+	// Required top-level fields.
+	if raw.seen&pfPolicyEpoch == 0 {
+		add(1, 1, "policy_epoch", CodeField, "missing required key")
+	}
+	if raw.seen&pfAuthorityEpoch == 0 {
+		add(1, 1, "authority_epoch", CodeField, "missing required key")
+	}
+	if raw.seen&pfDefaultOps == 0 {
+		add(1, 1, "default_allowed_ops", CodeField, "missing required key")
+	}
+	if raw.seen&pfMinPolicyEpoch == 0 {
+		raw.minPolicyEpoch = raw.policyEpoch
+	} else if raw.minPolicyEpoch > raw.policyEpoch {
+		line, col := raw.minLine, raw.minCol
+		if line == 0 {
+			line, col = 1, 1
+		}
+		add(line, col, "min_policy_epoch", CodeRange, "min_policy_epoch exceeds policy_epoch")
+	}
+	// Per-rule required fields and cross-field bounds.
+	for i := range raw.rules {
+		r := &raw.rules[i]
+		field := func(name string) string {
+			return "rules[" + itoa(i) + "]." + name
+		}
+		if r.seen&rfResourceID == 0 {
+			add(r.line, r.col, field("resource_id"), CodeField, "missing required key")
+		}
+		if r.seen&rfOps == 0 {
+			add(r.line, r.col, field("ops"), CodeField, "missing required key")
+		}
+		if r.seen&rfMaxAmount == 0 {
+			add(r.line, r.col, field("max_amount_minor"), CodeField, "missing required key")
+		}
+		if r.seen&rfSpendLimit == 0 {
+			add(r.line, r.col, field("spend_limit_minor"), CodeField, "missing required key")
+		}
+		if r.seen&rfEscrowThreshold != 0 && r.escrowThreshold > r.maxAmount {
+			add(r.esLine, r.esCol, field("escrow_threshold_minor"), CodeRange, "escrow_threshold_minor exceeds max_amount_minor")
+		}
+	}
+	if len(diags) > 0 {
+		return diagResult(diags)
+	}
+	// Sort rules ascending by resource_id and reject duplicates.
+	order := make([]int, len(raw.rules))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		return raw.rules[order[i]].resourceID < raw.rules[order[j]].resourceID
+	})
+	for i := 1; i < len(order); i++ {
+		if raw.rules[order[i]].resourceID == raw.rules[order[i-1]].resourceID {
+			r := &raw.rules[order[i]]
+			line, col := r.idLine, r.idCol
+			if line == 0 {
+				line, col = r.line, r.col
+			}
+			add(line, col, "rules["+itoa(order[i])+"].resource_id", CodeDuplicateKey, "duplicate resource_id")
+		}
+	}
+	if len(diags) > 0 {
+		return diagResult(diags)
+	}
+	rules := make([]core.PolicyRule, len(order))
+	infos := make([]RuleInfo, len(order))
+	for i, idx := range order {
+		r := &raw.rules[idx]
+		flags := uint16(0)
+		if r.requireEscrow {
+			flags |= core.PolicyRuleFlagRequireEscrow
+		}
+		rules[i] = core.PolicyRule{
+			ResourceID:           r.resourceID,
+			AllowedOps:           r.ops,
+			Flags:                flags,
+			MaxAmountMinor:       r.maxAmount,
+			SpendLimitMinor:      r.spendLimit,
+			RateLimit:            r.rateLimit,
+			EscrowThresholdMinor: r.escrowThreshold,
+		}
+		infos[i] = RuleInfo{ResourceID: r.resourceID, Label: r.label}
+	}
+	out, berr := core.BuildPolicy(raw.policyEpoch, raw.authorityEpoch, raw.minPolicyEpoch,
+		raw.leaseTTL, raw.maxEscrowTicks, raw.defaultOps, rules)
+	if berr != nil {
+		return diagResult([]Diagnostic{{Line: 1, Column: 1, Code: CodeRange, Message: "policy build rejected"}})
+	}
+	parsed, perr := core.ParsePolicy(out)
+	if perr != nil {
+		return diagResult([]Diagnostic{{Line: 1, Column: 1, Code: CodeRange, Message: "compiled policy failed validation"}})
+	}
+	return Result{
+		Policy:     out,
+		PolicyHash: core.PolicyHash(out),
+		RuleCount:  parsed.RuleCount,
+		Rules:      infos,
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	if n < 0 {
+		return "-" + itoa(-n)
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}

@@ -1,7 +1,7 @@
 {
   "name": "@rail-fabric/sdk",
   "version": "0.1.0",
-  "description": "Zero-dependency Rail verification and custodian IPC SDK for JavaScript and TypeScript (SPEC-005)",
+  "description": "Zero-dependency Rail verification, custodian IPC, and egress SDK for JavaScript and TypeScript (SPEC-005, SPEC-006)",
   "license": "Apache-2.0",
   "type": "module",
   "repository": {

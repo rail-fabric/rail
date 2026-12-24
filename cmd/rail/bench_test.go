@@ -86,3 +86,55 @@ func BenchmarkVerifyEntryCLI(b *testing.B) {
 		}
 	}
 }
+
+func benchPolicyFile(b *testing.B) string {
+	b.Helper()
+	dir := b.TempDir()
+	path := filepath.Join(dir, "rail.toml")
+	if err := os.WriteFile(path, []byte(initStarterTOML), 0o600); err != nil {
+		b.Fatal(err)
+	}
+	return path
+}
+
+func BenchmarkPolicyCompileCLI(b *testing.B) {
+	path := benchPolicyFile(b)
+	args := []string{"policy", "compile", "--file", path, "--json"}
+	restore := silenceStdout(b)
+	defer restore()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if code := run(args); code != exitOK {
+			b.Fatalf("policy compile exit %d", code)
+		}
+	}
+}
+
+func BenchmarkPolicyExplainCLI(b *testing.B) {
+	path := benchPolicyFile(b)
+	args := []string{"policy", "explain", "--file", path, "--resource", "1", "--op", "authorize_mutation", "--amount", "100", "--json"}
+	restore := silenceStdout(b)
+	defer restore()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if code := run(args); code != exitOK {
+			b.Fatalf("policy explain exit %d", code)
+		}
+	}
+}
+
+func BenchmarkVerifyReceiptPrettyCLI(b *testing.B) {
+	receiptFile, entryFile, pubHex := benchReceiptFixture(b)
+	args := []string{"verify", "receipt", "--receipt", receiptFile, "--entry", entryFile, "--pub", pubHex, "--pretty"}
+	restore := silenceStdout(b)
+	defer restore()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if code := run(args); code != exitOK {
+			b.Fatalf("verify receipt pretty exit %d", code)
+		}
+	}
+}

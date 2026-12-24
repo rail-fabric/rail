@@ -1,0 +1,215 @@
+// SPDX-FileCopyrightText: 2026 Rail Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"rail/core"
+	"rail/core/policyfile"
+)
+
+const initStarterTOML = `# Rail starter policy (SPEC-006). Edit and run ` + "`rail policy compile --file rail.toml`" + `.
+# Every key below is validated; unknown or duplicate keys are rejected.
+policy_epoch = 1
+authority_epoch = 1
+min_policy_epoch = 1
+# Lease lifetime and maximum escrow hold in logical milliseconds.
+lease_ttl = 5000
+max_escrow_ticks = 900000
+# Global op mask; each rule is ANDed with this list. There is no implicit allow.
+default_allowed_ops = ["read", "authorize_mutation", "escrow_release"]
+
+[[rules]]
+# Resource 1 is the starter resource used by ` + "`rail exec`" + ` launch authorization.
+resource_id = 1
+ops = ["read", "authorize_mutation", "escrow_release"]
+# Amounts are in minor currency units (for example cents).
+max_amount_minor = 1000
+spend_limit_minor = 5000
+rate_limit = 100
+# Amounts at or above this threshold are held in escrow until ` + "`rail approve`" + `.
+escrow_threshold_minor = 500
+require_escrow = false
+label = "starter"
+`
+
+type initOutput struct {
+	Initialized bool     `json:"initialized"`
+	Dir         string   `json:"dir"`
+	Files       []string `json:"files"`
+	PolicyHash  string   `json:"policy_hash"`
+	WorkloadID  string   `json:"workload_id"`
+	Next        []string `json:"next"`
+}
+
+func nonZeroID(sum [32]byte) [16]byte {
+	var id [16]byte
+	copy(id[:], sum[:16])
+	if isZero16(id) {
+		id[0] = 1
+	}
+	return id
+}
+
+func runInit(args []string) int {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	dir := fs.String("dir", ".", "workspace directory")
+	force := fs.Bool("force", false, "overwrite starter files (keys are preserved)")
+	jsonOut := fs.Bool("json", false, "emit JSON")
+	if ok, code := parse(fs, args); !ok {
+		return code
+	}
+	base := *dir
+	if base == "" {
+		base = "."
+	}
+	if fi, err := os.Stat(base); err == nil && !fi.IsDir() {
+		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": target is not a directory")
+		return exitUsage
+	}
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		fmt.Fprintln(os.Stderr, "IO_ERROR: cannot create workspace directory")
+		return exitUsage
+	}
+	// Refuse before any write when a target exists and --force is absent.
+	existingTargets := []string{"rail.toml", "rail.workspace.json", "rail.secret", filepath.Join(".rail", "approver.key")}
+	if !*force {
+		for _, rel := range existingTargets {
+			if _, err := os.Stat(filepath.Join(base, rel)); err == nil {
+				if *jsonOut {
+					emitJSON(map[string]any{"initialized": false, "error": "FILE_EXISTS: " + sanitizeTerminal(rel)})
+				}
+				fmt.Fprintln(os.Stderr, "FILE_EXISTS: "+sanitizeTerminal(rel)+" already exists (use --force to overwrite)")
+				return exitVerify
+			}
+		}
+	}
+	// Approver key: generate once and preserve across --force.
+	approverKeyPath := filepath.Join(base, ".rail", "approver.key")
+	approverPriv, approverPub, kerr := ensureHexKey(approverKeyPath)
+	if kerr != nil {
+		fmt.Fprintln(os.Stderr, kerr.Code+": "+kerr.Detail)
+		return exitUsage
+	}
+	_ = approverPriv
+	var approverHash [32]byte
+	{
+		h := sha256.New()
+		h.Write([]byte("RAIL-INIT-APPROVER-V1"))
+		h.Write(approverPub)
+		copy(approverHash[:], h.Sum(nil))
+	}
+	approverID := nonZeroID(approverHash)
+	workloadID := nonZeroID(sha256.Sum256(append([]byte("RAIL-INIT-WORKLOAD-V1"), approverPub...)))
+	cfg := workspaceConfig{
+		Version:         1,
+		WorkloadID:      hex.EncodeToString(workloadID[:]),
+		Policy:          "rail.toml",
+		SecretFile:      "rail.secret",
+		HeaderName:      "X-API-Key",
+		Prefix:          "Bearer ",
+		Hosts:           []string{"api.example.com"},
+		ReceiptsDir:     ".rail/receipts",
+		PendingDir:      ".rail/pending",
+		ApproverKeyFile: ".rail/approver.key",
+		ApproverPubFile: ".rail/approver.pub",
+		ApproverID:      hex.EncodeToString(approverID[:]),
+		ResourceID:      1,
+		AmountMinor:     0,
+	}
+	cfgBytes, jerr := json.MarshalIndent(cfg, "", "  ")
+	if jerr != nil {
+		fmt.Fprintln(os.Stderr, "IO_ERROR: workspace config encode failed")
+		return exitUsage
+	}
+	cfgBytes = append(cfgBytes, '\n')
+	files := []string{}
+	writeIf := func(rel string, data []byte, perm os.FileMode) bool {
+		path := filepath.Join(base, rel)
+		if !*force {
+			if _, err := os.Stat(path); err == nil {
+				return true
+			}
+		}
+		if err := writeFileAtomic(path, data, perm); err != nil {
+			fmt.Fprintln(os.Stderr, "IO_ERROR: cannot write "+sanitizeTerminal(rel))
+			return false
+		}
+		files = append(files, filepath.ToSlash(rel))
+		return true
+	}
+	if !writeIf("rail.toml", []byte(initStarterTOML), 0o644) {
+		return exitUsage
+	}
+	if !writeIf("rail.workspace.json", cfgBytes, 0o644) {
+		return exitUsage
+	}
+	secretPath := filepath.Join(base, "rail.secret")
+	if _, err := os.Stat(secretPath); os.IsNotExist(err) {
+		token := make([]byte, 32)
+		if _, rerr := rand.Read(token); rerr != nil {
+			fmt.Fprintln(os.Stderr, "IO_ERROR: random source unavailable")
+			return exitUsage
+		}
+		if !writeIf("rail.secret", []byte(hex.EncodeToString(token)+"\n"), 0o600) {
+			return exitUsage
+		}
+		for i := range token {
+			token[i] = 0
+		}
+	} else {
+		files = append(files, "rail.secret")
+	}
+	if !writeIf(filepath.Join(".rail", "approver.pub"), []byte(hex.EncodeToString(approverPub)+"\n"), 0o644) {
+		return exitUsage
+	}
+	if !writeIf(filepath.Join(".rail", ".gitignore"), []byte("*\n"), 0o644) {
+		return exitUsage
+	}
+	for _, d := range []string{filepath.Join(".rail", "receipts"), filepath.Join(".rail", "pending")} {
+		if err := os.MkdirAll(filepath.Join(base, d), 0o700); err != nil {
+			fmt.Fprintln(os.Stderr, "IO_ERROR: cannot create workspace directory")
+			return exitUsage
+		}
+	}
+	compiled := policyfile.CompileTOML([]byte(initStarterTOML))
+	policyHash := ""
+	if len(compiled.Diagnostics) == 0 {
+		policyHash = hex.EncodeToString(compiled.PolicyHash[:])
+	}
+	next := []string{
+		"rail policy check --file rail.toml",
+		"rail exec -- echo hello",
+		"rail verify receipt --receipt .rail/receipts/receipt.bin --entry .rail/receipts/entry.bin --pub $(cat .rail/receipts/log.pub) --pretty",
+		"rail exec --amount 600 -- echo escrow-demo",
+	}
+	out := initOutput{
+		Initialized: true, Dir: filepath.ToSlash(base), Files: files, PolicyHash: policyHash,
+		WorkloadID: cfg.WorkloadID, Next: next,
+	}
+	if *jsonOut {
+		emitJSON(out)
+		return exitOK
+	}
+	fmt.Printf("initialized Rail workspace in %s\n", sanitizeTerminal(out.Dir))
+	for _, f := range files {
+		fmt.Printf("  created %s\n", sanitizeTerminal(f))
+	}
+	fmt.Printf("  policy_hash %s\n", policyHash)
+	fmt.Printf("  workload_id %s\n", cfg.WorkloadID)
+	fmt.Println("next:")
+	for _, n := range next {
+		fmt.Printf("  %s\n", sanitizeTerminal(n))
+	}
+	return exitOK
+}

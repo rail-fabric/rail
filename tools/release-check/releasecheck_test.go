@@ -53,6 +53,7 @@ func makeLicenseRepo(t *testing.T) string {
 		"LICENSE", "LICENSE-APACHE-2.0", "NOTICE", "LICENSES/AGPL-3.0-only.txt", "LICENSES/Apache-2.0.txt",
 		"packages/rust/rail-wire/Cargo.toml", "packages/rust/rail-wire/LICENSE",
 		"packages/rust/rail-verify/Cargo.toml", "packages/rust/rail-verify/LICENSE",
+		"packages/rust/rail-sdk/Cargo.toml", "packages/rust/rail-sdk/LICENSE",
 		"packages/npm/rail-wire/package.json", "packages/npm/rail-wire/LICENSE",
 		"packages/npm/sdk/package.json", "packages/npm/sdk/LICENSE",
 	} {
@@ -480,6 +481,7 @@ func TestPackageRepositoryDryRun(t *testing.T) {
 	for _, name := range []string{
 		"cargo_package_list", "cargo_publish_dry_run", "cargo_test",
 		"rail_verify_cargo_package_list", "rail_verify_cargo_publish_dry_run", "rail_verify_cargo_test",
+		"rail_sdk_cargo_package_list", "rail_sdk_cargo_publish_dry_run", "rail_sdk_cargo_test",
 		"npm_pack_dry_run", "npm_test", "npm_consumer_smoke",
 		"sdk_npm_pack_dry_run", "sdk_npm_test", "sdk_npm_consumer_smoke",
 	} {

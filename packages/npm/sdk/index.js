@@ -1,14 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Rail Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-import { createHash, createPublicKey, timingSafeEqual, verify as cryptoVerify } from 'node:crypto';
+import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify as cryptoVerify } from 'node:crypto';
 import net from 'node:net';
 
 export class SdkError extends Error {
-  constructor(code, detail = '') {
+  constructor(code, detail = '', reasonCode = undefined) {
     super(detail ? `${code}: ${detail}` : code);
     this.name = 'SdkError';
     this.code = code;
+    this.detail = detail;
+    if (reasonCode !== undefined) this.reasonCode = reasonCode;
+  }
+
+  toJSON() {
+    const out = { code: this.code, detail: this.detail };
+    if (this.reasonCode !== undefined) out.reasonCode = this.reasonCode;
+    return out;
   }
 }
 
@@ -1385,3 +1393,651 @@ export {
   CIP_STATUS_OK,
   CIP_STATUS_DENIED,
 };
+
+// ---------------------------------------------------------------------------
+// SPEC-006 §3.6 ergonomic helpers: reason names, canonical JSON, egress
+// codecs, and the createRail / wrapTool facade.
+// ---------------------------------------------------------------------------
+
+// Reason names mirror core/reason.go (codes 0..152). Sparse codes resolve to
+// UNKNOWN_REASON, matching core.ReasonName.
+const REASON_NAME_TABLE = [
+  [0, 'OK'], [1, 'ESCROW_REQUIRED'],
+  [100, 'MALFORMED'], [101, 'UNKNOWN_VERSION'], [102, 'UNKNOWN_KIND'],
+  [103, 'UNKNOWN_OPCODE'], [104, 'UNKNOWN_FLAG'], [105, 'RESERVED_NONZERO'],
+  [106, 'PAYLOAD_TOO_LARGE'], [107, 'ENVELOPE_TOO_LARGE'], [108, 'REQUEST_DIGEST_MISMATCH'],
+  [109, 'STALE_EPOCH'], [110, 'AUTHORITY_EPOCH_MISMATCH'], [111, 'LEASE_EXPIRED'],
+  [112, 'SEQUENCE_REPLAY'], [113, 'RESOURCE_NOT_ALLOWED'], [114, 'AMOUNT_INVALID'],
+  [115, 'SPEND_LIMIT_EXCEEDED'], [116, 'RATE_LIMIT_EXCEEDED'], [117, 'POLICY_UNAVAILABLE'],
+  [118, 'POLICY_HASH_MISMATCH'], [119, 'FENCING_REGRESSION'], [120, 'IDEMPOTENCY_CONFLICT'],
+  [121, 'ESCROW_EXPIRED'], [122, 'ESCROW_INVALID'], [123, 'ALGORITHM_UNSUPPORTED'],
+  [124, 'RECEIPT_MALFORMED'], [125, 'RECEIPT_SIGNATURE_INVALID'], [126, 'RECEIPT_ROOT_MISMATCH'],
+  [127, 'RECEIPT_PROOF_INVALID'], [128, 'CHECKPOINT_INVALID'], [129, 'CHECKPOINT_NO_QUORUM'],
+  [130, 'LOG_FORK'], [131, 'QUEUE_FULL'], [132, 'RESOURCE_EXHAUSTED'],
+  [133, 'UNSUPPORTED_SUBSTRATE'], [134, 'CUSTODIAN_DENIED'], [135, 'SECRET_NOT_FOUND'],
+  [136, 'SECRET_LEASE_EXPIRED'], [137, 'SECRET_LEASE_INVALID'], [138, 'SECRET_LEASE_REPLAYED'],
+  [139, 'ATTESTATION_INVALID'], [140, 'ATTESTATION_EXPIRED'], [141, 'ATTESTATION_REPLAYED'],
+  [142, 'SECRET_ROTATION_OVERDUE'], [143, 'EGRESS_REDIRECT_BLOCKED'], [144, 'EGRESS_HOST_DENIED'],
+  [145, 'EGRESS_REQUEST_INVALID'], [146, 'EGRESS_FAILED'], [147, 'WAL_CORRUPT'],
+  [148, 'WAL_TORN_TAIL'], [149, 'WAL_IO_ERROR'], [150, 'WITNESS_TIMEOUT'],
+  [151, 'SELFTEST_FAILED'], [152, 'SECRET_LEAK_DETECTED'],
+];
+
+export const REASON_NAMES = Object.freeze(
+  (() => {
+    const table = new Array(153).fill('UNKNOWN_REASON');
+    for (const [code, name] of REASON_NAME_TABLE) table[code] = name;
+    return table;
+  })(),
+);
+
+export function reasonName(code) {
+  if (!Number.isInteger(code) || code < 0 || code > 0xffff) {
+    throw err('INVALID_ARGUMENT', 'reason code must be an integer in 0..65535');
+  }
+  if (code < REASON_NAMES.length) return REASON_NAMES[code];
+  return 'UNKNOWN_REASON';
+}
+
+// Identifier (not a secret) of the credential registered by `rail exec`:
+// SHA-256("rail-exec-secret-v1")[:16].
+export const RAIL_EXEC_SECRET_ID = Buffer.from(
+  sha256(Buffer.from('rail-exec-secret-v1', 'ascii')).subarray(0, 16),
+);
+
+// Deterministic JSON: sorted object keys (UTF-16 code unit order), no
+// whitespace, integers only, depth bound 16.
+export function canonicalJson(value) {
+  const seen = new Set();
+  function encode(v, depth) {
+    if (v === null) return 'null';
+    const t = typeof v;
+    if (t === 'boolean') return v ? 'true' : 'false';
+    if (t === 'number') {
+      if (!Number.isFinite(v)) throw err('INVALID_ARGUMENT', 'non-finite number');
+      if (!Number.isInteger(v)) throw err('INVALID_ARGUMENT', 'non-integer number');
+      if (!Number.isSafeInteger(v)) throw err('INVALID_ARGUMENT', 'number out of safe integer range');
+      return String(v);
+    }
+    if (t === 'bigint') {
+      if (v < BigInt(Number.MIN_SAFE_INTEGER) || v > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw err('INVALID_ARGUMENT', 'bigint out of safe integer range');
+      }
+      return v.toString();
+    }
+    if (t === 'string') return JSON.stringify(v);
+    if (t === 'undefined' || t === 'function' || t === 'symbol') {
+      throw err('INVALID_ARGUMENT', 'unsupported value type');
+    }
+    if (t !== 'object') throw err('INVALID_ARGUMENT', 'unsupported value type');
+    if (depth > 16) throw err('INVALID_ARGUMENT', 'nesting depth exceeds 16');
+    if (seen.has(v)) throw err('INVALID_ARGUMENT', 'circular reference');
+    seen.add(v);
+    try {
+      if (Array.isArray(v)) {
+        const parts = new Array(v.length);
+        for (let i = 0; i < v.length; i++) parts[i] = encode(v[i], depth + 1);
+        return '[' + parts.join(',') + ']';
+      }
+      const proto = Object.getPrototypeOf(v);
+      if (proto !== Object.prototype && proto !== null) {
+        throw err('INVALID_ARGUMENT', 'unsupported object type');
+      }
+      if (Object.getOwnPropertySymbols(v).length > 0) {
+        throw err('INVALID_ARGUMENT', 'symbol keys are not supported');
+      }
+      const keys = Object.keys(v).sort();
+      const parts = new Array(keys.length);
+      for (let i = 0; i < keys.length; i++) {
+        parts[i] = JSON.stringify(keys[i]) + ':' + encode(v[keys[i]], depth + 1);
+      }
+      return '{' + parts.join(',') + '}';
+    } finally {
+      seen.delete(v);
+    }
+  }
+  return encode(value, 1);
+}
+
+const EGRESS_REQUEST_MAGIC = Buffer.from('RAILJIT1', 'ascii');
+const EGRESS_REQUEST_VERSION = 1;
+const EGRESS_REQUEST_MAX_BYTES = 65536;
+const EGRESS_RESPONSE_MAGIC = Buffer.from('RAILRSP1', 'ascii');
+const EGRESS_RESPONSE_VERSION = 1;
+const EGRESS_RESPONSE_MAX_BYTES = 65536;
+const EGRESS_MAX_HOST_LEN = 253;
+const EGRESS_MAX_PATH_LEN = 2048;
+const EGRESS_MAX_HEADERS = 64;
+const EGRESS_MAX_HEADER_NAME_LEN = 64;
+const EGRESS_MAX_HEADER_VALUE_LEN = 1024;
+const EGRESS_MAX_BODY_LEN = 65536;
+const EGRESS_METHOD_NAMES = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+const EGRESS_FORBIDDEN_REQUEST_HEADERS = new Set([
+  'host', 'authorization', 'proxy-authorization', 'cookie', 'set-cookie',
+  'content-length', 'transfer-encoding', 'connection', 'keep-alive', 'te',
+  'trailer', 'upgrade', 'proxy-connection',
+]);
+const EGRESS_FORBIDDEN_RESPONSE_HEADERS = new Set([
+  'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te',
+  'trailer', 'transfer-encoding', 'upgrade', 'www-authenticate', 'set-cookie',
+  'proxy-connection', 'content-length',
+]);
+
+function egressReqErr(detail) {
+  return err('EGRESS_REQUEST_INVALID', detail);
+}
+
+function isZero32(buf) {
+  for (let i = 0; i < 32; i++) if (buf[i] !== 0) return false;
+  return true;
+}
+
+function normalizeEgressMethod(method) {
+  if (typeof method === 'string') {
+    const idx = EGRESS_METHOD_NAMES.indexOf(method);
+    if (idx >= 0) return idx + 1;
+  }
+  if (Number.isInteger(method) && method >= 1 && method <= 5) return method;
+  throw err('INVALID_ARGUMENT', 'method must be GET, POST, PUT, PATCH, DELETE, or 1..5');
+}
+
+function validateEgressHost(host) {
+  if (typeof host !== 'string' || host.length === 0 || host.length > EGRESS_MAX_HOST_LEN) {
+    throw egressReqErr('host length');
+  }
+  if (host.includes(':') || host.includes('[') || host.includes(']')) {
+    throw err('EGRESS_HOST_DENIED', 'host ip literal');
+  }
+  for (let i = 0; i < host.length; i++) {
+    const c = host.charCodeAt(i);
+    const ok = (c >= 0x61 && c <= 0x7a) || (c >= 0x30 && c <= 0x39) || c === 0x2e || c === 0x2d;
+    if (!ok) throw egressReqErr('host character');
+  }
+  if (host[0] === '.' || host[host.length - 1] === '.' || host.includes('..')) {
+    throw egressReqErr('host labels');
+  }
+  const labels = host.split('.');
+  for (const label of labels) {
+    if (label.length === 0 || label.length > 63) throw egressReqErr('host label length');
+    if (label[0] === '-' || label[label.length - 1] === '-') throw egressReqErr('host label hyphen');
+  }
+  if (
+    host === 'localhost' || host.endsWith('.localhost') ||
+    host === 'metadata.google.internal' || host.endsWith('.metadata.google.internal')
+  ) {
+    throw err('EGRESS_HOST_DENIED', 'host metadata or localhost');
+  }
+  const last = labels[labels.length - 1];
+  let allDigits = true;
+  for (let i = 0; i < last.length; i++) {
+    if (last.charCodeAt(i) < 0x30 || last.charCodeAt(i) > 0x39) {
+      allDigits = false;
+      break;
+    }
+  }
+  if (allDigits) throw err('EGRESS_HOST_DENIED', 'host numeric literal');
+}
+
+function validateEgressPath(path) {
+  if (typeof path !== 'string' || path.length < 1 || path.length > EGRESS_MAX_PATH_LEN || path[0] !== '/') {
+    throw egressReqErr('path');
+  }
+  for (let i = 0; i < path.length; i++) {
+    const c = path.charCodeAt(i);
+    if (c < 0x21 || c > 0x7e || c === 0x23 || c === 0x5c || c === 0x25) throw egressReqErr('path');
+  }
+  for (const seg of path.split('/')) {
+    if (seg === '..') throw egressReqErr('path');
+  }
+}
+
+function validEgressHeaderName(name) {
+  if (typeof name !== 'string' || name.length < 1 || name.length > EGRESS_MAX_HEADER_NAME_LEN) return false;
+  for (let i = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    const ok = (c >= 0x61 && c <= 0x7a) || (c >= 0x30 && c <= 0x39) || c === 0x2d;
+    if (!ok) return false;
+  }
+  return true;
+}
+
+function validEgressHeaderValue(value) {
+  if (typeof value !== 'string' || value.length > EGRESS_MAX_HEADER_VALUE_LEN) return false;
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c < 0x20 || c > 0x7e) return false;
+  }
+  return true;
+}
+
+function normalizeEgressHeaders(input, forbidden, allowDuplicates) {
+  if (input === undefined || input === null) return [];
+  let list;
+  if (Array.isArray(input)) {
+    list = input.map((h, i) => {
+      if (h === null || typeof h !== 'object' || typeof h.name !== 'string' || typeof h.value !== 'string') {
+        throw err('INVALID_ARGUMENT', `headers[${i}] must be {name, value} strings`);
+      }
+      return { name: h.name, value: h.value };
+    });
+  } else if (typeof input === 'object') {
+    const proto = Object.getPrototypeOf(input);
+    if (proto !== Object.prototype && proto !== null) {
+      throw err('INVALID_ARGUMENT', 'headers must be an array or plain object');
+    }
+    list = Object.entries(input).map(([name, value]) => {
+      if (typeof value !== 'string') throw err('INVALID_ARGUMENT', 'header values must be strings');
+      return { name, value };
+    });
+  } else {
+    throw err('INVALID_ARGUMENT', 'headers must be an array or plain object');
+  }
+  if (list.length > EGRESS_MAX_HEADERS) throw egressReqErr('header count');
+  const seen = new Set();
+  const out = [];
+  for (const h of list) {
+    if (!validEgressHeaderName(h.name)) throw egressReqErr('header name');
+    if (forbidden.has(h.name)) throw egressReqErr('forbidden header');
+    if (!allowDuplicates) {
+      if (seen.has(h.name)) throw egressReqErr('duplicate header');
+      seen.add(h.name);
+    }
+    if (!validEgressHeaderValue(h.value)) throw egressReqErr('header value');
+    out.push({ name: h.name, value: h.value });
+  }
+  return out;
+}
+
+function egressBodyBytes(body, name) {
+  if (body === undefined || body === null) return Buffer.alloc(0);
+  if (typeof body === 'string') return Buffer.from(body, 'utf8');
+  return Buffer.from(asBytes(body, name));
+}
+
+function egressFixedHexOrBytes(value, len, name) {
+  if (typeof value === 'string') {
+    if (!new RegExp(`^[0-9a-fA-F]{${len * 2}}$`).test(value)) {
+      throw err('INVALID_ARGUMENT', `${name} must be ${len} bytes or ${len * 2} hex characters`);
+    }
+    return Buffer.from(value, 'hex');
+  }
+  return Buffer.from(fixedBytes(value, len, name));
+}
+
+export function encodeEgressRequest(req) {
+  if (req === null || typeof req !== 'object') throw err('INVALID_ARGUMENT', 'request must be an object');
+  const method = normalizeEgressMethod(req.method);
+  const scheme = req.scheme === undefined ? 1 : req.scheme;
+  if (scheme !== 1) throw egressReqErr('scheme');
+  const port = req.port === undefined ? 443 : req.port;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw egressReqErr('port');
+  const workloadId = egressFixedHexOrBytes(req.workloadId, 16, 'workloadId');
+  const secretId = egressFixedHexOrBytes(req.secretId, 16, 'secretId');
+  const idempotencyKey = egressFixedHexOrBytes(req.idempotencyKey, 16, 'idempotencyKey');
+  const requestDigest = egressFixedHexOrBytes(req.requestDigest, 32, 'requestDigest');
+  if (isZero16(workloadId) || isZero16(secretId) || isZero16(idempotencyKey) || isZero32(requestDigest)) {
+    throw egressReqErr('request identifiers');
+  }
+  validateEgressHost(req.host);
+  validateEgressPath(req.path);
+  const headers = normalizeEgressHeaders(req.headers, EGRESS_FORBIDDEN_REQUEST_HEADERS, false);
+  const body = egressBodyBytes(req.body, 'body');
+  if (body.length > EGRESS_MAX_BODY_LEN) throw egressReqErr('body length');
+  let total = EGRESS_REQUEST_HEADER_SIZE + req.host.length + req.path.length + body.length;
+  for (const h of headers) total += 4 + h.name.length + h.value.length;
+  if (total > EGRESS_REQUEST_MAX_BYTES) throw egressReqErr('request too large');
+  const out = Buffer.alloc(total);
+  EGRESS_REQUEST_MAGIC.copy(out, 0);
+  out[8] = EGRESS_REQUEST_VERSION;
+  out[9] = 1;
+  out.writeUInt16LE(0, 10);
+  out.writeUInt32LE(total, 12);
+  out[16] = method;
+  out[17] = 1;
+  out.writeUInt16LE(req.host.length, 18);
+  out.writeUInt16LE(port, 20);
+  out.writeUInt16LE(req.path.length, 22);
+  out.writeUInt16LE(headers.length, 24);
+  out.writeUInt16LE(0, 26);
+  out.writeUInt32LE(body.length, 28);
+  workloadId.copy(out, 32);
+  secretId.copy(out, 48);
+  idempotencyKey.copy(out, 64);
+  requestDigest.copy(out, 80);
+  let off = EGRESS_REQUEST_HEADER_SIZE;
+  out.write(req.host, off, 'latin1');
+  off += req.host.length;
+  out.write(req.path, off, 'latin1');
+  off += req.path.length;
+  for (const h of headers) {
+    out.writeUInt16LE(h.name.length, off);
+    out.writeUInt16LE(h.value.length, off + 2);
+    off += 4;
+    out.write(h.name, off, 'latin1');
+    off += h.name.length;
+    out.write(h.value, off, 'latin1');
+    off += h.value.length;
+  }
+  body.copy(out, off);
+  return out;
+}
+
+export function decodeEgressRequest(bytes) {
+  const b = asBytes(bytes, 'request');
+  if (b.length < EGRESS_REQUEST_HEADER_SIZE || b.length > EGRESS_REQUEST_MAX_BYTES) {
+    throw egressReqErr('request length');
+  }
+  if (!b.subarray(0, 8).equals(EGRESS_REQUEST_MAGIC) || b[8] !== EGRESS_REQUEST_VERSION || b[9] !== 1) {
+    throw egressReqErr('request magic or version');
+  }
+  if (b.readUInt16LE(10) !== 0 || b.readUInt16LE(26) !== 0) throw egressReqErr('request flags or reserved');
+  if (b.readUInt32LE(12) !== b.length) throw egressReqErr('request total length');
+  for (let i = 112; i < 128; i++) if (b[i] !== 0) throw egressReqErr('request reserved1');
+  const methodCode = b[16];
+  const scheme = b[17];
+  const hostLen = b.readUInt16LE(18);
+  const port = b.readUInt16LE(20);
+  const pathLen = b.readUInt16LE(22);
+  const headerCount = b.readUInt16LE(24);
+  const bodyLen = b.readUInt32LE(28);
+  const workloadId = Buffer.from(b.subarray(32, 48));
+  const secretId = Buffer.from(b.subarray(48, 64));
+  const idempotencyKey = Buffer.from(b.subarray(64, 80));
+  const requestDigest = Buffer.from(b.subarray(80, 112));
+  if (hostLen < 1 || hostLen > EGRESS_MAX_HOST_LEN || pathLen < 1 || pathLen > EGRESS_MAX_PATH_LEN ||
+      headerCount > EGRESS_MAX_HEADERS || bodyLen > EGRESS_MAX_BODY_LEN) {
+    throw egressReqErr('request field bounds');
+  }
+  let off = EGRESS_REQUEST_HEADER_SIZE;
+  if (off + hostLen + pathLen > b.length) throw egressReqErr('request host or path truncated');
+  const host = b.subarray(off, off + hostLen).toString('latin1');
+  off += hostLen;
+  const pathStr = b.subarray(off, off + pathLen).toString('latin1');
+  off += pathLen;
+  const headers = [];
+  for (let i = 0; i < headerCount; i++) {
+    if (off + 4 > b.length) throw egressReqErr('request header truncated');
+    const nameLen = b.readUInt16LE(off);
+    const valLen = b.readUInt16LE(off + 2);
+    off += 4;
+    if (nameLen < 1 || nameLen > EGRESS_MAX_HEADER_NAME_LEN || valLen > EGRESS_MAX_HEADER_VALUE_LEN ||
+        off + nameLen + valLen > b.length) {
+      throw egressReqErr('request header bounds');
+    }
+    const name = b.subarray(off, off + nameLen).toString('latin1');
+    off += nameLen;
+    const value = b.subarray(off, off + valLen).toString('latin1');
+    off += valLen;
+    headers.push({ name, value });
+  }
+  if (off + bodyLen !== b.length) throw egressReqErr('request body length');
+  const body = Buffer.from(b.subarray(off, off + bodyLen));
+  if (methodCode < 1 || methodCode > 5) throw egressReqErr('method');
+  if (scheme !== 1) throw egressReqErr('scheme');
+  if (port === 0) throw egressReqErr('port');
+  if (isZero16(workloadId) || isZero16(secretId) || isZero16(idempotencyKey) || isZero32(requestDigest)) {
+    throw egressReqErr('request identifiers');
+  }
+  validateEgressHost(host);
+  validateEgressPath(pathStr);
+  const normalized = normalizeEgressHeaders(headers, EGRESS_FORBIDDEN_REQUEST_HEADERS, false);
+  return {
+    method: EGRESS_METHOD_NAMES[methodCode - 1],
+    methodCode,
+    scheme,
+    host,
+    port,
+    path: pathStr,
+    headers: normalized,
+    body,
+    workloadId,
+    secretId,
+    idempotencyKey,
+    requestDigest,
+  };
+}
+
+export function encodeEgressResponse(resp) {
+  if (resp === null || typeof resp !== 'object') throw err('INVALID_ARGUMENT', 'response must be an object');
+  const status = resp.status;
+  if (!Number.isInteger(status) || status < 100 || status > 599) throw egressReqErr('response status');
+  if (status >= 300 && status <= 399) throw err('EGRESS_REDIRECT_BLOCKED', 'redirect response');
+  const headers = normalizeEgressHeaders(resp.headers, EGRESS_FORBIDDEN_RESPONSE_HEADERS, true);
+  const body = egressBodyBytes(resp.body, 'body');
+  if (body.length > EGRESS_MAX_BODY_LEN) throw egressReqErr('response body length');
+  let total = EGRESS_RESPONSE_HEADER_SIZE + body.length;
+  for (const h of headers) total += 4 + h.name.length + h.value.length;
+  if (total > EGRESS_RESPONSE_MAX_BYTES) throw egressReqErr('response too large');
+  const out = Buffer.alloc(total);
+  EGRESS_RESPONSE_MAGIC.copy(out, 0);
+  out[8] = EGRESS_RESPONSE_VERSION;
+  out[9] = 1;
+  out.writeUInt16LE(0, 10);
+  out.writeUInt32LE(total, 12);
+  out.writeUInt16LE(status, 16);
+  out.writeUInt16LE(headers.length, 18);
+  out.writeUInt32LE(body.length, 20);
+  out.writeBigUInt64LE(0n, 24);
+  let off = EGRESS_RESPONSE_HEADER_SIZE;
+  for (const h of headers) {
+    out.writeUInt16LE(h.name.length, off);
+    out.writeUInt16LE(h.value.length, off + 2);
+    off += 4;
+    out.write(h.name, off, 'latin1');
+    off += h.name.length;
+    out.write(h.value, off, 'latin1');
+    off += h.value.length;
+  }
+  body.copy(out, off);
+  return out;
+}
+
+export function decodeEgressResponse(bytes) {
+  const b = asBytes(bytes, 'response');
+  if (b.length < EGRESS_RESPONSE_HEADER_SIZE || b.length > EGRESS_RESPONSE_MAX_BYTES) {
+    throw egressReqErr('response length');
+  }
+  if (!b.subarray(0, 8).equals(EGRESS_RESPONSE_MAGIC) || b[8] !== EGRESS_RESPONSE_VERSION || b[9] !== 1) {
+    throw egressReqErr('response magic or version');
+  }
+  if (b.readUInt16LE(10) !== 0 || b.readBigUInt64LE(24) !== 0n) throw egressReqErr('response flags or reserved');
+  if (b.readUInt32LE(12) !== b.length) throw egressReqErr('response total length');
+  const status = b.readUInt16LE(16);
+  const headerCount = b.readUInt16LE(18);
+  const bodyLen = b.readUInt32LE(20);
+  if (headerCount > EGRESS_MAX_HEADERS || bodyLen > EGRESS_MAX_BODY_LEN) throw egressReqErr('response field bounds');
+  let off = EGRESS_RESPONSE_HEADER_SIZE;
+  const headers = [];
+  for (let i = 0; i < headerCount; i++) {
+    if (off + 4 > b.length) throw egressReqErr('response header truncated');
+    const nameLen = b.readUInt16LE(off);
+    const valLen = b.readUInt16LE(off + 2);
+    off += 4;
+    if (nameLen < 1 || nameLen > EGRESS_MAX_HEADER_NAME_LEN || valLen > EGRESS_MAX_HEADER_VALUE_LEN ||
+        off + nameLen + valLen > b.length) {
+      throw egressReqErr('response header bounds');
+    }
+    const name = b.subarray(off, off + nameLen).toString('latin1');
+    off += nameLen;
+    const value = b.subarray(off, off + valLen).toString('latin1');
+    off += valLen;
+    headers.push({ name, value });
+  }
+  if (off + bodyLen !== b.length) throw egressReqErr('response body length');
+  const body = Buffer.from(b.subarray(off, off + bodyLen));
+  if (status < 100 || status > 599) throw egressReqErr('response status');
+  if (status >= 300 && status <= 399) throw err('EGRESS_REDIRECT_BLOCKED', 'redirect response');
+  const normalized = normalizeEgressHeaders(headers, EGRESS_FORBIDDEN_RESPONSE_HEADERS, true);
+  return { status, headers: normalized, body };
+}
+
+function toWorkloadId(value, name) {
+  const buf = egressFixedHexOrBytes(value, 16, name);
+  if (isZero16(buf)) throw err('INVALID_ARGUMENT', `${name} must be non-zero`);
+  return buf;
+}
+
+async function buildToolCall(name, args, options, workloadId, sequenceValue) {
+  if (typeof name !== 'string' || name.length === 0 || name.length > 256) {
+    throw err('INVALID_ARGUMENT', 'tool name must be a non-empty string');
+  }
+  if (options === null || typeof options !== 'object') throw err('INVALID_ARGUMENT', 'options must be an object');
+  const payloadStr = '{"tool":' + JSON.stringify(name) + ',"arguments":' + canonicalJson(args) + '}';
+  const payload = Buffer.from(payloadStr, 'utf8');
+  if (payload.length > MAX_PAYLOAD_SIZE) throw err('INVALID_ARGUMENT', 'tool payload too large');
+  const resourceId = options.resourceId;
+  if (resourceId === undefined || resourceId === null) throw err('INVALID_ARGUMENT', 'resourceId is required');
+  const opcode = options.opcode === undefined ? 1 : options.opcode;
+  const flags = options.flags === undefined ? 0 : options.flags;
+  const policyEpoch = options.policyEpoch === undefined ? 1 : options.policyEpoch;
+  const fencingToken = options.fencingToken === undefined ? 0 : options.fencingToken;
+  const amountMinor = options.amountMinor === undefined ? 0 : options.amountMinor;
+  const sequence = options.sequence === undefined ? sequenceValue : options.sequence;
+  let idempotencyKey;
+  if (options.idempotencyKey === undefined) {
+    const provisional = buildEnvelope(
+      opcode, flags, policyEpoch, fencingToken, sequence, amountMinor,
+      workloadId, resourceId, Buffer.alloc(16), payload,
+    );
+    idempotencyKey = Buffer.from(actionDigest(provisional).subarray(0, 16));
+    if (isZero16(idempotencyKey)) idempotencyKey[0] = 1;
+  } else {
+    idempotencyKey = egressFixedHexOrBytes(options.idempotencyKey, 16, 'idempotencyKey');
+    if (isZero16(idempotencyKey)) throw err('INVALID_ARGUMENT', 'idempotencyKey must be non-zero');
+  }
+  const envelope = buildEnvelope(
+    opcode, flags, policyEpoch, fencingToken, sequence, amountMinor,
+    workloadId, resourceId, idempotencyKey, payload,
+  );
+  const digest = actionDigest(envelope);
+  if (typeof options.handler === 'function') {
+    const result = await options.handler(args);
+    return { result, envelope, actionDigest: digest };
+  }
+  return { envelope, actionDigest: digest };
+}
+
+export function createRail(options = {}) {
+  if (options === null || typeof options !== 'object') throw err('INVALID_ARGUMENT', 'options must be an object');
+  const socketPath = options.socketPath;
+  if (typeof socketPath !== 'string' || socketPath.length === 0) {
+    throw err('INVALID_ARGUMENT', 'socketPath must be a non-empty string');
+  }
+  const workloadId = toWorkloadId(options.workloadId, 'workloadId');
+  const client = new CustodianClient(socketPath, options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs });
+  let nextRequestId = 1n;
+  let nextSequence = 1n;
+
+  function deniedError(frame, requestId) {
+    const e = new SdkError(reasonName(frame.reason), 'custodian denied request', frame.reason);
+    if (requestId !== undefined) e.requestId = requestId;
+    return e;
+  }
+
+  async function call(op, requestId, payload = new Uint8Array(0)) {
+    const reqId = asU64(requestId === undefined ? 0n : requestId, 'requestId');
+    const frame = await client.call(op, reqId, workloadId, payload);
+    if (frame.status === CIP_STATUS_DENIED) throw deniedError(frame);
+    return frame;
+  }
+
+  async function health(requestId = 0n) {
+    const reqId = asU64(requestId, 'requestId');
+    const frame = await client.call(CIP_OP_HEALTH, reqId, new Uint8Array(16), new Uint8Array(0));
+    if (frame.status === CIP_STATUS_DENIED) throw deniedError(frame, reqId);
+    if (frame.payload.length !== 8) throw err('IPC_RESPONSE_INVALID', 'health response length');
+    return {
+      version: frame.payload[0],
+      memoryLocked: frame.payload[1] === 1,
+      secrets: frame.payload.readUInt16LE(2),
+      leases: frame.payload.readUInt16LE(4),
+    };
+  }
+
+  async function fetchFn(url, init = {}) {
+    if (typeof url !== 'string') throw err('INVALID_ARGUMENT', 'url must be a string');
+    if (init === null || typeof init !== 'object') throw err('INVALID_ARGUMENT', 'init must be an object');
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw err('INVALID_ARGUMENT', 'url is not a valid URL');
+    }
+    if (parsed.protocol !== 'https:') throw egressReqErr('url scheme must be https');
+    if (parsed.username !== '' || parsed.password !== '') {
+      throw egressReqErr('url credentials are not allowed');
+    }
+    const method = normalizeEgressMethod(init.method === undefined ? 'GET' : init.method);
+    const host = parsed.hostname.toLowerCase();
+    const port = parsed.port === '' ? 443 : Number(parsed.port);
+    const pathStr = (parsed.pathname === '' ? '/' : parsed.pathname) + (parsed.search || '');
+    const body = egressBodyBytes(init.body, 'body');
+    const leaseToken = init.leaseToken;
+    if (!(leaseToken instanceof Uint8Array) || leaseToken.length !== SECRET_LEASE_SIZE) {
+      throw err('INVALID_ARGUMENT', 'leaseToken must be a 192-byte Uint8Array');
+    }
+    const secretId = init.secretId === undefined
+      ? Buffer.from(RAIL_EXEC_SECRET_ID)
+      : egressFixedHexOrBytes(init.secretId, 16, 'secretId');
+    let idempotencyKey;
+    if (init.idempotencyKey === undefined) {
+      idempotencyKey = randomBytes(16);
+      if (isZero16(idempotencyKey)) idempotencyKey[0] = 1;
+    } else {
+      idempotencyKey = egressFixedHexOrBytes(init.idempotencyKey, 16, 'idempotencyKey');
+      if (isZero16(idempotencyKey)) throw err('INVALID_ARGUMENT', 'idempotencyKey must be non-zero');
+    }
+    const requestDigest = init.requestDigest === undefined
+      ? sha256(body)
+      : egressFixedHexOrBytes(init.requestDigest, 32, 'requestDigest');
+    const egressBytes = encodeEgressRequest({
+      method,
+      scheme: 1,
+      host,
+      port,
+      path: pathStr,
+      headers: init.headers,
+      body,
+      workloadId,
+      secretId,
+      idempotencyKey,
+      requestDigest,
+    });
+    if (SECRET_LEASE_SIZE + egressBytes.length > CIP_MAX_PAYLOAD) {
+      throw egressReqErr('jit call payload too large');
+    }
+    const payload = Buffer.concat([Buffer.from(leaseToken), egressBytes]);
+    const reqId = init.requestId === undefined ? nextRequestId++ : asU64(init.requestId, 'requestId');
+    const frame = await client.call(CIP_OP_JIT_CALL, reqId, workloadId, payload);
+    if (frame.status === CIP_STATUS_DENIED) throw deniedError(frame, reqId);
+    const resp = decodeEgressResponse(frame.payload);
+    return { status: resp.status, headers: resp.headers, body: new Uint8Array(resp.body) };
+  }
+
+  async function callTool(name, args, toolOptions = {}) {
+    const seq = toolOptions !== null && typeof toolOptions === 'object' && toolOptions.sequence === undefined
+      ? nextSequence++
+      : undefined;
+    return buildToolCall(name, args, toolOptions, workloadId, seq);
+  }
+
+  function close() {
+    client.close();
+  }
+
+  return { health, call, fetch: fetchFn, callTool, close };
+}
+
+export function wrapTool(name, handler, options = {}) {
+  if (typeof handler !== 'function') throw err('INVALID_ARGUMENT', 'handler must be a function');
+  if (options === null || typeof options !== 'object') throw err('INVALID_ARGUMENT', 'options must be an object');
+  if (options.workloadId === undefined) throw err('INVALID_ARGUMENT', 'workloadId is required');
+  const workloadId = toWorkloadId(options.workloadId, 'workloadId');
+  let nextSequence = 1n;
+  return async function wrappedTool(args) {
+    const seq = options.sequence === undefined ? nextSequence++ : undefined;
+    const opts = { ...options, handler };
+    if (seq !== undefined) opts.sequence = seq;
+    return buildToolCall(name, args, opts, workloadId, seq);
+  };
+}

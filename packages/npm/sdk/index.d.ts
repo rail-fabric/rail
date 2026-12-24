@@ -3,7 +3,11 @@
 
 export class SdkError extends Error {
   code: string;
-  constructor(code: string, detail?: string);
+  detail: string;
+  reasonCode?: number;
+  requestId?: number | bigint;
+  constructor(code: string, detail?: string, reasonCode?: number);
+  toJSON(): { code: string; detail: string; reasonCode?: number };
 }
 
 export interface SuitePolicy {
@@ -199,3 +203,136 @@ export class CustodianClient {
   ): Promise<DecodedCustodianFrame>;
   close(): void;
 }
+
+// ---------------------------------------------------------------------------
+// SPEC-006 §3.6 ergonomic helpers.
+// ---------------------------------------------------------------------------
+
+export const REASON_NAMES: readonly string[];
+export function reasonName(code: number): string;
+export const RAIL_EXEC_SECRET_ID: Uint8Array;
+export function canonicalJson(value: unknown): string;
+
+export interface EgressHeader {
+  name: string;
+  value: string;
+}
+
+export type EgressHeaders = EgressHeader[] | Record<string, string>;
+export type EgressMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 1 | 2 | 3 | 4 | 5;
+
+export interface EgressRequestInput {
+  method: EgressMethod;
+  scheme?: number;
+  host: string;
+  port?: number;
+  path: string;
+  headers?: EgressHeaders;
+  body?: Uint8Array | string;
+  workloadId: Uint8Array | string;
+  secretId: Uint8Array | string;
+  idempotencyKey: Uint8Array | string;
+  requestDigest: Uint8Array | string;
+}
+
+export interface DecodedEgressRequest {
+  method: string;
+  methodCode: number;
+  scheme: number;
+  host: string;
+  port: number;
+  path: string;
+  headers: EgressHeader[];
+  body: Uint8Array;
+  workloadId: Uint8Array;
+  secretId: Uint8Array;
+  idempotencyKey: Uint8Array;
+  requestDigest: Uint8Array;
+}
+
+export interface EgressResponseInput {
+  status: number;
+  headers?: EgressHeaders;
+  body?: Uint8Array | string;
+}
+
+export interface EgressResponseResult {
+  status: number;
+  headers: EgressHeader[];
+  body: Uint8Array;
+}
+
+export function encodeEgressRequest(req: EgressRequestInput): Uint8Array;
+export function decodeEgressRequest(bytes: Uint8Array): DecodedEgressRequest;
+export function encodeEgressResponse(resp: EgressResponseInput): Uint8Array;
+export function decodeEgressResponse(bytes: Uint8Array): EgressResponseResult;
+
+export interface RailHealth {
+  version: number;
+  memoryLocked: boolean;
+  secrets: number;
+  leases: number;
+}
+
+export interface RailFetchInit {
+  method?: EgressMethod;
+  headers?: EgressHeaders;
+  body?: Uint8Array | string;
+  leaseToken: Uint8Array;
+  secretId?: Uint8Array | string;
+  idempotencyKey?: Uint8Array | string;
+  requestDigest?: Uint8Array | string;
+  requestId?: number | bigint;
+}
+
+export interface RailToolOptions {
+  resourceId: number | bigint;
+  opcode?: number;
+  flags?: number;
+  policyEpoch?: number | bigint;
+  fencingToken?: number | bigint;
+  sequence?: number | bigint;
+  amountMinor?: number | bigint;
+  idempotencyKey?: Uint8Array | string;
+  handler?: (args: any) => any | Promise<any>;
+}
+
+export interface ToolCall<T = undefined> {
+  result?: T;
+  envelope: Uint8Array;
+  actionDigest: Uint8Array;
+}
+
+export interface RailClient {
+  health(requestId?: number | bigint): Promise<RailHealth>;
+  call(
+    op: number,
+    requestId?: number | bigint,
+    payload?: Uint8Array,
+  ): Promise<DecodedCustodianFrame>;
+  fetch(url: string, init?: RailFetchInit): Promise<EgressResponseResult>;
+  callTool<T = undefined>(
+    name: string,
+    args: unknown,
+    options?: RailToolOptions,
+  ): Promise<ToolCall<T>>;
+  close(): void;
+}
+
+export interface CreateRailOptions {
+  socketPath: string;
+  workloadId: Uint8Array | string;
+  timeoutMs?: number;
+}
+
+export function createRail(options: CreateRailOptions): RailClient;
+
+export interface WrapToolOptions extends RailToolOptions {
+  workloadId: Uint8Array | string;
+}
+
+export function wrapTool<T = unknown>(
+  name: string,
+  handler: (args: any) => T | Promise<T>,
+  options: WrapToolOptions,
+): (args: any) => Promise<{ result: T; envelope: Uint8Array; actionDigest: Uint8Array }>;

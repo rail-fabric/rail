@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 Rail Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "rail-sdk"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Zero-dependency Rail verification, custodian IPC, and ergonomic egress SDK (SPEC-005, SPEC-006)"
+repository = "https://github.com/rail-fabric/rail"
+readme = "README.md"
+keywords = ["rail", "sdk", "custodian", "verification", "egress"]
+categories = ["cryptography", "network-programming"]
+include = [
+    "src/**",
+    "tests/**",
+    "Cargo.toml",
+    "Cargo.lock",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+]
+
+[lib]
+name = "rail_sdk"
+path = "src/lib.rs"
+
+[dependencies]

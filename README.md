@@ -3,8 +3,8 @@
 Rail is a deterministic execution and cryptographic clearing fabric: an
 out-of-band secret custodian, just-in-time egress injector, crash-safe durable
 receipt WAL, witness checkpoint coordinator, DNS/TLS-pinned egress adapter,
-host isolation substrates, unified `rail` CLI, and offline verification SDKs
-for Rust and Node.js.
+host isolation substrates, a zero-friction `rail` CLI, and offline verification
+SDKs for Rust and Node.js.
 
 The core invariants are: **I1** no raw secrets in workload memory or
 environment, **I2** a deterministic zero-allocation decision hot path off the
@@ -24,6 +24,9 @@ capability declarations.
   ┌───────────────────────────────────────────────────────────────────────┐
   │ rail exec custodian trust domain (cmd/rail + core, AGPL-3.0-only)     │
   │                                                                       │
+  │  rail init ──► rail.toml / rail.workspace.json                        │
+  │       │        policyfile compiler (strict TOML/JSON → RAILPOL1)      │
+  │       ▼                                                               │
   │  localipc.Server ──► core.CustodianServer ──► core.Custodian          │
   │        │                     │                      │                 │
   │        │                     ▼                      ▼                 │
@@ -39,8 +42,13 @@ capability declarations.
                                      ▼
                         upstream API (public IP:443 only)
 
+  Launch gate (rail exec): authorize_mutation → ALLOW writes signed launch
+  receipt before the child starts · DENY prints guidance and exits 2 ·
+  ESCROW writes pending/<id>.env, then `rail approve` releases it once.
+
   Offline verification (no network, no secrets):
-    rail verify  ·  rail-verify 0.1.0 (Rust, zero deps)  ·  @rail-fabric/sdk 0.1.0 (Node, zero deps)
+    rail verify --pretty  ·  rail-verify 0.1.0 (Rust, zero deps)
+    @rail-fabric/sdk 0.1.0 (Node, zero deps)  ·  rail-sdk 0.1.0 (Rust, zero deps)
     COSE_Sign1 inclusion/consistency receipts (RFC 9942/9162) + 2-of-3 checkpoint bundles
 ```
 
@@ -53,80 +61,185 @@ core startup self-test; a failed probe, memory-lock failure, or I1 requirement
 without external isolation refuses to start (`SELFTEST_FAILED` /
 `UNSUPPORTED_SUBSTRATE`).
 
-## Repository layout
+## Cross-OS and multi-architecture matrix
 
-- `core/` — Go 1.26.3 standard-library-only core (AGPL-3.0-only): decision
-  kernel, mutation authority, wire formats, receipts, WAL, custodian, egress,
-  `transport/` (DNS-pinned TLS 1.3 sender), `localipc/` (Unix-socket IPC
-  server/client with peer-UID checks), `hostiso/` (isolation adapters).
-- `cmd/rail/` — unified `rail` CLI (`verify`, `policy check`, `selftest`,
-  `exec`); Apache-2.0 source, distributed as an AGPL-3.0-only combined binary.
-- `specs/` — frozen specifications and the hash-chained gate ledger
-  (Apache-2.0).
-- `tools/rail-gate/` — deterministic offline commit gatekeeper (Apache-2.0).
-- `tools/release-check/` — license, workflow, ruleset, DCO/CLA, benchmark-diff,
-  and four-package registry dry-run verifier (Apache-2.0).
-- `packages/rust/rail-wire/`, `packages/rust/rail-verify/` — Apache-2.0 crates:
-  WAL frame codec and zero-dependency verification SDK (`rail-verify`: pure-Rust
-  SHA-256/SHA-512/Ed25519, CBOR, envelopes, receipts).
-- `packages/npm/rail-wire/`, `packages/npm/sdk/` — Apache-2.0 npm packages:
-  `@rail-fabric/rail-wire` (WAL codec) and `@rail-fabric/sdk` (zero-dependency
-  verification, RAILCIP1 frames, `CustodianClient` over local sockets).
+All modules cross-compile with `CGO_ENABLED=0` for six targets. `rail platforms
+--json` prints this matrix from `core/hostiso.Targets()`.
+
+| Target | Secret memory hardening | Process hardening | I1 default | I2–I5 | Evidence |
+|--------|-------------------------|-------------------|------------|-------|----------|
+| `linux/amd64` | `mmap` + `mlock` + `MADV_DONTDUMP` | `prctl(PR_SET_DUMPABLE, 0)` | unavailable without external isolation | enforced | build `PROVEN` (6/6 cross-compile); runtime `MEASURED` on Windows host only |
+| `linux/arm64` | `mmap` + `mlock` + `MADV_DONTDUMP` | `prctl(PR_SET_DUMPABLE, 0)` | unavailable without external isolation | enforced | build `PROVEN`; runtime `UNVERIFIED` |
+| `darwin/amd64` | `mmap` + `mlock` | `setrlimit(RLIMIT_CORE, 0)` | unavailable without external isolation | enforced | build `PROVEN`; runtime `UNVERIFIED` |
+| `darwin/arm64` | `mmap` + `mlock` | `setrlimit(RLIMIT_CORE, 0)` | unavailable without external isolation | enforced | build `PROVEN`; runtime `UNVERIFIED` |
+| `windows/amd64` | `VirtualAlloc` + `VirtualLock` | substrate policy | unavailable without external isolation | enforced | build `PROVEN`; runtime `MEASURED` |
+| `windows/arm64` | `VirtualAlloc` + `VirtualLock` | substrate policy | unavailable without external isolation | enforced | build `PROVEN`; runtime `UNVERIFIED` |
+
+Substrates: `unix-socket-custodian` is available on every target;
+`virtio-vsock-custodian`, `linux-namespace-workload`, and `linux-ebpf-egress`
+are available on `linux/*` only (probed at runtime; refuse to start when
+missing). The Linux eBPF probe uses the architecture-specific `__NR_bpf`
+number (`321` on amd64, `280` on arm64); other Linux architectures fail
+closed. `rail exec` and `rail selftest` run out of the box on macOS, Windows,
+and Linux for I2–I5; `--require-i1` without `--external-isolation` refuses
+with exit `3` (`UNSUPPORTED_SUBSTRATE`) on every target.
 
 ## 60-second quickstart
 
 All steps run offline; no credentials, publishing, or network calls to Rail
-services are involved.
+services are involved. Verified end-to-end on Windows 11 x86-64.
 
 ```sh
-# 1. Core + CLI tests, including the hostile-workload chaos proof (S1).
+# 1. Build the CLI outside the repository (Go 1.26.3, stdlib only).
+(cd cmd/rail && go build -o /tmp/rail .)
+
+# 2. Scaffold a starter workspace: rail.toml, rail.workspace.json,
+#    rail.secret (0600), .rail/approver.key, .rail/receipts, .rail/pending.
+mkdir demo && cd demo
+/tmp/rail init
+
+# 3. Compile, inspect, and explain the starter policy.
+/tmp/rail policy compile --file rail.toml --out .rail/policy.bin
+/tmp/rail policy check --file .rail/policy.bin
+/tmp/rail policy explain --file rail.toml --pretty
+
+# 4. Launch a workload: the launch gate commits a signed receipt before the
+#    child starts, then runs the child with a sanitized environment.
+/tmp/rail exec -- echo "hello from Rail"
+
+# 5. Verify the receipt offline with human-readable output.
+/tmp/rail verify receipt \
+  --receipt .rail/receipts/receipt.bin \
+  --entry .rail/receipts/entry.bin \
+  --pub "$(cat .rail/receipts/log.pub)" --pretty
+
+# 6. Escrow demo: amount 600 exceeds escrow_threshold 500, so the launch is
+#    held (exit 2) and pending/<escrow-id>.env is written; approve releases it.
+/tmp/rail exec --amount 600 -- echo "should not run yet"   # exit 2
+/tmp/rail approve --workspace . --json
+/tmp/rail verify receipt \
+  --receipt .rail/receipts/receipt.bin \
+  --entry .rail/receipts/entry.bin \
+  --pub "$(cat .rail/receipts/log.pub)" --pretty
+
+# 7. Cross-OS matrix, self-test, and I1 refusal.
+/tmp/rail platforms
+/tmp/rail selftest --json
+/tmp/rail selftest --require-i1 --json   # exit 3 (UNSUPPORTED_SUBSTRATE)
+```
+
+Expected highlights: `rail init` prints the policy hash and next commands;
+`rail exec` prints `rail: launch receipt written: ...` and the exact verify
+command; `rail verify receipt --pretty` prints `RAIL RECEIPT VERIFIED` with
+root, sequence, and source and exits `0` (tampered receipt or entry prints
+`RAIL VERIFY FAILED` and exits `2`); the `--amount 600` run prints
+`reason: ESCROW_REQUIRED`, `lease_id`, and a one-line `rail approve` command,
+starts no child, and exits `2`; `rail selftest --json` reports
+`"passed":true`, `"memory_locked":true`, `"i1_boundary_verified":true`,
+`"i4_verified":true`; `--require-i1` exits `3` with
+`UNSUPPORTED_SUBSTRATE: substrate does not declare external isolation`.
+
+The full gate suite is:
+
+```sh
 (cd core && go test ./...)
 (cd cmd/rail && go test ./...)
-
-# 2. Startup self-test (S2): runs core self-test + Unix-socket adapter probe.
-(cd cmd/rail && go run . selftest --json)
-
-# 3. I1 refusal: the default adapter does not declare external isolation.
-(cd cmd/rail && go run . selftest --require-i1 --json)   # exits 3 (UNSUPPORTED_SUBSTRATE)
-
-# 4. End-to-end hostile workload (S1): the child scans env/proc/FD/memory,
-#    attempts SSRF to 169.254.169.254, 307 redirect credential theft, and an
-#    escrow bypass; all fail closed, then an approved escrow effect commits
-#    exactly once and `rail verify receipt` exits 0 offline.
 (cd core/transport && go test -run TestHostileWorkloadEndToEnd -v .)
-
-# 5. Rust + Node SDK vectors and offline package dry-runs (S5).
-(cd packages/rust/rail-verify && cargo test --locked)
+(cd packages/rust/rail-sdk && cargo test --locked)
 (cd packages/npm/sdk && npm test)
 (cd tools/release-check && go run . license --repo ../.. --json)
 (cd tools/release-check && go run . package --repo ../.. --json)
 ```
 
-Expected highlights: `rail selftest --json` reports `"passed":true`,
-`"memory_locked":true`, `"i1_boundary_verified":true`, `"i4_verified":true`,
-`"duration_ticks":53`; the `--require-i1` run exits `3` with
-`UNSUPPORTED_SUBSTRATE: substrate does not declare external isolation`; the
-hostile test reports `ok` with zero sentinel hits, one `/v1/echo` hit, zero
-`/v1/effect` hits until approval, and one effect hit after approval.
-
 CLI commands:
 
 ```
-rail verify receipt     --receipt F --entry F --pub HEX [--alg 8|19] [--json]
-rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX [--json]
-rail verify checkpoint  --body F --bundle F --log-pub HEX --witness-pubs HEX,HEX[,HEX] [--json]
-rail verify entry       --entry F [--json]
+rail init               [--dir D] [--force] [--json]
+rail policy compile     --file F [--out F] [--json]
 rail policy check       --file F [--json]
+rail policy explain     --file F [--resource ID] [--op read|authorize_mutation|escrow_release]
+                        [--amount N] [--json] [--pretty]
+rail exec               [--config F] [--workload-id HEX32] [--amount N] [--resource N]
+                        [--idempotency-key HEX32] [--policy F] [--no-policy]
+                        [--require-i1] [--external-isolation] [--namespace] [--json]
+                        -- <command...>
+rail approve            [--workspace D] [--escrow-id HEX32] [--json]
+rail platforms          [--json]
+rail verify receipt     --receipt F --entry F --pub HEX [--alg 8|19] [--json] [--pretty]
+rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX [--json] [--pretty]
+rail verify checkpoint  --body F --bundle F --log-pub HEX --witness-pubs HEX,HEX[,HEX] [--json] [--pretty]
+rail verify entry       --entry F [--json] [--pretty]
 rail selftest           [--json] [--substrate unix|vsock|namespace|ebpf]
                         [--require-i1] [--external-isolation]
-rail exec               --config F --workload-id HEX32 [--require-i1]
-                        [--external-isolation] [--namespace] -- <command...>
 ```
 
-Exit codes: `0` success; `1` usage/I/O/config error; `2` verification, policy,
-or self-test negative; `3` unsupported substrate or refused I1/I4 gate.
+Exit codes: `0` success; `1` usage/I/O/config error (including `--json` with
+`--pretty`); `2` verification, policy, denial, escrow, or refusal negative;
+`3` unsupported substrate or refused I1/I4 gate. All human-readable output
+passes through `sanitizeTerminal` so untrusted file paths, labels, and
+diagnostics cannot inject ANSI or terminal control sequences.
 
-## MEASURED benchmarks (SPEC-002 – SPEC-005)
+## SDK helpers (three lines to a verified call)
+
+Both SDKs are zero-dependency and mirror the Go wire formats
+(`RAILCIP1`, `RAILJIT1`/`RAILRSP1`, `RAILACT1` envelopes, canonical JSON).
+
+TypeScript / Node.js (`@rail-fabric/sdk`):
+
+```ts
+import { createRail, wrapTool } from '@rail-fabric/sdk';
+const rail = createRail({ socketPath: process.env.RAIL_IPC_SOCKET, workloadId: process.env.RAIL_WORKLOAD_ID });
+const res = await rail.fetch('https://api.example.com/v1/echo', { leaseToken, method: 'POST', body });
+// res → { status, headers, body: Uint8Array }; denials throw SdkError { code, detail, reasonCode }
+```
+
+```ts
+// Drop-in MCP / tool-call wrapper: canonical envelope + action digest per call.
+const callTool = wrapTool('echo', async (args) => ({ echoed: args }), { workloadId });
+const { result, envelope, actionDigest } = await callTool({ message: 'hi' });
+```
+
+Rust (`rail-sdk`):
+
+```rust
+use rail_sdk::{RailClient, FetchOptions};
+let mut rail = RailClient::connect(&socket_path, workload_id)?;
+let res = rail.fetch("https://api.example.com/v1/echo", &FetchOptions::new(lease_token))?;
+let call = rail.call_tool("echo", r#"{"message":"hi"}"#, &ToolOptions::new(1))?;
+```
+
+`rail.fetch` / `RailClient::fetch` handle envelope framing, custody IPC,
+default secret id (`RAIL_EXEC_SECRET_ID`), idempotency keys, and request
+digests; errors carry only static codes, reason names, and request ids — never
+the lease token, headers, or body. `callTool` / `call_tool` build deterministic
+`RAILACT1` envelopes with canonical JSON payloads and a derived idempotency
+key; `wrapTool` adds an optional async handler. `reasonName(code)` maps reason
+codes 0–152.
+
+## Repository layout
+
+- `core/` — Go 1.26.3 standard-library-only core (AGPL-3.0-only): decision
+  kernel, mutation authority, wire formats, receipts, WAL, custodian, egress,
+  `policyfile/` (strict TOML/JSON policy compiler), `transport/` (DNS-pinned
+  TLS 1.3 sender), `localipc/` (Unix-socket IPC server/client with peer-UID
+  checks), `hostiso/` (isolation adapters and cross-OS matrix).
+- `cmd/rail/` — unified `rail` CLI (`init`, `exec`, `approve`, `verify`,
+  `policy`, `platforms`, `selftest`); Apache-2.0 source, distributed as an
+  AGPL-3.0-only combined binary.
+- `specs/` — frozen specifications and the hash-chained gate ledger
+  (Apache-2.0).
+- `tools/rail-gate/` — deterministic offline commit gatekeeper (Apache-2.0).
+- `tools/release-check/` — license, workflow, ruleset, DCO/CLA, benchmark-diff,
+  and five-package registry dry-run verifier (Apache-2.0).
+- `packages/rust/rail-wire/`, `packages/rust/rail-verify/`,
+  `packages/rust/rail-sdk/` — Apache-2.0 crates: WAL frame codec, zero-dependency
+  verification SDK, and zero-dependency client helpers.
+- `packages/npm/rail-wire/`, `packages/npm/sdk/` — Apache-2.0 npm packages:
+  `@rail-fabric/rail-wire` (WAL codec) and `@rail-fabric/sdk` (zero-dependency
+  verification, RAILCIP1 frames, `CustodianClient`, egress codecs, and
+  `createRail`/`wrapTool` helpers).
+
+## MEASURED benchmarks (SPEC-002 – SPEC-006)
 
 Environment: Windows 11 x86-64, 12 logical CPUs (12th Gen Intel Core
 i5-12450H), Go 1.26.3, Rust 1.90.0 (GNU toolchain + WinLibs mingw64), Node
@@ -136,23 +249,29 @@ and batch metrics carry the latency signal. Linux CI numbers are `UNVERIFIED`.
 
 | Spec | Benchmark / command | Measured result |
 |------|---------------------|-----------------|
-| SPEC-002 | `rail-bench decision -duration 2 -burst-duration 1 -tight-ops 1000000` | 227.5 ns/op tight (4.40M ops/s), **0 allocs/decision**, batch p99 15.6 µs / p99.9 21.7 µs, budgets B1/B2/B12 true |
+| SPEC-002 | `rail-bench decision -duration 2 -burst-duration 1 -tight-ops 2000000` | 193.96 ns/op tight (5.16M ops/s), **0 allocs/decision**, batch p99 7998 ns / p99.9 31557 ns, budgets B1/B2/B12 true (earlier 1M-op run: 227.5 ns/op, 4.40M ops/s) |
 | SPEC-002/003 | `rail-bench merkle -leaves 1000000 -iterations 2000 -emit DIR` | 1M-leaf build 454.6 ms; inclusion proof 20 hashes / 779 B receipt; consistency proof 16 hashes / 643 B receipt; inclusion p99 1.31 ms, consistency p99 1.60 ms |
 | SPEC-002/003 | `rail-bench verify -dir DIR -iterations 5000` | offline verify incl. Ed25519: inclusion p99 1.60 ms / p99.9 5.00 ms / max 10.56 ms; consistency p99 1.60 ms / p99.9 4.77 ms; B7 (p99 ≤ 10 ms) true |
 | SPEC-003 | `rail-bench custodian -iterations 500` | lease p99.9 0.99 ms, JIT call p99 1.00 ms / p99.9 1.32 ms, 500 redacted responses, 0 leak findings, memory-locked secrets 1, B9 true |
 | SPEC-003 | `rail-bench checkpoint -iterations 50` | 2-of-3 quorum p50 4.14 ms / p99 10.49 ms, missing quorum and blocked mutation denied, B8 true |
-| SPEC-004 | `rail-release-check license --repo . --json` | 8/8 canonical license files, 119/119 SPDX headers valid |
-| SPEC-004/005 | `rail-release-check package --repo . --json` | 12/12 checks true across `rail-wire`, `rail-verify`, `@rail-fabric/rail-wire`, `@rail-fabric/sdk`: cargo package list, publish dry-run, cargo test, npm pack dry-run, npm test, npm consumer smoke for each |
+| SPEC-004 | `rail-release-check license --repo . --json` | 9/9 canonical license files, 155/155 SPDX headers valid |
+| SPEC-004/005/006 | `rail-release-check package --repo . --json` | 15/15 checks true across `rail-wire`, `rail-verify`, `rail-sdk`, `@rail-fabric/rail-wire`, `@rail-fabric/sdk`: cargo package list, publish dry-run, cargo test, npm pack dry-run, npm test, npm consumer smoke for each |
 | SPEC-005 | `go test -run '^$' -bench . -benchmem ./transport` | `ValidateHost` 124.6 ns valid / 78–182 ns denied, 0 allocs; `IsPublicIP` 345.6 ns public / 29.3 ns denied, 0 allocs; denied `Send` 156.7 ns **0 allocs**; pinned TLS 1.3 loopback request 3.52 ms/op (131 KB, 890 allocs, handshake-dominated); idempotent replay 1.54 µs/op (314 B, 5 allocs) |
 | SPEC-005 | `go test -run '^$' -bench . -benchmem ./cmd/rail` | `rail verify receipt` 1.39 ms/op (8.7 KB, 35 allocs incl. file I/O + JSON); `rail verify entry` 0.48 ms/op |
 | SPEC-005 | `rail-verify` / `@rail-fabric/sdk` | Rust 11/11 tests (RFC 8032 + FIPS + Go vectors, 15 files / 89.9 KiB crate, 23.6 KiB compressed); Node 16/16 tests (6 files / 16.4 KiB tarball); Go, Rust, and Node produce byte-identical envelopes and receipt entries |
 | SPEC-005 | `go test -run TestHostileWorkloadEndToEnd -v ./transport` | PASS in 9.56 s: env/proc/FD/memory sentinel hits 0, replay `SECRET_LEASE_REPLAYED`, redirect `EGRESS_REDIRECT_BLOCKED`, SSRF `EGRESS_HOST_DENIED`, forged/mismatched/random leases `SECRET_LEASE_INVALID`, effect hits 0 before approval and 1 after, `rail verify receipt` exit 0 (tampered exit 2) |
-| SPEC-005 | `go run . selftest --json` | passed true, 11/11 checks, duration 53 ticks (≤ 5000 budget), memory locked, I1 boundary and I4 verified |
+| SPEC-006 | `go test -run '^$' -bench 'Compile|Explain|Pretty' -benchmem ./core/policyfile ./cmd/rail` | TOML starter compile 2980–3086 ns/op (4224 B, 48 allocs); JSON starter 8585–15462 ns/op (9824 B, 73 allocs); rejected TOML 206–496 ns/op (104 B, 4 allocs); CLI `policy compile` 552 µs/op (88 allocs); CLI `policy explain` 867 µs/op (152 allocs); CLI `verify receipt --pretty` 1.143 ms/op (47 allocs) |
+| SPEC-006 | fuzz: `FuzzCompileTOML`, `FuzzCompileJSON`, `FuzzSanitizeTerminal` | PASS: 522,827 / 669,498 / 72,688 execs, no panics, no diagnostics-format violations, no control characters in output |
+| SPEC-006 | cross-compile: 6 targets × 4 modules (`CGO_ENABLED=0`) | 24/24 `go build` successes (`linux/darwin/windows` × `amd64/arm64`), zero failures |
+| SPEC-006 | `rail-sdk` / `@rail-fabric/sdk` helpers | Rust 11/11 tests (`cargo publish --dry-run --locked` packaged 19 files / 147.5 KiB); Node 24/24 tests (egress vectors, canonical JSON, denial redaction, tool-call envelopes) |
+| SPEC-006 | `rail platforms --json` | 6 targets, 4 substrates per target, `linux-ebpf-egress` available only on linux |
 
-Fuzz targets (`go test -fuzz`): 14 core targets and 2 transport targets
-(`FuzzValidateHost`, `FuzzPinnedControl`) pass bounded runs; Rust and Node
-vector suites include deterministic mutation sweeps and random-byte property
-loops that reject malformed/trailing/non-preferred inputs without panics.
+Fuzz targets (`go test -fuzz`): 14 core targets, 2 transport targets
+(`FuzzValidateHost`, `FuzzPinnedControl`), and 3 SPEC-006 targets
+(`FuzzCompileTOML`, `FuzzCompileJSON`, `FuzzSanitizeTerminal`) pass bounded
+runs; Rust and Node vector suites include deterministic mutation sweeps and
+random-byte property loops that reject malformed/trailing/non-preferred inputs
+without panics.
 
 ## License
 
@@ -181,6 +300,7 @@ described in `LICENSING.md`.
 (cd tools/release-check && go run . package --repo ../.. --json)
 (cd packages/rust/rail-wire && cargo test --locked)
 (cd packages/rust/rail-verify && cargo test --locked)
+(cd packages/rust/rail-sdk && cargo test --locked)
 (cd packages/npm/rail-wire && npm test)
 (cd packages/npm/sdk && npm test)
 ```

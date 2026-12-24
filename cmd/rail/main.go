@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Rail Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-// Command rail is the unified Rail CLI (SPEC-005 §3.4): offline receipt and
-// policy verification, substrate self-test, and isolated workload execution.
+// Command rail is the unified Rail CLI (SPEC-005 §3.4, SPEC-006 §3.2):
+// policy compilation and explanation, workspace initialization, isolated
+// workload execution with launch receipts and escrow approval, offline
+// receipt verification, substrate self-test, and platform matrix reporting.
 package main
 
 import (
@@ -44,6 +46,12 @@ func run(args []string) int {
 		return runSelftest(args[1:])
 	case "exec":
 		return runExec(args[1:])
+	case "init":
+		return runInit(args[1:])
+	case "approve":
+		return runApprove(args[1:])
+	case "platforms":
+		return runPlatforms(args[1:])
 	case "help", "-h", "--help":
 		usage()
 		return exitOK
@@ -56,13 +64,19 @@ func run(args []string) int {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `rail — deterministic clearing fabric CLI
-  rail verify receipt --receipt F --entry F --pub HEX [--alg 8|19] [--json]
-  rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX [--json]
-  rail verify checkpoint --body F --bundle F --log-pub HEX --witness-pubs HEX[,HEX] [--json]
-  rail verify entry --entry F [--json]
+  rail init [--dir D] [--force] [--json]
+  rail policy compile --file F [--out F] [--json]
   rail policy check --file F [--json]
-  rail selftest [--substrate unix|vsock|namespace|ebpf] [--require-i1] [--external-isolation] [--json]
-  rail exec --config F --workload-id HEX32 [--namespace] [--require-i1] [--external-isolation] -- CMD [ARGS...]`)
+  rail policy explain --file F [--resource ID] [--op OP] [--amount N] [--json|--pretty]
+  rail exec [--config F] [--workload-id HEX32] [--amount N] [--resource N] [--no-policy]
+            [--require-i1] [--external-isolation] [--namespace] [--json] -- CMD [ARGS...]
+  rail approve --workspace D [--escrow-id HEX32] [--json]
+  rail verify receipt --receipt F --entry F --pub HEX [--alg 8|19] [--json|--pretty]
+  rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX [--json|--pretty]
+  rail verify checkpoint --body F --bundle F --log-pub HEX --witness-pubs HEX[,HEX] [--json|--pretty]
+  rail verify entry --entry F [--json|--pretty]
+  rail platforms [--json]
+  rail selftest [--substrate unix|vsock|namespace|ebpf] [--require-i1] [--external-isolation] [--json]`)
 }
 
 func emitJSON(v any) {
@@ -77,6 +91,14 @@ type verifyResult struct {
 	Root     string `json:"root,omitempty"`
 	Sequence uint64 `json:"sequence,omitempty"`
 	Alg      int64  `json:"alg,omitempty"`
+}
+
+func outputFlags(jsonOut, pretty *bool, source string) (verifyOutput, int) {
+	if *jsonOut && *pretty {
+		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": --json and --pretty are mutually exclusive")
+		return verifyOutput{}, exitUsage
+	}
+	return verifyOutput{jsonOut: *jsonOut, pretty: *pretty, source: source}, exitOK
 }
 
 func runVerify(args []string) int {
@@ -135,14 +157,6 @@ func policyFromAlg(s string) (core.SuitePolicy, *core.Error) {
 	}
 }
 
-func verifyFail(jsonOut bool, code string, detail string) int {
-	if jsonOut {
-		emitJSON(verifyResult{Verified: false, Error: code + ": " + detail})
-	}
-	fmt.Fprintln(os.Stderr, code+": "+detail)
-	return exitVerify
-}
-
 func verifyReceipt(args []string) int {
 	fs := flag.NewFlagSet("verify receipt", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -151,40 +165,48 @@ func verifyReceipt(args []string) int {
 	pubHex := fs.String("pub", "", "Ed25519 public key hex")
 	alg := fs.String("alg", "", "allowed alg: 8, 19, or both")
 	jsonOut := fs.Bool("json", false, "emit JSON")
+	pretty := fs.Bool("pretty", false, "human-friendly output")
 	if ok, code := parse(fs, args); !ok {
 		return code
 	}
+	out, ocode := outputFlags(jsonOut, pretty, *receiptPath)
+	if ocode != exitOK {
+		return ocode
+	}
 	if *receiptPath == "" || *entryPath == "" || *pubHex == "" {
-		return verifyFail(*jsonOut, core.ErrInvalidArgument, "missing receipt, entry, or pub")
+		return out.fail(core.ErrInvalidArgument, "missing receipt, entry, or pub")
 	}
 	policy, perr := policyFromAlg(*alg)
 	if perr != nil {
-		return verifyFail(*jsonOut, perr.Code, perr.Detail)
+		return out.fail(perr.Code, perr.Detail)
 	}
 	pub, kerr := parseHex(*pubHex, ed25519.PublicKeySize)
 	if kerr != nil {
-		return verifyFail(*jsonOut, kerr.Code, kerr.Detail)
+		return out.fail(kerr.Code, kerr.Detail)
 	}
 	receipt, rerr := readLimited(*receiptPath, core.ReceiptHardCapBytes)
 	if rerr != nil {
-		return verifyFail(*jsonOut, rerr.Code, rerr.Detail)
+		return out.fail(rerr.Code, rerr.Detail)
 	}
 	entryRaw, eerr := readLimited(*entryPath, core.ReceiptEntryMaxBytes)
 	if eerr != nil {
-		return verifyFail(*jsonOut, eerr.Code, eerr.Detail)
+		return out.fail(eerr.Code, eerr.Detail)
 	}
 	entry, derr := core.DecodeReceiptEntry(entryRaw)
 	if derr != nil {
-		return verifyFail(*jsonOut, derr.Code, derr.Detail)
+		return out.fail(derr.Code, derr.Detail)
 	}
 	root, verr := core.VerifyInclusionReceipt(receipt, entryRaw, ed25519.PublicKey(pub), policy)
 	if verr != nil {
-		return verifyFail(*jsonOut, verr.Code, verr.Detail)
+		return out.fail(verr.Code, verr.Detail)
 	}
-	if *jsonOut {
-		emitJSON(verifyResult{Verified: true, Root: hex.EncodeToString(root[:]), Sequence: entry.Sequence})
+	rootHex := hex.EncodeToString(root[:])
+	if out.jsonOut {
+		emitJSON(verifyResult{Verified: true, Root: rootHex, Sequence: entry.Sequence})
+	} else if out.pretty {
+		printPrettyReceipt(rootHex, entry.Sequence, *receiptPath)
 	} else {
-		fmt.Printf("verified root=%s sequence=%d\n", hex.EncodeToString(root[:]), entry.Sequence)
+		fmt.Printf("verified root=%s sequence=%d\n", rootHex, entry.Sequence)
 	}
 	return exitOK
 }
@@ -198,42 +220,51 @@ func verifyConsistency(args []string) int {
 	pubHex := fs.String("pub", "", "Ed25519 public key hex")
 	alg := fs.String("alg", "", "allowed alg: 8, 19, or both")
 	jsonOut := fs.Bool("json", false, "emit JSON")
+	pretty := fs.Bool("pretty", false, "human-friendly output")
 	if ok, code := parse(fs, args); !ok {
 		return code
 	}
+	out, ocode := outputFlags(jsonOut, pretty, *receiptPath)
+	if ocode != exitOK {
+		return ocode
+	}
 	if *receiptPath == "" || *oldRootHex == "" || *newRootHex == "" || *pubHex == "" {
-		return verifyFail(*jsonOut, core.ErrInvalidArgument, "missing receipt, roots, or pub")
+		return out.fail(core.ErrInvalidArgument, "missing receipt, roots, or pub")
 	}
 	policy, perr := policyFromAlg(*alg)
 	if perr != nil {
-		return verifyFail(*jsonOut, perr.Code, perr.Detail)
+		return out.fail(perr.Code, perr.Detail)
 	}
 	pub, kerr := parseHex(*pubHex, ed25519.PublicKeySize)
 	if kerr != nil {
-		return verifyFail(*jsonOut, kerr.Code, kerr.Detail)
+		return out.fail(kerr.Code, kerr.Detail)
 	}
 	oldRoot, oerr := parseHex(*oldRootHex, 32)
 	if oerr != nil {
-		return verifyFail(*jsonOut, oerr.Code, oerr.Detail)
+		return out.fail(oerr.Code, oerr.Detail)
 	}
 	newRoot, nerr := parseHex(*newRootHex, 32)
 	if nerr != nil {
-		return verifyFail(*jsonOut, nerr.Code, nerr.Detail)
+		return out.fail(nerr.Code, nerr.Detail)
 	}
 	receipt, rerr := readLimited(*receiptPath, core.ReceiptHardCapBytes)
 	if rerr != nil {
-		return verifyFail(*jsonOut, rerr.Code, rerr.Detail)
+		return out.fail(rerr.Code, rerr.Detail)
 	}
 	var oldArr, newArr [32]byte
 	copy(oldArr[:], oldRoot)
 	copy(newArr[:], newRoot)
 	if verr := core.VerifyConsistencyReceipt(receipt, oldArr, newArr, ed25519.PublicKey(pub), policy); verr != nil {
-		return verifyFail(*jsonOut, verr.Code, verr.Detail)
+		return out.fail(verr.Code, verr.Detail)
 	}
-	if *jsonOut {
-		emitJSON(verifyResult{Verified: true, Root: strings.ToLower(strings.TrimSpace(*newRootHex))})
+	oldHex := strings.ToLower(strings.TrimSpace(*oldRootHex))
+	newHex := strings.ToLower(strings.TrimSpace(*newRootHex))
+	if out.jsonOut {
+		emitJSON(verifyResult{Verified: true, Root: newHex})
+	} else if out.pretty {
+		printPrettyConsistency(oldHex, newHex, *receiptPath)
 	} else {
-		fmt.Printf("verified consistency old=%s new=%s\n", strings.ToLower(*oldRootHex), strings.ToLower(*newRootHex))
+		fmt.Printf("verified consistency old=%s new=%s\n", oldHex, newHex)
 	}
 	return exitOK
 }
@@ -247,19 +278,24 @@ func verifyCheckpoint(args []string) int {
 	witnessHex := fs.String("witness-pubs", "", "comma-separated witness public key hex")
 	alg := fs.String("alg", "", "allowed alg: 8, 19, or both")
 	jsonOut := fs.Bool("json", false, "emit JSON")
+	pretty := fs.Bool("pretty", false, "human-friendly output")
 	if ok, code := parse(fs, args); !ok {
 		return code
 	}
+	out, ocode := outputFlags(jsonOut, pretty, *bundlePath)
+	if ocode != exitOK {
+		return ocode
+	}
 	if *bodyPath == "" || *bundlePath == "" || *logPubHex == "" || *witnessHex == "" {
-		return verifyFail(*jsonOut, core.ErrInvalidArgument, "missing checkpoint inputs")
+		return out.fail(core.ErrInvalidArgument, "missing checkpoint inputs")
 	}
 	policy, perr := policyFromAlg(*alg)
 	if perr != nil {
-		return verifyFail(*jsonOut, perr.Code, perr.Detail)
+		return out.fail(perr.Code, perr.Detail)
 	}
 	logPub, lerr := parseHex(*logPubHex, ed25519.PublicKeySize)
 	if lerr != nil {
-		return verifyFail(*jsonOut, lerr.Code, lerr.Detail)
+		return out.fail(lerr.Code, lerr.Detail)
 	}
 	witnesses := make([]ed25519.PublicKey, 0, 3)
 	for _, part := range strings.Split(*witnessHex, ",") {
@@ -269,29 +305,32 @@ func verifyCheckpoint(args []string) int {
 		}
 		key, kerr := parseHex(part, ed25519.PublicKeySize)
 		if kerr != nil {
-			return verifyFail(*jsonOut, kerr.Code, kerr.Detail)
+			return out.fail(kerr.Code, kerr.Detail)
 		}
 		witnesses = append(witnesses, ed25519.PublicKey(key))
 	}
 	if len(witnesses) < 1 || len(witnesses) > 3 {
-		return verifyFail(*jsonOut, core.ErrInvalidArgument, "witness key count")
+		return out.fail(core.ErrInvalidArgument, "witness key count")
 	}
 	body, berr := readLimited(*bodyPath, core.MaxCheckpointBodySize)
 	if berr != nil {
-		return verifyFail(*jsonOut, berr.Code, berr.Detail)
+		return out.fail(berr.Code, berr.Detail)
 	}
 	bundle, bunerr := readLimited(*bundlePath, core.ReceiptHardCapBytes)
 	if bunerr != nil {
-		return verifyFail(*jsonOut, bunerr.Code, bunerr.Detail)
+		return out.fail(bunerr.Code, bunerr.Detail)
 	}
 	if verr := core.VerifyCheckpointBundle(bundle, body, ed25519.PublicKey(logPub), witnesses, policy); verr != nil {
-		return verifyFail(*jsonOut, verr.Code, verr.Detail)
+		return out.fail(verr.Code, verr.Detail)
 	}
 	hash := core.CheckpointHash(body)
-	if *jsonOut {
-		emitJSON(verifyResult{Verified: true, Root: hex.EncodeToString(hash[:])})
+	hashHex := hex.EncodeToString(hash[:])
+	if out.jsonOut {
+		emitJSON(verifyResult{Verified: true, Root: hashHex})
+	} else if out.pretty {
+		printPrettyCheckpoint(hashHex, *bundlePath)
 	} else {
-		fmt.Printf("verified checkpoint hash=%s\n", hex.EncodeToString(hash[:]))
+		fmt.Printf("verified checkpoint hash=%s\n", hashHex)
 	}
 	return exitOK
 }
@@ -315,86 +354,40 @@ func verifyEntry(args []string) int {
 	fs.SetOutput(os.Stderr)
 	entryPath := fs.String("entry", "", "entry CBOR file")
 	jsonOut := fs.Bool("json", false, "emit JSON")
+	pretty := fs.Bool("pretty", false, "human-friendly output")
 	if ok, code := parse(fs, args); !ok {
 		return code
 	}
+	out, ocode := outputFlags(jsonOut, pretty, *entryPath)
+	if ocode != exitOK {
+		return ocode
+	}
 	if *entryPath == "" {
-		return verifyFail(*jsonOut, core.ErrInvalidArgument, "missing entry")
+		return out.fail(core.ErrInvalidArgument, "missing entry")
 	}
 	raw, rerr := readLimited(*entryPath, core.ReceiptEntryMaxBytes)
 	if rerr != nil {
-		return verifyFail(*jsonOut, rerr.Code, rerr.Detail)
+		return out.fail(rerr.Code, rerr.Detail)
 	}
 	entry, derr := core.DecodeReceiptEntry(raw)
 	if derr != nil {
-		return verifyFail(*jsonOut, derr.Code, derr.Detail)
+		return out.fail(derr.Code, derr.Detail)
 	}
-	if *jsonOut {
-		emitJSON(entryResult{
-			Verified: true, Sequence: entry.Sequence, FencingToken: entry.FencingToken,
-			OutcomeCode: entry.OutcomeCode, AuthorityEpoch: entry.AuthorityEpoch,
-			PrevEntryHash:  hex.EncodeToString(entry.PrevEntryHash[:]),
-			ActionDigest:   hex.EncodeToString(entry.ActionDigest[:]),
-			DecisionDigest: hex.EncodeToString(entry.DecisionDigest[:]),
-			PolicyHash:     hex.EncodeToString(entry.PolicyHash[:]),
-			IdempotencyKey: hex.EncodeToString(entry.IdempotencyKey[:]),
-		})
+	res := entryResult{
+		Verified: true, Sequence: entry.Sequence, FencingToken: entry.FencingToken,
+		OutcomeCode: entry.OutcomeCode, AuthorityEpoch: entry.AuthorityEpoch,
+		PrevEntryHash:  hex.EncodeToString(entry.PrevEntryHash[:]),
+		ActionDigest:   hex.EncodeToString(entry.ActionDigest[:]),
+		DecisionDigest: hex.EncodeToString(entry.DecisionDigest[:]),
+		PolicyHash:     hex.EncodeToString(entry.PolicyHash[:]),
+		IdempotencyKey: hex.EncodeToString(entry.IdempotencyKey[:]),
+	}
+	if out.jsonOut {
+		emitJSON(res)
+	} else if out.pretty {
+		printPrettyEntry(res, *entryPath)
 	} else {
 		fmt.Printf("valid entry sequence=%d fencing_token=%d outcome=%d\n", entry.Sequence, entry.FencingToken, entry.OutcomeCode)
-	}
-	return exitOK
-}
-
-type policyResult struct {
-	Valid          bool   `json:"valid"`
-	Error          string `json:"error,omitempty"`
-	PolicyEpoch    uint64 `json:"policy_epoch,omitempty"`
-	AuthorityEpoch uint64 `json:"authority_epoch,omitempty"`
-	RuleCount      int    `json:"rule_count,omitempty"`
-	PolicyHash     string `json:"policy_hash,omitempty"`
-}
-
-func runPolicy(args []string) int {
-	if len(args) == 0 || args[0] != "check" {
-		fmt.Fprintln(os.Stderr, "USAGE: policy check --file F [--json]")
-		return exitUsage
-	}
-	fs := flag.NewFlagSet("policy check", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	file := fs.String("file", "", "compiled policy file")
-	jsonOut := fs.Bool("json", false, "emit JSON")
-	if ok, code := parse(fs, args[1:]); !ok {
-		return code
-	}
-	if *file == "" {
-		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": missing file")
-		return exitUsage
-	}
-	raw, rerr := readLimited(*file, core.PolicyHardCapBytes)
-	if rerr != nil {
-		if *jsonOut {
-			emitJSON(policyResult{Valid: false, Error: rerr.Code + ": " + rerr.Detail})
-		}
-		fmt.Fprintln(os.Stderr, rerr.Error())
-		return exitVerify
-	}
-	p, perr := core.ParsePolicy(raw)
-	if perr != nil {
-		if *jsonOut {
-			emitJSON(policyResult{Valid: false, Error: perr.Code + ": " + perr.Detail})
-		}
-		fmt.Fprintln(os.Stderr, perr.Error())
-		return exitVerify
-	}
-	hash := core.PolicyHash(raw)
-	if *jsonOut {
-		emitJSON(policyResult{
-			Valid: true, PolicyEpoch: p.PolicyEpoch, AuthorityEpoch: p.AuthorityEpoch,
-			RuleCount: p.RuleCount, PolicyHash: hex.EncodeToString(hash[:]),
-		})
-	} else {
-		fmt.Printf("valid policy policy_epoch=%d authority_epoch=%d rules=%d hash=%s\n",
-			p.PolicyEpoch, p.AuthorityEpoch, p.RuleCount, hex.EncodeToString(hash[:]))
 	}
 	return exitOK
 }
@@ -431,7 +424,7 @@ func runSelftest(args []string) int {
 		if *jsonOut {
 			emitJSON(out)
 		} else {
-			fmt.Fprintln(os.Stderr, out.Error)
+			fmt.Fprintln(os.Stderr, sanitizeTerminal(out.Error))
 		}
 		return exitUnsupported
 	}
@@ -473,10 +466,10 @@ func runSelftest(args []string) int {
 			out.Substrate, out.Passed, out.DurationTicks, out.I1BoundaryVerified, out.I4Verified,
 			out.MemoryLocked, out.ExternalIsolation, out.I1Enforced)
 		for _, c := range out.Checks {
-			fmt.Printf("  %-24s passed=%v %s\n", c.Name, c.Passed, c.Detail)
+			fmt.Printf("  %-24s passed=%v %s\n", sanitizeTerminal(c.Name), c.Passed, sanitizeTerminal(c.Detail))
 		}
 		if out.Error != "" {
-			fmt.Fprintln(os.Stderr, out.Error)
+			fmt.Fprintln(os.Stderr, sanitizeTerminal(out.Error))
 		}
 	}
 	return code

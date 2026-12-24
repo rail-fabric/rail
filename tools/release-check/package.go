@@ -125,11 +125,12 @@ func checkPackage(repo string, allowDirty bool) *result {
 		return res
 	}
 
-	// Rust crates: rail-wire (existing) and rail-verify (SPEC-005).
+	// Rust crates: rail-wire (existing), rail-verify (SPEC-005), rail-sdk (SPEC-006).
 	type rustPkg struct{ prefix, dir, filesKey string }
 	for _, p := range []rustPkg{
 		{"", filepath.Join(repo, "packages", "rust", "rail-wire"), "crate_files"},
 		{"rail_verify_", filepath.Join(repo, "packages", "rust", "rail-verify"), "rail_verify_crate_files"},
+		{"rail_sdk_", filepath.Join(repo, "packages", "rust", "rail-sdk"), "rail_sdk_crate_files"},
 	} {
 		checkCargoPackage(res, p.dir, p.prefix, p.filesKey, checks, details, allowDirty)
 	}

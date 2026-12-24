@@ -179,6 +179,17 @@ func DecodeCustodianFrame(b []byte) (*CustodianFrame, *Error) {
 	return f, nil
 }
 
+// DenialEvent describes one denied custodian request. It carries only
+// identifiers and the stable reason code; no payload or secret bytes.
+type DenialEvent struct {
+	Op         uint8
+	RequestID  uint64
+	WorkloadID [16]byte
+	ReasonCode ReasonCode
+	ReasonName string
+	Detail     string
+}
+
 // CustodianServerConfig binds the custodian, attestation verifier, and egress
 // sender behind the typed IPC boundary.
 type CustodianServerConfig struct {
@@ -186,6 +197,9 @@ type CustodianServerConfig struct {
 	Verifier           *AttestationVerifier
 	Sender             EgressSender
 	AllowRotateOverIPC bool
+	// OnDenial, when set, is invoked after a denied response frame has been
+	// encoded, with no custodian lock held. Panics inside it are suppressed.
+	OnDenial func(DenialEvent)
 }
 
 type CustodianServer struct {
@@ -194,6 +208,7 @@ type CustodianServer struct {
 	verifier    *AttestationVerifier
 	sender      EgressSender
 	allowRotate bool
+	onDenial    func(DenialEvent)
 	handled     uint64
 	denied      uint64
 }
@@ -207,7 +222,27 @@ func NewCustodianServer(cfg CustodianServerConfig) (*CustodianServer, *Error) {
 		verifier:    cfg.Verifier,
 		sender:      cfg.Sender,
 		allowRotate: cfg.AllowRotateOverIPC,
+		onDenial:    cfg.OnDenial,
 	}, nil
+}
+
+func (s *CustodianServer) notifyDenial(op uint8, requestID uint64, wid [16]byte, err *Error) {
+	if s.onDenial == nil || err == nil {
+		return
+	}
+	code := ReasonCodeOf(err)
+	ev := DenialEvent{
+		Op:         op,
+		RequestID:  requestID,
+		WorkloadID: wid,
+		ReasonCode: code,
+		ReasonName: ReasonName(code),
+		Detail:     err.Detail,
+	}
+	func() {
+		defer func() { _ = recover() }()
+		s.onDenial(ev)
+	}()
 }
 
 func (s *CustodianServer) Stats() (handled, denied uint64) {
@@ -265,7 +300,17 @@ func (s *CustodianServer) Handle(frame []byte, nowTick uint64) []byte {
 		s.handled++
 		s.denied++
 		s.mu.Unlock()
-		return encodeRawDenial(frame, derr)
+		resp := encodeRawDenial(frame, derr)
+		requestID := uint64(0)
+		var wid [16]byte
+		op := uint8(0)
+		if len(frame) >= CustodianFrameHeaderSize && string(frame[0:8]) == CustodianFrameMagic {
+			requestID = binary.LittleEndian.Uint64(frame[16:24])
+			op = frame[10]
+			copy(wid[:], frame[32:48])
+		}
+		s.notifyDenial(op, requestID, wid, derr)
+		return resp
 	}
 	if req.Kind != CustodianFrameKindRequest {
 		err := errCode(ErrMalformed, "custodian frame is not a request")
@@ -273,7 +318,9 @@ func (s *CustodianServer) Handle(frame []byte, nowTick uint64) []byte {
 		s.handled++
 		s.denied++
 		s.mu.Unlock()
-		return s.encodeResponse(req, nil, err)
+		resp := s.encodeResponse(req, nil, err)
+		s.notifyDenial(req.Op, req.RequestID, req.WorkloadID, err)
+		return resp
 	}
 	payload, herr := s.dispatch(req, nowTick)
 	s.mu.Lock()
@@ -282,7 +329,11 @@ func (s *CustodianServer) Handle(frame []byte, nowTick uint64) []byte {
 		s.denied++
 	}
 	s.mu.Unlock()
-	return s.encodeResponse(req, payload, herr)
+	resp := s.encodeResponse(req, payload, herr)
+	if herr != nil {
+		s.notifyDenial(req.Op, req.RequestID, req.WorkloadID, herr)
+	}
+	return resp
 }
 
 func (s *CustodianServer) dispatch(req *CustodianFrame, nowTick uint64) ([]byte, *Error) {

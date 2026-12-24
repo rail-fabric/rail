@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -25,17 +26,6 @@ import (
 	"rail/core/localipc"
 	"rail/core/transport"
 )
-
-type execConfig struct {
-	SecretFile              string   `json:"secret_file"`
-	HeaderName              string   `json:"header_name"`
-	Prefix                  string   `json:"prefix"`
-	Hosts                   []string `json:"hosts"`
-	TLSCAFile               string   `json:"tls_ca_file"`
-	SocketPath              string   `json:"socket_path"`
-	VerifierPubHex          string   `json:"verifier_pub_hex"`
-	ReferenceMeasurementHex string   `json:"reference_measurement_hex"`
-}
 
 var childEnvAllowlist = []string{"PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "LANG", "TZ"}
 
@@ -68,11 +58,33 @@ func buildChildEnv(parent []string, extra map[string]string) []string {
 	return out
 }
 
+func deriveLaunchIdempotency(wl [16]byte, resourceID uint64, amount int64) [16]byte {
+	h := sha256.New()
+	h.Write([]byte("RAIL-EXEC-LAUNCH-V1"))
+	h.Write(wl[:])
+	var b [16]byte
+	binary.LittleEndian.PutUint64(b[0:8], resourceID)
+	binary.LittleEndian.PutUint64(b[8:16], uint64(amount))
+	h.Write(b[:])
+	sum := h.Sum(nil)
+	var id [16]byte
+	copy(id[:], sum[:16])
+	if isZero16(id) {
+		id[0] = 1
+	}
+	return id
+}
+
 func runExec(args []string) int {
 	fs := flag.NewFlagSet("exec", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	cfgPath := fs.String("config", "", "exec config JSON")
-	workloadHex := fs.String("workload-id", "", "16-byte workload id hex")
+	cfgPath := fs.String("config", "", "exec config JSON (default rail.workspace.json when present)")
+	workloadHex := fs.String("workload-id", "", "16-byte workload id hex (default from config)")
+	amountFlag := fs.Int64("amount", -1, "override amount_minor for launch authorization")
+	resourceFlag := fs.Uint64("resource", 0, "override resource_id for launch authorization")
+	idemFlag := fs.String("idempotency-key", "", "override launch idempotency key (32 hex)")
+	policyFlag := fs.String("policy", "", "override policy source or binary file")
+	noPolicy := fs.Bool("no-policy", false, "skip launch authorization and receipt")
 	requireI1 := fs.Bool("require-i1", false, "require I1 boundary and external isolation")
 	external := fs.Bool("external-isolation", false, "declare external isolation boundary")
 	namespace := fs.Bool("namespace", false, "run child in Linux user/net/mount namespaces")
@@ -81,11 +93,31 @@ func runExec(args []string) int {
 		return code
 	}
 	childArgs := fs.Args()
-	if *cfgPath == "" || *workloadHex == "" || len(childArgs) == 0 {
-		fmt.Fprintln(os.Stderr, "USAGE: exec --config F --workload-id HEX32 -- CMD [ARGS...]")
+	configPath := *cfgPath
+	if configPath == "" {
+		if _, err := os.Stat("rail.workspace.json"); err == nil {
+			configPath = "rail.workspace.json"
+		}
+	}
+	if configPath == "" || len(childArgs) == 0 {
+		fmt.Fprintln(os.Stderr, "USAGE: exec [--config F] -- CMD [ARGS...]")
 		return exitUsage
 	}
-	wlBytes, werr := hex.DecodeString(strings.TrimSpace(*workloadHex))
+	cfg, cerr := loadWorkspaceConfig(configPath)
+	if cerr != nil {
+		fmt.Fprintln(os.Stderr, cerr.Code+": "+sanitizeTerminal(cerr.Detail))
+		return exitUsage
+	}
+	baseDir := filepath.Dir(configPath)
+	wlHex := strings.ToLower(strings.TrimSpace(*workloadHex))
+	if wlHex == "" {
+		wlHex = strings.ToLower(strings.TrimSpace(cfg.WorkloadID))
+	}
+	if wlHex == "" {
+		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": workload id required")
+		return exitUsage
+	}
+	wlBytes, werr := hex.DecodeString(wlHex)
 	if werr != nil || len(wlBytes) != 16 {
 		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": workload id must be 32 hex chars")
 		return exitUsage
@@ -96,23 +128,141 @@ func runExec(args []string) int {
 		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": workload id must be non-zero")
 		return exitUsage
 	}
-	cfgRaw, rerr := os.ReadFile(*cfgPath)
-	if rerr != nil {
-		fmt.Fprintln(os.Stderr, "IO_ERROR: cannot read config")
-		return exitUsage
-	}
-	var cfg execConfig
-	if jerr := json.Unmarshal(cfgRaw, &cfg); jerr != nil {
-		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": invalid config JSON")
-		return exitUsage
-	}
 	if cfg.SecretFile == "" || cfg.HeaderName == "" || len(cfg.Hosts) == 0 {
 		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": config requires secret_file, header_name, hosts")
 		return exitUsage
 	}
-	secretRaw, serr := readLimited(cfg.SecretFile, core.MaxSecretBytes)
+
+	// Launch authorization and receipt (SPEC-006 §3.2). Runs before the
+	// child starts so a durable receipt always precedes the launched effect.
+	var artifacts *receiptArtifacts
+	policyPath := ""
+	if *policyFlag != "" {
+		policyPath = *policyFlag
+	} else if cfg.Policy != "" {
+		policyPath = resolvePath(baseDir, cfg.Policy)
+	}
+	if !*noPolicy && policyPath != "" {
+		p, pbytes, diags, perr := loadCompiledPolicy(policyPath)
+		if perr != nil {
+			fmt.Fprintln(os.Stderr, perr.Code+": "+sanitizeTerminal(perr.Detail))
+			return exitVerify
+		}
+		if len(diags) > 0 {
+			for _, d := range diags {
+				fmt.Fprintln(os.Stderr, formatDiagnostic(policyPath, d))
+			}
+			return exitVerify
+		}
+		resourceID := cfg.ResourceID
+		if resourceID == 0 {
+			resourceID = 1
+		}
+		if *resourceFlag != 0 {
+			resourceID = *resourceFlag
+		}
+		amount := cfg.AmountMinor
+		if *amountFlag >= 0 {
+			amount = *amountFlag
+		}
+		if amount < 0 {
+			fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": amount must be non-negative")
+			return exitUsage
+		}
+		var idem [16]byte
+		if strings.TrimSpace(*idemFlag) != "" {
+			idBytes, ierr := hex.DecodeString(strings.TrimSpace(*idemFlag))
+			if ierr != nil || len(idBytes) != 16 || isZero16([16]byte(idBytes)) {
+				fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": idempotency key must be non-zero 32 hex chars")
+				return exitUsage
+			}
+			copy(idem[:], idBytes)
+		} else {
+			idem = deriveLaunchIdempotency(workload, resourceID, amount)
+		}
+		la, aerr := setupLaunchAuthority(baseDir, cfg, p, pbytes)
+		if aerr != nil {
+			fmt.Fprintln(os.Stderr, aerr.Code+": "+sanitizeTerminal(aerr.Detail))
+			return exitVerify
+		}
+		env, berr := core.BuildEnvelope(core.OpcodeAuthorizeMutation, 0, p.PolicyEpoch, 0, 1, amount, workload, resourceID, idem, []byte("rail-exec-launch"))
+		if berr != nil {
+			fmt.Fprintln(os.Stderr, berr.Code+": "+sanitizeTerminal(berr.Detail))
+			return exitVerify
+		}
+		resp, subErr := la.auth.Submit(env)
+		if subErr != nil {
+			code := core.ReasonCodeOf(subErr)
+			printGuidance(guidance{
+				title: "action denied", reasonCode: uint16(code), reason: core.ReasonName(code),
+				resourceID: fmt.Sprintf("%d", resourceID), policyRule: describeRule(p, resourceID),
+				next: "rail policy explain --file " + shellQuote(policyPath) + " --resource " + fmt.Sprintf("%d", resourceID) + " --op authorize_mutation --amount " + fmt.Sprintf("%d", amount),
+			})
+			return exitVerify
+		}
+		switch resp.Decision() {
+		case core.DecisionDeny:
+			code := resp.Reason()
+			printGuidance(guidance{
+				title: "action denied", reasonCode: uint16(code), reason: core.ReasonName(code),
+				resourceID: fmt.Sprintf("%d", resourceID), policyRule: describeRule(p, resourceID),
+				next: "rail policy explain --file " + shellQuote(policyPath) + " --resource " + fmt.Sprintf("%d", resourceID) + " --op authorize_mutation --amount " + fmt.Sprintf("%d", amount),
+			})
+			return exitVerify
+		case core.DecisionEscrow:
+			pendingDir := resolvePath(baseDir, cfg.PendingDir)
+			if pendingDir == "" {
+				pendingDir = filepath.Join(baseDir, ".rail", "pending")
+			}
+			idHex := hex.EncodeToString(idem[:])
+			if werr := writeFileAtomic(filepath.Join(pendingDir, idHex+".env"), []byte(hex.EncodeToString(env)+"\n"), 0o600); werr != nil {
+				fmt.Fprintln(os.Stderr, "IO_ERROR: cannot write pending envelope")
+				return exitVerify
+			}
+			meta := map[string]any{
+				"escrow_id": idHex, "workload_id": wlHex, "resource_id": resourceID, "amount_minor": amount,
+				"policy_hash": hex.EncodeToString(p.Hash[:]), "fencing_token": resp.FencingToken(),
+			}
+			metaBytes, _ := json.MarshalIndent(meta, "", "  ")
+			if werr := writeFileAtomic(filepath.Join(pendingDir, idHex+".json"), append(metaBytes, '\n'), 0o600); werr != nil {
+				fmt.Fprintln(os.Stderr, "IO_ERROR: cannot write pending metadata")
+				return exitVerify
+			}
+			printGuidance(guidance{
+				title: "action held in escrow", reasonCode: uint16(core.ReasonEscrowRequired), reason: core.ReasonName(core.ReasonEscrowRequired),
+				resourceID: fmt.Sprintf("%d", resourceID), policyRule: describeRule(p, resourceID), requestID: idHex,
+				next: "rail approve --workspace " + shellQuote(baseDir) + " --escrow-id " + idHex,
+			})
+			return exitVerify
+		case core.DecisionAllow:
+			receiptsDir := resolvePath(baseDir, cfg.ReceiptsDir)
+			if receiptsDir == "" {
+				receiptsDir = filepath.Join(baseDir, ".rail", "receipts")
+			}
+			meta := map[string]any{
+				"action": "exec_launch", "workload_id": wlHex, "resource_id": resourceID, "amount_minor": amount,
+				"policy_hash": hex.EncodeToString(p.Hash[:]),
+			}
+			art, werr := writeReceiptArtifacts(receiptsDir, la, resp.ReceiptSeq(), meta)
+			if werr != nil {
+				fmt.Fprintln(os.Stderr, werr.Code+": "+sanitizeTerminal(werr.Detail))
+				return exitVerify
+			}
+			artifacts = &art
+			if !*jsonOut {
+				fmt.Fprintf(os.Stderr, "rail: launch receipt written: %s\n", sanitizeTerminal(art.ReceiptFile))
+				fmt.Fprintf(os.Stderr, "rail: verify: %s\n", sanitizeTerminal(art.VerifyCommand))
+			}
+		default:
+			fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": unexpected decision")
+			return exitVerify
+		}
+	}
+
+	secretPath := resolvePath(baseDir, cfg.SecretFile)
+	secretRaw, serr := readLimited(secretPath, core.MaxSecretBytes)
 	if serr != nil {
-		fmt.Fprintln(os.Stderr, serr.Code+": "+serr.Detail)
+		fmt.Fprintln(os.Stderr, serr.Code+": "+sanitizeTerminal(serr.Detail))
 		return exitUsage
 	}
 	// Trim a single trailing newline so secret files can be written with echo.
@@ -138,22 +288,22 @@ func runExec(args []string) int {
 	if err := adapter.Start(ctx, hostiso.StartConfig{
 		ExternalIsolation: *external, RequireI1: *requireI1, NowTick: 1000,
 	}); err != nil {
-		fmt.Fprintln(os.Stderr, err.Error())
+		fmt.Fprintln(os.Stderr, sanitizeTerminal(err.Error()))
 		return exitUnsupported
 	}
 	if *namespace {
 		nsAdapter := hostiso.NewNamespaceAdapter()
 		if err := nsAdapter.Probe(ctx); err != nil {
-			fmt.Fprintln(os.Stderr, err.Error())
+			fmt.Fprintln(os.Stderr, sanitizeTerminal(err.Error()))
 			return exitUnsupported
 		}
 	}
 
 	var roots *x509.CertPool
 	if cfg.TLSCAFile != "" {
-		pemBytes, perr := readLimited(cfg.TLSCAFile, 1<<20)
+		pemBytes, perr := readLimited(resolvePath(baseDir, cfg.TLSCAFile), 1<<20)
 		if perr != nil {
-			fmt.Fprintln(os.Stderr, perr.Code+": "+perr.Detail)
+			fmt.Fprintln(os.Stderr, perr.Code+": "+sanitizeTerminal(perr.Detail))
 			return exitUsage
 		}
 		roots = x509.NewCertPool()
@@ -164,7 +314,7 @@ func runExec(args []string) int {
 	}
 	sender, terr := transport.New(transport.Config{RootCAs: roots})
 	if terr != nil {
-		fmt.Fprintln(os.Stderr, terr.Error())
+		fmt.Fprintln(os.Stderr, sanitizeTerminal(terr.Error()))
 		return exitUsage
 	}
 	var verifier *core.AttestationVerifier
@@ -175,12 +325,12 @@ func runExec(args []string) int {
 		}
 		pub, kerr := parseHex(cfg.VerifierPubHex, ed25519.PublicKeySize)
 		if kerr != nil {
-			fmt.Fprintln(os.Stderr, kerr.Error())
+			fmt.Fprintln(os.Stderr, sanitizeTerminal(kerr.Error()))
 			return exitUsage
 		}
 		meas, merr := parseHex(cfg.ReferenceMeasurementHex, 32)
 		if merr != nil {
-			fmt.Fprintln(os.Stderr, merr.Error())
+			fmt.Fprintln(os.Stderr, sanitizeTerminal(merr.Error()))
 			return exitUsage
 		}
 		var m [32]byte
@@ -189,30 +339,34 @@ func runExec(args []string) int {
 			TrustedKeys: []ed25519.PublicKey{ed25519.PublicKey(pub)}, ReferenceMeasurements: [][32]byte{m},
 		})
 		if verr != nil {
-			fmt.Fprintln(os.Stderr, verr.Error())
+			fmt.Fprintln(os.Stderr, sanitizeTerminal(verr.Error()))
 			return exitUsage
 		}
 		verifier = v
 	}
 	cust, cerr := core.NewCustodian(core.CustodianConfig{})
 	if cerr != nil {
-		fmt.Fprintln(os.Stderr, cerr.Error())
+		fmt.Fprintln(os.Stderr, sanitizeTerminal(cerr.Error()))
 		return exitUnsupported
 	}
 	defer cust.Close()
 	secretID := deriveSecretID()
 	if err := cust.RegisterSecret(secretID, secret, cfg.HeaderName, cfg.Prefix, cfg.Hosts, 1000); err != nil {
-		fmt.Fprintln(os.Stderr, err.Error())
+		fmt.Fprintln(os.Stderr, sanitizeTerminal(err.Error()))
 		return exitUsage
 	}
 	custServer, cserr := core.NewCustodianServer(core.CustodianServerConfig{
 		Custodian: cust, Verifier: verifier, Sender: sender,
+		OnDenial: printCustodianDenial,
 	})
 	if cserr != nil {
-		fmt.Fprintln(os.Stderr, cserr.Error())
+		fmt.Fprintln(os.Stderr, sanitizeTerminal(cserr.Error()))
 		return exitUsage
 	}
 	sockPath := cfg.SocketPath
+	if sockPath != "" {
+		sockPath = resolvePath(baseDir, sockPath)
+	}
 	if sockPath == "" {
 		dir, derr := os.MkdirTemp("", "railexec")
 		if derr != nil {
@@ -228,7 +382,7 @@ func runExec(args []string) int {
 		FrameTimeout: 2 * time.Second,
 	})
 	if ierr != nil {
-		fmt.Fprintln(os.Stderr, ierr.Error())
+		fmt.Fprintln(os.Stderr, sanitizeTerminal(ierr.Error()))
 		return exitUsage
 	}
 	if err := ipcServer.Start(ctx); err != nil {
@@ -240,7 +394,7 @@ func runExec(args []string) int {
 	cmd := exec.CommandContext(ctx, childArgs[0], childArgs[1:]...)
 	cmd.Env = buildChildEnv(os.Environ(), map[string]string{
 		"RAIL_IPC_SOCKET":  sockPath,
-		"RAIL_WORKLOAD_ID": strings.ToLower(*workloadHex),
+		"RAIL_WORKLOAD_ID": wlHex,
 	})
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
@@ -248,17 +402,22 @@ func runExec(args []string) int {
 	cmd.ExtraFiles = nil
 	if *namespace {
 		if err := applyIsolation(cmd); err != nil {
-			fmt.Fprintln(os.Stderr, err.Error())
+			fmt.Fprintln(os.Stderr, sanitizeTerminal(err.Error()))
 			return exitUnsupported
 		}
 	}
 	if *jsonOut {
-		emitJSON(map[string]any{
-			"workload_id":        strings.ToLower(*workloadHex),
+		m := map[string]any{
+			"workload_id":        wlHex,
 			"ipc_socket":         sockPath,
 			"external_isolation": *external,
 			"i1_enforced":        *requireI1 && *external,
-		})
+		}
+		if artifacts != nil {
+			m["receipt"] = artifacts
+			m["verify_command"] = artifacts.VerifyCommand
+		}
+		emitJSON(m)
 	}
 	err := cmd.Run()
 	if err == nil {

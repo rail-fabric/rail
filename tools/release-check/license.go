@@ -30,6 +30,7 @@ var canonicalLicenseFiles = map[string]string{
 	"LICENSES/Apache-2.0.txt":           apacheSHA256,
 	"packages/rust/rail-wire/LICENSE":   apacheSHA256,
 	"packages/rust/rail-verify/LICENSE": apacheSHA256,
+	"packages/rust/rail-sdk/LICENSE":    apacheSHA256,
 	"packages/npm/rail-wire/LICENSE":    apacheSHA256,
 	"packages/npm/sdk/LICENSE":          apacheSHA256,
 }
@@ -198,7 +199,7 @@ func checkLicense(repo string) *result {
 	}
 
 	// Package metadata must agree with the permissive matrix.
-	for _, crate := range []string{"rail-wire", "rail-verify"} {
+	for _, crate := range []string{"rail-wire", "rail-verify", "rail-sdk"} {
 		rel := "packages/rust/" + crate + "/Cargo.toml"
 		cargoPath := filepath.Join(repo, "packages", "rust", crate, "Cargo.toml")
 		if data, rerr := os.ReadFile(cargoPath); rerr != nil {

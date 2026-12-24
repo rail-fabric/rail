@@ -89,7 +89,10 @@ func probeEBPF(ctx context.Context) *core.Error {
 	if _, err := os.Stat("/sys/fs/bpf"); err != nil {
 		return errCode(core.ErrUnsupportedSubstrate, "bpf filesystem absent")
 	}
-	_, _, errno := syscall.Syscall(syscall.SYS_BPF, 0, 0, 0)
+	if bpfSyscallNumber == 0 {
+		return errCode(core.ErrUnsupportedSubstrate, "bpf syscall number unknown for architecture")
+	}
+	_, _, errno := syscall.Syscall(bpfSyscallNumber, 0, 0, 0)
 	if errno == syscall.ENOSYS {
 		return errCode(core.ErrUnsupportedSubstrate, "bpf syscall unsupported")
 	}
