@@ -65,6 +65,10 @@ func TestExecQuickstartReceiptFlow(t *testing.T) {
 		t.Fatalf("missing log.pub: %v", err)
 	}
 	pubHex := strings.TrimSpace(string(pubRaw))
+	verifyExtra := []string{}
+	if mlRaw, merr := os.ReadFile(filepath.Join(receipts, "mldsa.pub")); merr == nil {
+		verifyExtra = []string{"--mldsa-pub", strings.TrimSpace(string(mlRaw))}
+	}
 	meta := readJSONFile(t, filepath.Join(receipts, "meta.json"))
 	if meta["action"] != "exec_launch" || meta["workload_id"] == "" || meta["policy_hash"] == "" {
 		t.Fatalf("unexpected meta: %+v", meta)
@@ -72,7 +76,8 @@ func TestExecQuickstartReceiptFlow(t *testing.T) {
 	if seq, ok := meta["sequence"].(float64); !ok || seq != 1 {
 		t.Fatalf("unexpected sequence in meta: %+v", meta)
 	}
-	code, stdout, stderr = captureRun(t, "verify", "receipt", "--receipt", receiptFile, "--entry", entryFile, "--pub", pubHex, "--pretty")
+	verifyArgs := append([]string{"verify", "receipt", "--receipt", receiptFile, "--entry", entryFile, "--pub", pubHex, "--pretty"}, verifyExtra...)
+	code, stdout, stderr = captureRun(t, verifyArgs...)
 	if code != exitOK {
 		t.Fatalf("verify receipt --pretty exit %d: %s %s", code, stdout, stderr)
 	}
@@ -88,7 +93,8 @@ func TestExecQuickstartReceiptFlow(t *testing.T) {
 		t.Fatalf("unexpected pretty entry output: %q", stdout)
 	}
 	assertPrintableASCII(t, "entry pretty", stdout)
-	code, stdout, _ = captureRun(t, "verify", "receipt", "--receipt", receiptFile, "--entry", entryFile, "--pub", pubHex, "--json")
+	verifyJSONArgs := append([]string{"verify", "receipt", "--receipt", receiptFile, "--entry", entryFile, "--pub", pubHex, "--json"}, verifyExtra...)
+	code, stdout, _ = captureRun(t, verifyJSONArgs...)
 	if code != exitOK || !strings.Contains(stdout, `"verified":true`) {
 		t.Fatalf("verify receipt --json exit %d: %s", code, stdout)
 	}
@@ -100,7 +106,8 @@ func TestExecQuickstartReceiptFlow(t *testing.T) {
 	if err := os.WriteFile(badReceipt, tampered, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, stdout, _ = captureRun(t, "verify", "receipt", "--receipt", badReceipt, "--entry", entryFile, "--pub", pubHex, "--pretty")
+	badArgs := append([]string{"verify", "receipt", "--receipt", badReceipt, "--entry", entryFile, "--pub", pubHex, "--pretty"}, verifyExtra...)
+	code, stdout, _ = captureRun(t, badArgs...)
 	if code != exitVerify {
 		t.Fatalf("tampered receipt exit %d, want %d", code, exitVerify)
 	}
@@ -226,7 +233,12 @@ func TestExecEscrowAndApprove(t *testing.T) {
 	receiptFile := filepath.Join(receipts, "receipt.bin")
 	entryFile := filepath.Join(receipts, "entry.bin")
 	pubHex := strings.TrimSpace(string(mustRead(t, filepath.Join(receipts, "log.pub"))))
-	code, stdout, stderr = captureRun(t, "verify", "receipt", "--receipt", receiptFile, "--entry", entryFile, "--pub", pubHex, "--pretty")
+	escrowExtra := []string{}
+	if mlRaw, merr := os.ReadFile(filepath.Join(receipts, "mldsa.pub")); merr == nil {
+		escrowExtra = []string{"--mldsa-pub", strings.TrimSpace(string(mlRaw))}
+	}
+	escrowVerifyArgs := append([]string{"verify", "receipt", "--receipt", receiptFile, "--entry", entryFile, "--pub", pubHex, "--pretty"}, escrowExtra...)
+	code, stdout, stderr = captureRun(t, escrowVerifyArgs...)
 	if code != exitOK {
 		t.Fatalf("verify approved receipt exit %d: %s %s", code, stdout, stderr)
 	}
@@ -258,7 +270,7 @@ func TestExecSecretNeverLeaksToOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Header name rejected by the custodian: error must stay static.
-	cfg := `{"secret_file":"secret.txt","header_name":"X-Bad-Header","prefix":"Bearer ","hosts":["api.example.test"]}`
+	cfg := `{"secret_file":"secret.txt","header_name":"Bad Header","prefix":"Bearer ","hosts":["api.example.test"]}`
 	if err := os.WriteFile(filepath.Join(dir, "ws.json"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -26,6 +26,7 @@ func newTestLog(t *testing.T, cfg ReceiptLogConfig) (*ReceiptLog, *MemorySink, [
 	if cfg.Suite == (SuitePolicy{}) {
 		cfg.Suite = DefaultSuitePolicy()
 	}
+	cfg.AllowLocalWitnesses = true
 	l, err := NewReceiptLog(cfg)
 	if err != nil {
 		t.Fatal(err)

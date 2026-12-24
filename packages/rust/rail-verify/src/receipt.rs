@@ -5,9 +5,13 @@
 //! and checkpoint bundles (SPEC-002/SPEC-003/SPEC-005).
 
 use crate::SdkError;
-use crate::cbor::{Decoder, write_array_header, write_bstr, write_int, write_map_header, write_null, write_tstr, write_uint};
+use crate::cbor::{
+    Decoder, write_array_header, write_bstr, write_int, write_map_header, write_null, write_tstr,
+    write_uint,
+};
 use crate::ed25519;
 use crate::sha256::sha256;
+use std::collections::HashMap;
 
 pub const RECEIPT_ENTRY_MAX_BYTES: usize = 256;
 pub const RECEIPT_HARD_CAP_BYTES: usize = 65536;
@@ -16,6 +20,10 @@ pub const MAX_CHECKPOINT_BODY_SIZE: usize = 512;
 
 pub const COSE_ALG_EDDSA: i64 = -8;
 pub const COSE_ALG_ED25519: i64 = -19;
+pub const COSE_ALG_MLDSA65: i64 = -49;
+pub const HYBRID_RECEIPT_TAG: u64 = 399;
+pub const MLDSA65_PUBLIC_BYTES: usize = 1952;
+pub const MLDSA65_SIGNATURE_BYTES: usize = 3309;
 pub const COSE_HEADER_ALG: i64 = 1;
 pub const COSE_HEADER_VDS: i64 = 395;
 pub const COSE_HEADER_VDP: i64 = 396;
@@ -29,6 +37,8 @@ pub const COSE_TAG_SIGN1: u64 = 18;
 pub struct SuitePolicy {
     pub allow_alg8: bool,
     pub allow_alg19: bool,
+    pub allow_alg49: bool,
+    pub require_hybrid: bool,
 }
 
 impl Default for SuitePolicy {
@@ -36,6 +46,8 @@ impl Default for SuitePolicy {
         SuitePolicy {
             allow_alg8: true,
             allow_alg19: true,
+            allow_alg49: true,
+            require_hybrid: false,
         }
     }
 }
@@ -45,6 +57,7 @@ impl SuitePolicy {
         match alg {
             COSE_ALG_EDDSA => self.allow_alg8,
             COSE_ALG_ED25519 => self.allow_alg19,
+            COSE_ALG_MLDSA65 => self.allow_alg49,
             _ => false,
         }
     }
@@ -98,7 +111,10 @@ pub fn encode_receipt_entry(e: &ReceiptEntry) -> Result<Vec<u8>, SdkError> {
     write_uint(&mut out, e.authority_epoch);
     write_uint(&mut out, e.outcome_code as u64);
     if out.len() > RECEIPT_ENTRY_MAX_BYTES {
-        return Err(SdkError::new("RECEIPT_TOO_LARGE", "entry exceeds 256 bytes"));
+        return Err(SdkError::new(
+            "RECEIPT_TOO_LARGE",
+            "entry exceeds 256 bytes",
+        ));
     }
     Ok(out)
 }
@@ -109,7 +125,9 @@ pub fn decode_receipt_entry(b: &[u8]) -> Result<ReceiptEntry, SdkError> {
         return Err(receipt_err("receipt entry length"));
     }
     let mut d = Decoder::new(b);
-    let n = d.array_len(10).map_err(|_| receipt_err("receipt entry array"))?;
+    let n = d
+        .array_len(10)
+        .map_err(|_| receipt_err("receipt entry array"))?;
     if n != 10 {
         return Err(receipt_err("receipt entry array length"));
     }
@@ -221,7 +239,10 @@ pub fn verify_inclusion(
 ) -> Result<(), SdkError> {
     let got = compute_inclusion_root(leaf_hash, leaf_index, tree_size, path)?;
     if got != root {
-        return Err(SdkError::new("RECEIPT_ROOT_MISMATCH", "inclusion root mismatch"));
+        return Err(SdkError::new(
+            "RECEIPT_ROOT_MISMATCH",
+            "inclusion root mismatch",
+        ));
     }
     Ok(())
 }
@@ -296,14 +317,14 @@ fn sig_structure(protected: &[u8], payload: &[u8]) -> Vec<u8> {
     out
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct InclusionProof {
     tree_size: u64,
     leaf_index: u64,
     path: Vec<[u8; 32]>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ConsistencyProof {
     old_size: u64,
     new_size: u64,
@@ -311,8 +332,9 @@ struct ConsistencyProof {
 }
 
 struct ParsedReceipt {
+    alg: i64,
     protected: Vec<u8>,
-    signature: [u8; 64],
+    signature: Vec<u8>,
     inclusion: Option<InclusionProof>,
     consistency: Option<ConsistencyProof>,
 }
@@ -326,24 +348,32 @@ fn parse_path(d: &mut Decoder<'_>, min_len: usize) -> Result<Vec<[u8; 32]>, SdkE
     }
     let mut path = Vec::with_capacity(pl);
     for _ in 0..pl {
-        path.push(fixed::<32>(d.bstr(32).map_err(|_| receipt_err("proof hash"))?)?);
+        path.push(fixed::<32>(
+            d.bstr(32).map_err(|_| receipt_err("proof hash"))?,
+        )?);
     }
     Ok(path)
 }
 
 fn decode_receipt(b: &[u8], policy: SuitePolicy) -> Result<ParsedReceipt, SdkError> {
     if b.len() > RECEIPT_HARD_CAP_BYTES {
-        return Err(SdkError::new("RECEIPT_TOO_LARGE", "receipt exceeds hard cap"));
+        return Err(SdkError::new(
+            "RECEIPT_TOO_LARGE",
+            "receipt exceeds hard cap",
+        ));
     }
     let mut d = Decoder::new(b);
-    d.tag(COSE_TAG_SIGN1).map_err(|_| receipt_err("receipt tag"))?;
+    d.tag(COSE_TAG_SIGN1)
+        .map_err(|_| receipt_err("receipt tag"))?;
     let n = d.array_len(4).map_err(|_| receipt_err("receipt array"))?;
     if n != 4 {
         return Err(receipt_err("receipt array length"));
     }
     let prot = d.bstr(256).map_err(|_| receipt_err("receipt protected"))?;
     let mut pd = Decoder::new(&prot);
-    let mn = pd.map_len(2).map_err(|_| receipt_err("protected map length"))?;
+    let mn = pd
+        .map_len(2)
+        .map_err(|_| receipt_err("protected map length"))?;
     if mn != 2 {
         return Err(receipt_err("protected map length"));
     }
@@ -357,14 +387,20 @@ fn decode_receipt(b: &[u8], policy: SuitePolicy) -> Result<ParsedReceipt, SdkErr
         return Err(receipt_err("protected vds key"));
     }
     let vds = pd.int().map_err(|_| receipt_err("protected vds value"))?;
-    pd.finish().map_err(|_| receipt_err("protected trailing bytes"))?;
+    pd.finish()
+        .map_err(|_| receipt_err("protected trailing bytes"))?;
     if !policy.allows(alg) {
-        return Err(SdkError::new("ALGORITHM_UNSUPPORTED", "receipt alg not allowed"));
+        return Err(SdkError::new(
+            "ALGORITHM_UNSUPPORTED",
+            "receipt alg not allowed",
+        ));
     }
     if vds != VDS_RFC9162_SHA256 {
         return Err(receipt_err("receipt vds"));
     }
-    let un = d.map_len(1).map_err(|_| receipt_err("unprotected map length"))?;
+    let un = d
+        .map_len(1)
+        .map_err(|_| receipt_err("unprotected map length"))?;
     if un != 1 {
         return Err(receipt_err("unprotected map length"));
     }
@@ -385,18 +421,35 @@ fn decode_receipt(b: &[u8], policy: SuitePolicy) -> Result<ParsedReceipt, SdkErr
         return Err(receipt_err("vdp proof array"));
     }
     let content = d.bstr(4096).map_err(|_| receipt_err("vdp proof content"))?;
-    d.null().map_err(|_| receipt_err("receipt payload not detached null"))?;
-    let sig = fixed::<64>(d.bstr(64).map_err(|_| receipt_err("receipt signature"))?)?;
-    d.finish().map_err(|_| receipt_err("receipt trailing bytes"))?;
+    d.null()
+        .map_err(|_| receipt_err("receipt payload not detached null"))?;
+    let sig_raw = d
+        .bstr(MLDSA65_SIGNATURE_BYTES)
+        .map_err(|_| receipt_err("receipt signature"))?;
+    let sig = if alg == COSE_ALG_MLDSA65 {
+        if sig_raw.len() != MLDSA65_SIGNATURE_BYTES {
+            return Err(receipt_err("receipt signature length"));
+        }
+        sig_raw
+    } else {
+        fixed::<64>(sig_raw)
+            .map_err(|_| receipt_err("receipt signature"))?
+            .to_vec()
+    };
+    d.finish()
+        .map_err(|_| receipt_err("receipt trailing bytes"))?;
 
     let mut parsed = ParsedReceipt {
+        alg,
         protected: prot,
         signature: sig,
         inclusion: None,
         consistency: None,
     };
     let mut cd = Decoder::new(&content);
-    let cn = cd.array_len(3).map_err(|_| receipt_err("proof content array"))?;
+    let cn = cd
+        .array_len(3)
+        .map_err(|_| receipt_err("proof content array"))?;
     if cn != 3 {
         return Err(receipt_err("proof content array length"));
     }
@@ -410,7 +463,8 @@ fn decode_receipt(b: &[u8], policy: SuitePolicy) -> Result<ParsedReceipt, SdkErr
             return Err(receipt_err("inclusion leaf index"));
         }
         let path = parse_path(&mut cd, 0)?;
-        cd.finish().map_err(|_| receipt_err("inclusion trailing bytes"))?;
+        cd.finish()
+            .map_err(|_| receipt_err("inclusion trailing bytes"))?;
         parsed.inclusion = Some(InclusionProof {
             tree_size,
             leaf_index,
@@ -426,7 +480,8 @@ fn decode_receipt(b: &[u8], policy: SuitePolicy) -> Result<ParsedReceipt, SdkErr
             return Err(receipt_err("consistency new size"));
         }
         let path = parse_path(&mut cd, 1)?;
-        cd.finish().map_err(|_| receipt_err("consistency trailing bytes"))?;
+        cd.finish()
+            .map_err(|_| receipt_err("consistency trailing bytes"))?;
         parsed.consistency = Some(ConsistencyProof {
             old_size,
             new_size,
@@ -445,6 +500,15 @@ pub fn verify_inclusion_receipt(
     policy: SuitePolicy,
 ) -> Result<[u8; 32], SdkError> {
     let pr = decode_receipt(receipt_bytes, policy)?;
+    if policy.require_hybrid {
+        return Err(SdkError::new("HYBRID_REQUIRED", "hybrid receipt required"));
+    }
+    if pr.alg == COSE_ALG_MLDSA65 {
+        return Err(SdkError::new(
+            "ALGORITHM_UNSUPPORTED",
+            "single ML-DSA receipt requires hybrid verifier",
+        ));
+    }
     let inc = match pr.inclusion {
         Some(ref p) if pr.consistency.is_none() => p,
         _ => return Err(receipt_err("expected inclusion receipt")),
@@ -470,6 +534,15 @@ pub fn verify_consistency_receipt(
     policy: SuitePolicy,
 ) -> Result<(), SdkError> {
     let pr = decode_receipt(receipt_bytes, policy)?;
+    if policy.require_hybrid {
+        return Err(SdkError::new("HYBRID_REQUIRED", "hybrid receipt required"));
+    }
+    if pr.alg == COSE_ALG_MLDSA65 {
+        return Err(SdkError::new(
+            "ALGORITHM_UNSUPPORTED",
+            "single ML-DSA receipt requires hybrid verifier",
+        ));
+    }
     let con = match pr.consistency {
         Some(ref p) if pr.inclusion.is_none() => p,
         _ => return Err(receipt_err("expected consistency receipt")),
@@ -491,7 +564,9 @@ pub fn decode_checkpoint_body(b: &[u8]) -> Result<(), SdkError> {
         return Err(cp_err("checkpoint body length"));
     }
     let mut d = Decoder::new(b);
-    let n = d.array_len(5).map_err(|_| cp_err("checkpoint body array"))?;
+    let n = d
+        .array_len(5)
+        .map_err(|_| cp_err("checkpoint body array"))?;
     if n != 5 {
         return Err(cp_err("checkpoint body array length"));
     }
@@ -512,7 +587,8 @@ pub fn decode_checkpoint_body(b: &[u8]) -> Result<(), SdkError> {
     if prev.len() != 32 {
         return Err(cp_err("checkpoint prev hash length"));
     }
-    d.finish().map_err(|_| cp_err("checkpoint trailing bytes"))?;
+    d.finish()
+        .map_err(|_| cp_err("checkpoint trailing bytes"))?;
     Ok(())
 }
 
@@ -524,14 +600,21 @@ fn verify_checkpoint_cose(
 ) -> Result<(), SdkError> {
     let cp_err = |d: &str| SdkError::new("CHECKPOINT_INVALID", d);
     let mut d = Decoder::new(sig_bytes);
-    d.tag(COSE_TAG_SIGN1).map_err(|_| cp_err("checkpoint cose tag"))?;
-    let n = d.array_len(4).map_err(|_| cp_err("checkpoint cose array"))?;
+    d.tag(COSE_TAG_SIGN1)
+        .map_err(|_| cp_err("checkpoint cose tag"))?;
+    let n = d
+        .array_len(4)
+        .map_err(|_| cp_err("checkpoint cose array"))?;
     if n != 4 {
         return Err(cp_err("checkpoint cose array length"));
     }
-    let prot = d.bstr(64).map_err(|_| cp_err("checkpoint cose protected"))?;
+    let prot = d
+        .bstr(64)
+        .map_err(|_| cp_err("checkpoint cose protected"))?;
     let mut pd = Decoder::new(&prot);
-    let mn = pd.map_len(1).map_err(|_| cp_err("checkpoint protected map"))?;
+    let mn = pd
+        .map_len(1)
+        .map_err(|_| cp_err("checkpoint protected map"))?;
     if mn != 1 {
         return Err(cp_err("checkpoint protected map length"));
     }
@@ -540,15 +623,21 @@ fn verify_checkpoint_cose(
         return Err(cp_err("checkpoint protected key"));
     }
     let alg = pd.int().map_err(|_| cp_err("checkpoint protected alg"))?;
-    pd.finish().map_err(|_| cp_err("checkpoint protected trailing"))?;
+    pd.finish()
+        .map_err(|_| cp_err("checkpoint protected trailing"))?;
     if !policy.allows(alg) {
-        return Err(SdkError::new("ALGORITHM_UNSUPPORTED", "checkpoint alg not allowed"));
+        return Err(SdkError::new(
+            "ALGORITHM_UNSUPPORTED",
+            "checkpoint alg not allowed",
+        ));
     }
     let un = d.map_len(0).map_err(|_| cp_err("checkpoint unprotected"))?;
     if un != 0 {
         return Err(cp_err("checkpoint unprotected not empty"));
     }
-    let payload = d.bstr(MAX_CHECKPOINT_BODY_SIZE).map_err(|_| cp_err("checkpoint payload"))?;
+    let payload = d
+        .bstr(MAX_CHECKPOINT_BODY_SIZE)
+        .map_err(|_| cp_err("checkpoint payload"))?;
     if payload != expected_body {
         return Err(cp_err("checkpoint payload mismatch"));
     }
@@ -580,30 +669,42 @@ pub fn verify_checkpoint_bundle(
         return Err(cp_err("witness registry must hold 1..3 keys"));
     }
     if bundle_raw.len() > RECEIPT_HARD_CAP_BYTES {
-        return Err(SdkError::new("RECEIPT_TOO_LARGE", "checkpoint bundle too large"));
+        return Err(SdkError::new(
+            "RECEIPT_TOO_LARGE",
+            "checkpoint bundle too large",
+        ));
     }
     let mut d = Decoder::new(bundle_raw);
-    let n = d.array_len(2).map_err(|_| cp_err("checkpoint bundle array"))?;
+    let n = d
+        .array_len(2)
+        .map_err(|_| cp_err("checkpoint bundle array"))?;
     if n != 2 {
         return Err(cp_err("checkpoint bundle array length"));
     }
-    let log_sig = d.bstr(4096).map_err(|_| cp_err("checkpoint log signature"))?;
+    let log_sig = d
+        .bstr(4096)
+        .map_err(|_| cp_err("checkpoint log signature"))?;
     if log_sig.is_empty() {
         return Err(cp_err("checkpoint log signature"));
     }
-    let wn = d.array_len(16).map_err(|_| cp_err("checkpoint witness array"))?;
+    let wn = d
+        .array_len(16)
+        .map_err(|_| cp_err("checkpoint witness array"))?;
     if wn == 0 {
         return Err(cp_err("checkpoint witness array length"));
     }
     let mut witness_sigs = Vec::with_capacity(wn);
     for _ in 0..wn {
-        let ws = d.bstr(4096).map_err(|_| cp_err("checkpoint witness signature"))?;
+        let ws = d
+            .bstr(4096)
+            .map_err(|_| cp_err("checkpoint witness signature"))?;
         if ws.is_empty() {
             return Err(cp_err("checkpoint witness signature"));
         }
         witness_sigs.push(ws);
     }
-    d.finish().map_err(|_| cp_err("checkpoint bundle trailing bytes"))?;
+    d.finish()
+        .map_err(|_| cp_err("checkpoint bundle trailing bytes"))?;
     if let Err(e) = verify_checkpoint_cose(&log_sig, body_raw, log_public, policy) {
         if e.code == "ALGORITHM_UNSUPPORTED" {
             return Err(e);
@@ -650,4 +751,249 @@ fn _canonical_writer_surface(out: &mut Vec<u8>) {
     write_map_header(out, 0);
     write_int(out, -1);
     write_null(out);
+}
+
+/// Decodes a tag-399 hybrid receipt into its Ed25519 and ML-DSA-65 COSE_Sign1
+/// members (SPEC-007 §3.4).
+fn decode_hybrid_receipt(b: &[u8]) -> Result<(Vec<u8>, Vec<u8>), SdkError> {
+    if b.len() > RECEIPT_HARD_CAP_BYTES {
+        return Err(SdkError::new(
+            "RECEIPT_TOO_LARGE",
+            "hybrid receipt exceeds hard cap",
+        ));
+    }
+    let mut d = Decoder::new(b);
+    d.tag(HYBRID_RECEIPT_TAG)
+        .map_err(|_| receipt_err("hybrid receipt tag"))?;
+    let n = d
+        .array_len(2)
+        .map_err(|_| receipt_err("hybrid receipt array"))?;
+    if n != 2 {
+        return Err(receipt_err("hybrid receipt array"));
+    }
+    let ed = d.bstr(8192).map_err(|_| receipt_err("hybrid ed receipt"))?;
+    if ed.is_empty() {
+        return Err(receipt_err("hybrid ed receipt"));
+    }
+    let ml = d
+        .bstr(16384)
+        .map_err(|_| receipt_err("hybrid mldsa receipt"))?;
+    if ml.is_empty() {
+        return Err(receipt_err("hybrid mldsa receipt"));
+    }
+    d.finish()
+        .map_err(|_| receipt_err("hybrid receipt trailing bytes"))?;
+    Ok((ed, ml))
+}
+
+fn mldsa65_verify(public: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    if public.len() != MLDSA65_PUBLIC_BYTES || signature.len() != MLDSA65_SIGNATURE_BYTES {
+        return false;
+    }
+    let Ok(key_bytes) = ml_dsa::EncodedVerifyingKey::<ml_dsa::MlDsa65>::try_from(public) else {
+        return false;
+    };
+    let vk = ml_dsa::VerifyingKey::<ml_dsa::MlDsa65>::decode(&key_bytes);
+    let Ok(sig) = ml_dsa::Signature::<ml_dsa::MlDsa65>::try_from(signature) else {
+        return false;
+    };
+    ml_dsa::Verifier::verify(&vk, message, &sig).is_ok()
+}
+
+fn verify_hybrid_pair(
+    receipt_bytes: &[u8],
+    policy: SuitePolicy,
+) -> Result<(ParsedReceipt, ParsedReceipt), SdkError> {
+    let (ed_raw, ml_raw) = decode_hybrid_receipt(receipt_bytes)?;
+    let ed = decode_receipt(&ed_raw, policy)?;
+    let ml = decode_receipt(&ml_raw, policy)?;
+    if (ed.alg != COSE_ALG_ED25519 && ed.alg != COSE_ALG_EDDSA) || ml.alg != COSE_ALG_MLDSA65 {
+        return Err(SdkError::new(
+            "ALGORITHM_UNSUPPORTED",
+            "hybrid algorithm mismatch",
+        ));
+    }
+    Ok((ed, ml))
+}
+
+/// Verifies a tag-399 hybrid inclusion receipt against both public keys.
+/// Returns the recomputed root covered by both signatures.
+pub fn verify_hybrid_inclusion_receipt(
+    receipt_bytes: &[u8],
+    entry_cbor: &[u8],
+    ed_public: &[u8; 32],
+    mldsa_public: &[u8],
+    policy: SuitePolicy,
+) -> Result<[u8; 32], SdkError> {
+    let (ed, ml) = verify_hybrid_pair(receipt_bytes, policy)?;
+    let (Some(ed_inc), None) = (&ed.inclusion, &ed.consistency) else {
+        return Err(receipt_err("expected inclusion receipts"));
+    };
+    let (Some(ml_inc), None) = (&ml.inclusion, &ml.consistency) else {
+        return Err(receipt_err("expected inclusion receipts"));
+    };
+    if ed_inc != ml_inc {
+        return Err(receipt_err("hybrid proof mismatch"));
+    }
+    let leaf = leaf_hash(entry_cbor);
+    let root = compute_inclusion_root(leaf, ed_inc.leaf_index, ed_inc.tree_size, &ed_inc.path)?;
+    let ss_ed = sig_structure(&ed.protected, &root);
+    if !ed25519::verify(ed_public, &ss_ed, &ed.signature) {
+        return Err(SdkError::new(
+            "RECEIPT_SIGNATURE_INVALID",
+            "hybrid ed signature invalid",
+        ));
+    }
+    let ss_ml = sig_structure(&ml.protected, &root);
+    if !mldsa65_verify(mldsa_public, &ss_ml, &ml.signature) {
+        return Err(SdkError::new(
+            "RECEIPT_SIGNATURE_INVALID",
+            "hybrid mldsa signature invalid",
+        ));
+    }
+    Ok(root)
+}
+
+/// Verifies a tag-399 hybrid consistency receipt against both public keys.
+pub fn verify_hybrid_consistency_receipt(
+    receipt_bytes: &[u8],
+    old_root: [u8; 32],
+    new_root: [u8; 32],
+    ed_public: &[u8; 32],
+    mldsa_public: &[u8],
+    policy: SuitePolicy,
+) -> Result<(), SdkError> {
+    let (ed, ml) = verify_hybrid_pair(receipt_bytes, policy)?;
+    let (Some(ed_con), None) = (&ed.consistency, &ed.inclusion) else {
+        return Err(receipt_err("expected consistency receipts"));
+    };
+    let (Some(ml_con), None) = (&ml.consistency, &ml.inclusion) else {
+        return Err(receipt_err("expected consistency receipts"));
+    };
+    if ed_con != ml_con {
+        return Err(receipt_err("hybrid proof mismatch"));
+    }
+    let ss_ed = sig_structure(&ed.protected, &new_root);
+    if !ed25519::verify(ed_public, &ss_ed, &ed.signature) {
+        return Err(SdkError::new(
+            "RECEIPT_SIGNATURE_INVALID",
+            "hybrid ed signature invalid",
+        ));
+    }
+    let ss_ml = sig_structure(&ml.protected, &new_root);
+    if !mldsa65_verify(mldsa_public, &ss_ml, &ml.signature) {
+        return Err(SdkError::new(
+            "RECEIPT_SIGNATURE_INVALID",
+            "hybrid mldsa signature invalid",
+        ));
+    }
+    verify_consistency(
+        ed_con.old_size,
+        ed_con.new_size,
+        old_root,
+        new_root,
+        &ed_con.path,
+    )
+}
+
+fn hash_node_memo(
+    left: [u8; 32],
+    right: [u8; 32],
+    cache: &mut HashMap<([u8; 32], [u8; 32]), [u8; 32]>,
+) -> [u8; 32] {
+    if let Some(h) = cache.get(&(left, right)) {
+        return *h;
+    }
+    let h = hash_node(&left, &right);
+    cache.insert((left, right), h);
+    h
+}
+
+fn compute_inclusion_root_memo(
+    leaf_hash: [u8; 32],
+    leaf_index: u64,
+    tree_size: u64,
+    path: &[[u8; 32]],
+    cache: &mut HashMap<([u8; 32], [u8; 32]), [u8; 32]>,
+) -> Result<[u8; 32], SdkError> {
+    let proof_err = |d: &str| SdkError::new("RECEIPT_PROOF_INVALID", d);
+    if tree_size == 0 || leaf_index >= tree_size {
+        return Err(proof_err("inclusion index out of range"));
+    }
+    if path.len() > MAX_PROOF_HASHES || path.len() > ceil_log2(tree_size) + 1 {
+        return Err(proof_err("inclusion path length invalid"));
+    }
+    let mut fn_ = leaf_index;
+    let mut sn = tree_size - 1;
+    let mut r = leaf_hash;
+    for p in path {
+        if sn == 0 {
+            return Err(proof_err("inclusion path extra hashes"));
+        }
+        if fn_ & 1 == 1 || fn_ == sn {
+            r = hash_node_memo(*p, r, cache);
+            if fn_ & 1 == 0 {
+                while fn_ & 1 == 0 && fn_ != 0 {
+                    fn_ >>= 1;
+                    sn >>= 1;
+                }
+            }
+        } else {
+            r = hash_node_memo(r, *p, cache);
+        }
+        fn_ >>= 1;
+        sn >>= 1;
+    }
+    if sn != 0 {
+        return Err(proof_err("inclusion path incomplete"));
+    }
+    Ok(r)
+}
+
+/// Verifies many inclusion receipts against one log key using a memoized
+/// internal-node cache shared across the batch (SPEC-007 §3.4).
+pub fn verify_inclusion_batch(
+    entries: &[&[u8]],
+    receipts: &[&[u8]],
+    public: &[u8; 32],
+    policy: SuitePolicy,
+) -> Result<Vec<[u8; 32]>, SdkError> {
+    if entries.len() != receipts.len() {
+        return Err(SdkError::new("INVALID_ARGUMENT", "batch length mismatch"));
+    }
+    let mut cache: HashMap<([u8; 32], [u8; 32]), [u8; 32]> = HashMap::new();
+    let mut roots = Vec::with_capacity(entries.len());
+    for (entry, receipt) in entries.iter().zip(receipts.iter()) {
+        let pr = decode_receipt(receipt, policy)?;
+        if policy.require_hybrid {
+            return Err(SdkError::new("HYBRID_REQUIRED", "hybrid receipt required"));
+        }
+        if pr.alg == COSE_ALG_MLDSA65 {
+            return Err(SdkError::new(
+                "ALGORITHM_UNSUPPORTED",
+                "single ML-DSA receipt requires hybrid verifier",
+            ));
+        }
+        let inc = match pr.inclusion {
+            Some(ref p) if pr.consistency.is_none() => p,
+            _ => return Err(receipt_err("expected inclusion receipt")),
+        };
+        let leaf = leaf_hash(entry);
+        let root = compute_inclusion_root_memo(
+            leaf,
+            inc.leaf_index,
+            inc.tree_size,
+            &inc.path,
+            &mut cache,
+        )?;
+        let ss = sig_structure(&pr.protected, &root);
+        if !ed25519::verify(public, &ss, &pr.signature) {
+            return Err(SdkError::new(
+                "RECEIPT_SIGNATURE_INVALID",
+                "inclusion receipt signature invalid",
+            ));
+        }
+        roots.push(root);
+    }
+    Ok(roots)
 }

@@ -4,8 +4,10 @@
 package core
 
 import (
+	"context"
 	"crypto/ed25519"
 	"sync"
+	"time"
 )
 
 const (
@@ -20,6 +22,12 @@ const (
 // over the exact checkpoint body before deadlineTick.
 type CheckpointWitness interface {
 	Cosign(body []byte, deadlineTick uint64) ([]byte, *Error)
+}
+
+// ContextWitness is implemented by witnesses that honor context cancellation.
+// The coordinator prefers it so a hung witness cannot outlive its timeout.
+type ContextWitness interface {
+	CosignContext(ctx context.Context, body []byte, deadlineTick uint64) ([]byte, *Error)
 }
 
 // LocalWitness is a local Ed25519 witness implementation for tests and
@@ -39,8 +47,16 @@ func NewLocalWitness(priv ed25519.PrivateKey, tick TickSource) (*LocalWitness, *
 }
 
 func (w *LocalWitness) Cosign(body []byte, deadlineTick uint64) ([]byte, *Error) {
+	return w.CosignContext(context.Background(), body, deadlineTick)
+}
+
+// CosignContext implements ContextWitness.
+func (w *LocalWitness) CosignContext(ctx context.Context, body []byte, deadlineTick uint64) ([]byte, *Error) {
 	if w == nil || len(w.priv) != ed25519.PrivateKeySize {
 		return nil, errCode(ErrInvalidArgument, "local witness")
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, errCode(ErrWitnessTimeout, "witness context canceled")
 	}
 	if w.tick != nil && w.tick.NowTick() > deadlineTick {
 		return nil, errCode(ErrWitnessTimeout, "witness deadline exceeded")
@@ -72,6 +88,7 @@ type CheckpointCoordinatorStats struct {
 
 type CheckpointCoordinator struct {
 	mu                 sync.Mutex
+	cpMu               sync.Mutex // serializes checkpoint attempts
 	log                *ReceiptLog
 	logSigner          ed25519.PrivateKey
 	logPub             ed25519.PublicKey
@@ -182,13 +199,17 @@ func (c *CheckpointCoordinator) dueLocked(nowTick uint64) bool {
 	if c.entriesSince >= c.maxEntries {
 		return true
 	}
-	if c.windowStartTick != 0 {
-		if nowTick < c.windowStartTick {
-			return true
-		}
-		if nowTick-c.windowStartTick >= c.maxInterval {
-			return true
-		}
+	if c.windowStartTick == 0 {
+		// Entries predate this coordinator (for example after a restart) and
+		// the window start tick is unknown; fail closed and treat the
+		// checkpoint as due rather than letting the window drift forever.
+		return true
+	}
+	if nowTick < c.windowStartTick {
+		return true
+	}
+	if nowTick-c.windowStartTick >= c.maxInterval {
+		return true
 	}
 	return false
 }
@@ -227,71 +248,119 @@ func (c *CheckpointCoordinator) BeforeMutation(nowTick uint64) *Error {
 }
 
 // MaybeCheckpoint attempts a 2-of-3 witness checkpoint when due or blocked.
-// It returns (nil, nil) when no checkpoint is due.
+// The state mutex is released across witness RPCs; each call is bounded by
+// WitnessTimeoutTicks and context cancellation (SPEC-007 §3.8).
 func (c *CheckpointCoordinator) MaybeCheckpoint(nowTick uint64) ([]byte, *Error) {
+	c.cpMu.Lock()
+	defer c.cpMu.Unlock()
+
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if !c.blocked && !c.dueLocked(nowTick) {
+		c.mu.Unlock()
 		return nil, nil
 	}
 	if c.log.Size() == 0 {
 		c.blocked = true
+		c.mu.Unlock()
 		return nil, errCode(ErrCheckpointInvalid, "cannot checkpoint empty log")
 	}
 	if c.log.Size() <= c.lastCheckpointSize {
 		c.blocked = true
 		c.stats.QuorumFailures++
+		c.mu.Unlock()
 		return nil, errCode(ErrCheckpointNoQuorum, "no new entries since checkpoint")
 	}
 	c.stats.Attempts++
 	treeSize := c.log.Size()
+	root := c.log.Root()
 	var prev [32]byte
 	if c.lastBody != nil {
 		prev = CheckpointHash(c.lastBody)
 	}
+	witnesses := c.witnesses
+	pubs := c.pubs
+	timeout := c.timeout
+	quorum := c.quorum
+	suite := c.suite
+	logPub := c.logPub
+	logSigner := c.logSigner
+	c.mu.Unlock()
+
 	body, err := EncodeCheckpointBody(&CheckpointBody{
 		TreeSize:           treeSize,
-		RootHash:           c.log.Root(),
+		RootHash:           root,
 		LogTimestamp:       nowTick,
 		PrevCheckpointHash: prev,
 	})
 	if err != nil {
-		c.blocked = true
-		c.stats.QuorumFailures++
+		c.failBlocked()
 		return nil, err
 	}
-	logSig, err := EncodeCheckpointCOSESign1(body, EmitAlg, c.logSigner)
+	logSig, err := EncodeCheckpointCOSESign1(body, EmitAlg, logSigner)
 	if err != nil {
-		c.blocked = true
-		c.stats.QuorumFailures++
+		c.failBlocked()
 		return nil, err
 	}
-	deadline := nowTick + c.timeout
+	deadline := nowTick + timeout
 	if deadline < nowTick {
 		deadline = ^uint64(0)
 	}
-	validSigs := make([][]byte, 0, len(c.witnesses))
-	sawTimeout := false
-	for i, w := range c.witnesses {
+	type witnessResult struct {
+		sig []byte
+		err *Error
+	}
+	resCh := make([]chan witnessResult, len(witnesses))
+	for i := range witnesses {
+		resCh[i] = make(chan witnessResult, 1)
+		w := witnesses[i]
 		if w == nil {
+			resCh[i] <- witnessResult{err: errCode(ErrInvalidArgument, "nil witness")}
 			continue
 		}
-		sig, werr := w.Cosign(body, deadline)
-		if werr != nil {
-			if werr.Code == ErrWitnessTimeout {
+		go func(ch chan witnessResult, w CheckpointWitness) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Millisecond)
+			defer cancel()
+			if cw, ok := w.(ContextWitness); ok {
+				sig, werr := cw.CosignContext(ctx, body, deadline)
+				ch <- witnessResult{sig: sig, err: werr}
+				return
+			}
+			done := make(chan witnessResult, 1)
+			go func() {
+				sig, werr := w.Cosign(body, deadline)
+				done <- witnessResult{sig: sig, err: werr}
+			}()
+			select {
+			case r := <-done:
+				ch <- r
+			case <-ctx.Done():
+				ch <- witnessResult{err: errCode(ErrWitnessTimeout, "witness timeout")}
+			}
+		}(resCh[i], w)
+	}
+	validSigs := make([][]byte, 0, len(witnesses))
+	sawTimeout := false
+	for i := range witnesses {
+		r := <-resCh[i]
+		if r.err != nil {
+			if r.err.Code == ErrWitnessTimeout {
 				sawTimeout = true
-				c.stats.Timeouts++
 			}
 			continue
 		}
-		if VerifyCheckpointCOSESign1(sig, body, c.pubs[i], c.suite) != nil {
+		if VerifyCheckpointCOSESign1(r.sig, body, pubs[i], suite) != nil {
 			continue
 		}
-		validSigs = append(validSigs, sig)
+		validSigs = append(validSigs, r.sig)
 	}
-	if len(validSigs) < c.quorum {
+	if len(validSigs) < quorum {
+		c.mu.Lock()
 		c.blocked = true
 		c.stats.QuorumFailures++
+		if sawTimeout {
+			c.stats.Timeouts++
+		}
+		c.mu.Unlock()
 		if sawTimeout {
 			return nil, errCode(ErrWitnessTimeout, "witness quorum timed out")
 		}
@@ -299,14 +368,20 @@ func (c *CheckpointCoordinator) MaybeCheckpoint(nowTick uint64) ([]byte, *Error)
 	}
 	bundle, err := EncodeCheckpointBundle(logSig, validSigs)
 	if err != nil {
-		c.blocked = true
-		c.stats.QuorumFailures++
+		c.failBlocked()
 		return nil, err
 	}
-	if err := VerifyCheckpointBundle(bundle, body, c.logPub, c.pubs, c.suite); err != nil {
-		c.blocked = true
-		c.stats.QuorumFailures++
+	if err := VerifyCheckpointBundle(bundle, body, logPub, pubs, suite); err != nil {
+		c.failBlocked()
 		return nil, err
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.log.Size() != treeSize {
+		// The log advanced while witnesses were signing; abort and retry on the
+		// next call rather than installing a stale checkpoint.
+		return nil, nil
 	}
 	if err := c.log.InstallCheckpoint(body, bundle); err != nil {
 		c.blocked = true
@@ -325,6 +400,13 @@ func (c *CheckpointCoordinator) MaybeCheckpoint(nowTick uint64) ([]byte, *Error)
 	out := make([]byte, len(bundle))
 	copy(out, bundle)
 	return out, nil
+}
+
+func (c *CheckpointCoordinator) failBlocked() {
+	c.mu.Lock()
+	c.blocked = true
+	c.stats.QuorumFailures++
+	c.mu.Unlock()
 }
 
 func (c *CheckpointCoordinator) Stats() CheckpointCoordinatorStats {

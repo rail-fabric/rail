@@ -79,6 +79,69 @@ func (s *secretBuffer) zeroize() *Error {
 	return nil
 }
 
+// SecretClass separates development credentials from production credentials
+// (SPEC-007 §3.2). Production classes require a hardware-rooted attestation
+// provider, an external isolation boundary, and a boot-time clock.
+type SecretClass uint8
+
+const (
+	SecretClassDevelopment SecretClass = 0
+	SecretClassProduction  SecretClass = 1
+)
+
+// SecretCapability binds a secret lease to destination constraints
+// (SPEC-007 §3.11). Zero values impose no restriction.
+type SecretCapability struct {
+	Methods      []uint8
+	PathPrefix   string
+	MaxBodyBytes int
+}
+
+func (c SecretCapability) validate() *Error {
+	if len(c.Methods) > 5 {
+		return errCode(ErrInvalidArgument, "capability methods")
+	}
+	for _, m := range c.Methods {
+		if m < EgressMethodGET || m > EgressMethodDELETE {
+			return errCode(ErrInvalidArgument, "capability method")
+		}
+	}
+	if len(c.PathPrefix) > EgressMaxPathLen || (c.PathPrefix != "" && c.PathPrefix[0] != '/') {
+		return errCode(ErrInvalidArgument, "capability path prefix")
+	}
+	for i := 0; i < len(c.PathPrefix); i++ {
+		if c.PathPrefix[i] < 0x21 || c.PathPrefix[i] > 0x7e || c.PathPrefix[i] == '#' || c.PathPrefix[i] == '\\' || c.PathPrefix[i] == '%' {
+			return errCode(ErrInvalidArgument, "capability path prefix")
+		}
+	}
+	if c.MaxBodyBytes < 0 || c.MaxBodyBytes > EgressMaxBodyLen {
+		return errCode(ErrInvalidArgument, "capability body limit")
+	}
+	return nil
+}
+
+func (c SecretCapability) allows(req *EgressRequest) bool {
+	if len(c.Methods) > 0 {
+		ok := false
+		for _, m := range c.Methods {
+			if m == req.Method {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	if c.PathPrefix != "" && !strings.HasPrefix(req.Path, c.PathPrefix) {
+		return false
+	}
+	if c.MaxBodyBytes > 0 && len(req.Body) > c.MaxBodyBytes {
+		return false
+	}
+	return true
+}
+
 type secretRecord struct {
 	id          [16]byte
 	version     uint64
@@ -86,6 +149,8 @@ type secretRecord struct {
 	headerName  string
 	prefix      string
 	hosts       []string
+	capability  SecretCapability
+	class       SecretClass
 	buf         *secretBuffer
 }
 
@@ -95,6 +160,13 @@ type CustodianConfig struct {
 	RotationMaxAge uint64   // default 86400000 ticks
 	MaxSecrets     int
 	MaxLeases      int
+	// RequireHardwareAttestation refuses SoftwareDev attestations; production
+	// secret classes require a hardware-rooted provider (SPEC-007 §3.2).
+	RequireHardwareAttestation bool
+	// ExternalIsolation and BootTimeClock declare the substrate properties
+	// required to register production secret classes (SPEC-007 §8).
+	ExternalIsolation bool
+	BootTimeClock     bool
 }
 
 type LeaseRequest struct {
@@ -127,16 +199,19 @@ type leaseRecord struct {
 }
 
 type Custodian struct {
-	mu             sync.Mutex
-	leaseKey       [32]byte
-	leaseTTL       uint64
-	rotationMaxAge uint64
-	maxSecrets     int
-	maxLeases      int
-	minPolicyEpoch uint64
-	minAuthority   uint64
-	secrets        map[[16]byte]*secretRecord
-	leases         map[[16]byte]*leaseRecord
+	mu                sync.Mutex
+	leaseKey          [32]byte
+	leaseTTL          uint64
+	rotationMaxAge    uint64
+	maxSecrets        int
+	maxLeases         int
+	minPolicyEpoch    uint64
+	minAuthority      uint64
+	secrets           map[[16]byte]*secretRecord
+	leases            map[[16]byte]*leaseRecord
+	requireHardware   bool
+	externalIsolation bool
+	bootTimeClock     bool
 }
 
 func NewCustodian(cfg CustodianConfig) (*Custodian, *Error) {
@@ -165,12 +240,15 @@ func NewCustodian(cfg CustodianConfig) (*Custodian, *Error) {
 		return nil, asCoreError(err, ErrCustodianDenied, "process hardening failed")
 	}
 	c := &Custodian{
-		leaseTTL:       cfg.LeaseTTL,
-		rotationMaxAge: cfg.RotationMaxAge,
-		maxSecrets:     cfg.MaxSecrets,
-		maxLeases:      cfg.MaxLeases,
-		secrets:        make(map[[16]byte]*secretRecord),
-		leases:         make(map[[16]byte]*leaseRecord),
+		leaseTTL:          cfg.LeaseTTL,
+		rotationMaxAge:    cfg.RotationMaxAge,
+		maxSecrets:        cfg.MaxSecrets,
+		maxLeases:         cfg.MaxLeases,
+		secrets:           make(map[[16]byte]*secretRecord),
+		leases:            make(map[[16]byte]*leaseRecord),
+		requireHardware:   cfg.RequireHardwareAttestation,
+		externalIsolation: cfg.ExternalIsolation,
+		bootTimeClock:     cfg.BootTimeClock,
 	}
 	if cfg.LeaseKey != ([32]byte{}) {
 		c.leaseKey = cfg.LeaseKey
@@ -192,8 +270,35 @@ func NewCustodian(cfg CustodianConfig) (*Custodian, *Error) {
 	return c, nil
 }
 
+func isTokenChar(c byte) bool {
+	if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+		return true
+	}
+	switch c {
+	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	}
+	return false
+}
+
+// validSecretHeaderName accepts any RFC token of length 1..64 that is not a
+// forbidden hop-by-hop or credential header (SPEC-007 §3.11).
 func validSecretHeaderName(name string) bool {
-	return name == "Authorization" || name == "X-API-Key"
+	if len(name) < 1 || len(name) > EgressMaxHeaderNameLen {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		if !isTokenChar(name[i]) {
+			return false
+		}
+	}
+	switch strings.ToLower(name) {
+	case "host", "content-length", "transfer-encoding", "connection", "keep-alive",
+		"te", "trailer", "upgrade", "proxy-connection", "proxy-authorization",
+		"cookie", "set-cookie":
+		return false
+	}
+	return true
 }
 
 func validSecretPrefix(prefix string) bool {
@@ -211,6 +316,38 @@ func validSecretPrefix(prefix string) bool {
 // RegisterSecret stores a credential copy in locked memory inside the
 // custodian trust domain.
 func (c *Custodian) RegisterSecret(id [16]byte, material []byte, headerName, prefix string, hosts []string, nowTick uint64) *Error {
+	return c.RegisterSecretWithCapability(id, material, headerName, prefix, hosts, SecretCapability{}, nowTick)
+}
+
+// RegisterSecretWithCapability stores a credential with destination
+// constraints enforced on every lease (SPEC-007 §3.11).
+func (c *Custodian) RegisterSecretWithCapability(id [16]byte, material []byte, headerName, prefix string, hosts []string, cap SecretCapability, nowTick uint64) *Error {
+	return c.registerSecretWithClass(id, material, headerName, prefix, hosts, cap, SecretClassDevelopment, nowTick)
+}
+
+// RegisterProductionSecretWithCapability registers a production secret. It
+// refuses with ATTESTATION_REQUIRED unless hardware attestation is required,
+// and with UNSUPPORTED_SUBSTRATE unless the custodian declares external
+// isolation and a boot-time clock (SPEC-007 §3.2, §8).
+func (c *Custodian) RegisterProductionSecretWithCapability(id [16]byte, material []byte, headerName, prefix string, hosts []string, cap SecretCapability, nowTick uint64) *Error {
+	return c.registerSecretWithClass(id, material, headerName, prefix, hosts, cap, SecretClassProduction, nowTick)
+}
+
+func (c *Custodian) registerSecretWithClass(id [16]byte, material []byte, headerName, prefix string, hosts []string, cap SecretCapability, class SecretClass, nowTick uint64) *Error {
+	if class != SecretClassDevelopment && class != SecretClassProduction {
+		return errCode(ErrInvalidArgument, "secret class")
+	}
+	if class == SecretClassProduction {
+		if !c.requireHardware {
+			return errCode(ErrAttestationRequired, "production secret requires hardware attestation")
+		}
+		if !c.externalIsolation || !c.bootTimeClock {
+			return errCode(ErrUnsupportedSubstrate, "production secret requires external isolation and boot-time clock")
+		}
+	}
+	if err := cap.validate(); err != nil {
+		return err
+	}
 	if isZero16(id) || !validSecretHeaderName(headerName) || !validSecretPrefix(prefix) {
 		return errCode(ErrCustodianDenied, "secret registration arguments")
 	}
@@ -250,6 +387,8 @@ func (c *Custodian) RegisterSecret(id [16]byte, material []byte, headerName, pre
 		headerName:  headerName,
 		prefix:      prefix,
 		hosts:       hostCopy,
+		capability:  cap,
+		class:       class,
 		buf:         buf,
 	}
 	return nil
@@ -438,6 +577,9 @@ func (c *Custodian) IssueLease(result *AttestationResult, req LeaseRequest, nowT
 	if err := ValidateAttestationResult(result, nowTick); err != nil {
 		return nil, err
 	}
+	if c.requireHardware && result.Level < AttestationLevelHardware {
+		return nil, errCode(ErrAttestationRequired, "hardware attestation required")
+	}
 	if isZero16(req.WorkloadID) || isZero16(req.SecretID) || isZero32(req.RequestDigest) || isZero16(req.IdempotencyKey) ||
 		req.FencingToken == 0 || req.PolicyEpoch == 0 || req.AuthorityEpoch == 0 {
 		return nil, errCode(ErrSecretLeaseInvalid, "lease request fields")
@@ -453,6 +595,9 @@ func (c *Custodian) IssueLease(result *AttestationResult, req LeaseRequest, nowT
 	rec, ok := c.secrets[req.SecretID]
 	if !ok {
 		return nil, errCode(ErrSecretNotFound, "issue lease")
+	}
+	if rec.class == SecretClassProduction && (!c.requireHardware || result.Level < AttestationLevelHardware) {
+		return nil, errCode(ErrAttestationRequired, "production lease requires hardware attestation")
 	}
 	if c.rotationOverdue(rec, nowTick) {
 		return nil, errCode(ErrSecretRotationOverdue, "issue lease")
@@ -567,22 +712,22 @@ func (c *Custodian) UseLease(token []byte, req *EgressRequest, sender EgressSend
 		c.mu.Unlock()
 		return out, errCode(ErrEgressHostDenied, "secret host policy")
 	}
-	scratch := make([]byte, len(rec.buf.data))
-	copy(scratch, rec.buf.data)
-	if err := lockMemory(scratch); err != nil {
-		zeroizeBytes(scratch)
+	if !rec.capability.allows(req) {
 		c.mu.Unlock()
-		return out, errCode(ErrCustodianDenied, "scratch lock failed")
+		return out, errCode(ErrCapabilityDenied, "secret capability")
 	}
+	scratch, lerr := AllocLockedBuffer(len(rec.buf.data))
+	if lerr != nil {
+		c.mu.Unlock()
+		return out, lerr
+	}
+	copy(scratch.Bytes(), rec.buf.data)
 	headerName := rec.headerName
 	prefix := rec.prefix
 	lr.used = true
 	c.mu.Unlock()
-	defer func() {
-		zeroizeBytes(scratch)
-		_ = unlockMemory(scratch)
-	}()
-	out, err = jitInject(headerName, prefix, scratch, req, sender)
+	defer scratch.Zeroize()
+	out, err = jitInject(headerName, prefix, scratch.Bytes(), req, sender)
 	return out, err
 }
 

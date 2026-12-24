@@ -40,6 +40,10 @@ type Declaration struct {
 	// boundary outside the workload address space (TEE, confidential VM, or
 	// microVM+IOMMU) capable of hosting the out-of-band custodian for I1.
 	ExternalIsolation bool
+	// BootTimeClock declares that the substrate provides a boot-time
+	// monotonic tick that includes suspend (SPEC-007 §3.1). Production secret
+	// classes are refused when false.
+	BootTimeClock bool
 }
 
 // Validate rejects contradictory declarations (a capability in more than one set
@@ -159,6 +163,7 @@ func DeclarationFor(class string) (Declaration, *Error) {
 			Inherited:         []InheritedCapability{{Capability: CapI1Isolation, Provider: "TEE or confidential VM isolation boundary"}},
 			Unavailable:       []Capability{CapWasmPortable, CapNativeJS, CapNativeRust},
 			ExternalIsolation: true,
+			BootTimeClock:     BootTimeClockAvailable(),
 		}, nil
 	case SubstrateMicroVM:
 		return Declaration{
@@ -167,20 +172,23 @@ func DeclarationFor(class string) (Declaration, *Error) {
 			Inherited:         []InheritedCapability{{Capability: CapI1Isolation, Provider: "custodian in a separate microVM with IOMMU; host remains in TCB"}},
 			Unavailable:       []Capability{CapWasmPortable, CapNativeJS, CapNativeRust},
 			ExternalIsolation: true,
+			BootTimeClock:     BootTimeClockAvailable(),
 		}, nil
 	case SubstrateNativeHost:
 		return Declaration{
-			Name:        class,
-			Enforced:    []Capability{CapDeterministicHotPath, CapMonotonicFencing, CapDurableReceiptLog, CapOfflineVerification},
-			Inherited:   []InheritedCapability{},
-			Unavailable: []Capability{CapI1Isolation, CapWasmPortable, CapNativeJS, CapNativeRust},
+			Name:          class,
+			Enforced:      []Capability{CapDeterministicHotPath, CapMonotonicFencing, CapDurableReceiptLog, CapOfflineVerification},
+			Inherited:     []InheritedCapability{},
+			Unavailable:   []Capability{CapI1Isolation, CapWasmPortable, CapNativeJS, CapNativeRust},
+			BootTimeClock: BootTimeClockAvailable(),
 		}, nil
 	case SubstrateWasm:
 		return Declaration{
-			Name:        class,
-			Enforced:    []Capability{CapDeterministicHotPath, CapMonotonicFencing, CapDurableReceiptLog, CapOfflineVerification, CapWasmPortable},
-			Inherited:   []InheritedCapability{},
-			Unavailable: []Capability{CapI1Isolation, CapNativeJS, CapNativeRust},
+			Name:          class,
+			Enforced:      []Capability{CapDeterministicHotPath, CapMonotonicFencing, CapDurableReceiptLog, CapOfflineVerification, CapWasmPortable},
+			Inherited:     []InheritedCapability{},
+			Unavailable:   []Capability{CapI1Isolation, CapNativeJS, CapNativeRust},
+			BootTimeClock: BootTimeClockAvailable(),
 		}, nil
 	case SubstrateEdgeWorker:
 		return Declaration{
@@ -191,7 +199,8 @@ func DeclarationFor(class string) (Declaration, *Error) {
 				{Capability: CapMonotonicFencing, Provider: "edge provider storage CAS"},
 				{Capability: CapDurableReceiptLog, Provider: "edge provider durable log"},
 			},
-			Unavailable: []Capability{CapNativeJS, CapNativeRust},
+			Unavailable:   []Capability{CapNativeJS, CapNativeRust},
+			BootTimeClock: BootTimeClockAvailable(),
 		}, nil
 	case SubstrateEmbedded:
 		return Declaration{
@@ -202,7 +211,8 @@ func DeclarationFor(class string) (Declaration, *Error) {
 				{Capability: CapMonotonicFencing, Provider: "external authority"},
 				{Capability: CapDurableReceiptLog, Provider: "external receipt log"},
 			},
-			Unavailable: []Capability{CapI1Isolation, CapWasmPortable},
+			Unavailable:   []Capability{CapI1Isolation, CapWasmPortable},
+			BootTimeClock: BootTimeClockAvailable(),
 		}, nil
 	default:
 		return Declaration{}, errCode(ErrUnsupportedSubstrate, "unknown substrate class")

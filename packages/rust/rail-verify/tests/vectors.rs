@@ -7,8 +7,8 @@
 use rail_verify::ed25519;
 use rail_verify::envelope::{action_digest, build_envelope, parse_envelope};
 use rail_verify::receipt::{
-    decode_checkpoint_body, decode_receipt_entry, encode_receipt_entry, verify_checkpoint_bundle,
-    verify_consistency_receipt, verify_inclusion_receipt, SuitePolicy,
+    SuitePolicy, decode_checkpoint_body, decode_receipt_entry, encode_receipt_entry,
+    verify_checkpoint_bundle, verify_consistency_receipt, verify_inclusion_receipt,
 };
 use rail_verify::sha256::sha256;
 use rail_verify::sha512::sha512;
@@ -75,7 +75,9 @@ fn sha256_fips_vectors() {
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
     assert_eq!(
-        hex(&sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")),
+        hex(&sha256(
+            b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+        )),
         "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
     );
     let million = vec![b'a'; 1_000_000];
@@ -105,7 +107,9 @@ fn sha512_fips_vectors() {
 fn ed25519_rfc8032_vectors() {
     // RFC 8032 7.1 TEST 1 (empty message).
     let pk1 = unhex32("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
-    let sig1 = unhex64("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b");
+    let sig1 = unhex64(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+    );
     assert!(ed25519::verify(&pk1, b"", &sig1));
     assert!(!ed25519::verify(&pk1, b"x", &sig1));
     let mut bad = sig1;
@@ -114,13 +118,17 @@ fn ed25519_rfc8032_vectors() {
 
     // RFC 8032 7.1 TEST 2 (one-byte message 0x72).
     let pk2 = unhex32("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c");
-    let sig2 = unhex64("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00");
+    let sig2 = unhex64(
+        "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+    );
     assert!(ed25519::verify(&pk2, &[0x72], &sig2));
     assert!(!ed25519::verify(&pk2, &[0x73], &sig2));
 
     // RFC 8032 7.1 TEST 3 (two-byte message 0xaf82).
     let pk3 = unhex32("fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025");
-    let sig3 = unhex64("6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a");
+    let sig3 = unhex64(
+        "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
+    );
     assert!(ed25519::verify(&pk3, &[0xaf, 0x82], &sig3));
 
     // S >= L is rejected (malleability guard).
@@ -177,13 +185,19 @@ fn envelope_rejects_tamper_and_malformed() {
     let mut t = raw.clone();
     let last = t.len() - 1;
     t[last] ^= 0x01;
-    assert_eq!(parse_envelope(&t).unwrap_err().code, "REQUEST_DIGEST_MISMATCH");
+    assert_eq!(
+        parse_envelope(&t).unwrap_err().code,
+        "REQUEST_DIGEST_MISMATCH"
+    );
     let mut t = raw.clone();
     t[128] = 1;
     assert!(parse_envelope(&t).is_err());
     let mut t = raw.clone();
     t[100] ^= 0xff;
-    assert_eq!(parse_envelope(&t).unwrap_err().code, "REQUEST_DIGEST_MISMATCH");
+    assert_eq!(
+        parse_envelope(&t).unwrap_err().code,
+        "REQUEST_DIGEST_MISMATCH"
+    );
     assert!(build_envelope(0, 0, 1, 0, 1, 0, [0u8; 16], 1, [0u8; 16], b"").is_err());
     assert!(build_envelope(1, 2, 1, 0, 1, 0, [0u8; 16], 1, [0u8; 16], b"").is_err());
     assert!(build_envelope(1, 0, 1, 5, 1, 0, [0u8; 16], 1, [0u8; 16], b"").is_err());
@@ -238,12 +252,21 @@ fn inclusion_receipt_matches_go_reference() {
     assert!(verify_inclusion_receipt(&receipt, &unhex(ENTRY_SEQ3), &pk, policy).is_err());
     let other = unhex32(WITNESS0);
     assert_eq!(
-        verify_inclusion_receipt(&receipt, &entry, &other, policy).unwrap_err().code,
+        verify_inclusion_receipt(&receipt, &entry, &other, policy)
+            .unwrap_err()
+            .code,
         "RECEIPT_SIGNATURE_INVALID"
     );
-    let only19 = SuitePolicy { allow_alg8: false, allow_alg19: true };
+    let only19 = SuitePolicy {
+        allow_alg8: false,
+        allow_alg19: true,
+        allow_alg49: false,
+        require_hybrid: false,
+    };
     assert_eq!(
-        verify_inclusion_receipt(&receipt, &entry, &pk, only19).unwrap_err().code,
+        verify_inclusion_receipt(&receipt, &entry, &pk, only19)
+            .unwrap_err()
+            .code,
         "ALGORITHM_UNSUPPORTED"
     );
     let mut t = receipt.clone();
@@ -264,7 +287,8 @@ fn consistency_receipt_matches_go_reference() {
     let old_root = unhex32(OLD_ROOT);
     let new_root = unhex32(NEW_ROOT);
     let policy = SuitePolicy::default();
-    verify_consistency_receipt(&receipt, old_root, new_root, &pk, policy).expect("verify consistency");
+    verify_consistency_receipt(&receipt, old_root, new_root, &pk, policy)
+        .expect("verify consistency");
     let mut bad = old_root;
     bad[0] ^= 0x01;
     assert!(verify_consistency_receipt(&receipt, bad, new_root, &pk, policy).is_err());
@@ -273,10 +297,14 @@ fn consistency_receipt_matches_go_reference() {
     assert!(verify_consistency_receipt(&receipt, old_root, bad, &pk, policy).is_err());
     let other = unhex32(WITNESS1);
     assert_eq!(
-        verify_consistency_receipt(&receipt, old_root, new_root, &other, policy).unwrap_err().code,
+        verify_consistency_receipt(&receipt, old_root, new_root, &other, policy)
+            .unwrap_err()
+            .code,
         "RECEIPT_SIGNATURE_INVALID"
     );
-    assert!(verify_consistency_receipt(&unhex(INC_RECEIPT), old_root, new_root, &pk, policy).is_err());
+    assert!(
+        verify_consistency_receipt(&unhex(INC_RECEIPT), old_root, new_root, &pk, policy).is_err()
+    );
     let mut t = receipt.clone();
     let n = t.len();
     t[n - 2] ^= 0x80;
@@ -294,23 +322,32 @@ fn checkpoint_bundle_matches_go_reference() {
     verify_checkpoint_bundle(&bundle, &body, &log_pub, &witnesses, policy).expect("bundle");
     // A one-witness registry cannot validate a three-signature bundle.
     assert_eq!(
-        verify_checkpoint_bundle(&bundle, &body, &log_pub, &witnesses[..1], policy).unwrap_err().code,
+        verify_checkpoint_bundle(&bundle, &body, &log_pub, &witnesses[..1], policy)
+            .unwrap_err()
+            .code,
         "CHECKPOINT_INVALID"
     );
     // A bundle carrying only one witness signature is below quorum.
     let one = one_witness_bundle(&bundle);
     assert_eq!(
-        verify_checkpoint_bundle(&one, &body, &log_pub, &witnesses, policy).unwrap_err().code,
+        verify_checkpoint_bundle(&one, &body, &log_pub, &witnesses, policy)
+            .unwrap_err()
+            .code,
         "CHECKPOINT_NO_QUORUM"
     );
     // Duplicate witness signature is rejected.
     let dup = duplicate_witness_bundle(&bundle);
     assert_eq!(
-        verify_checkpoint_bundle(&dup, &body, &log_pub, &witnesses, policy).unwrap_err().code,
+        verify_checkpoint_bundle(&dup, &body, &log_pub, &witnesses, policy)
+            .unwrap_err()
+            .code,
         "CHECKPOINT_INVALID"
     );
     let stranger = unhex32(INC_ROOT);
-    assert!(verify_checkpoint_bundle(&bundle, &body, &log_pub, &[stranger, witnesses[1]], policy).is_err());
+    assert!(
+        verify_checkpoint_bundle(&bundle, &body, &log_pub, &[stranger, witnesses[1]], policy)
+            .is_err()
+    );
     assert!(verify_checkpoint_bundle(&bundle, &body, &witnesses[0], &witnesses, policy).is_err());
     let mut bad_body = body.clone();
     let n = bad_body.len();
@@ -321,8 +358,26 @@ fn checkpoint_bundle_matches_go_reference() {
     t[n - 1] ^= 0x01;
     assert!(verify_checkpoint_bundle(&t, &body, &log_pub, &witnesses, policy).is_err());
     assert!(decode_checkpoint_body(&body[..body.len() - 1]).is_err());
-    assert!(verify_checkpoint_bundle(&bundle[..bundle.len() - 1], &body, &log_pub, &witnesses, policy).is_err());
-    assert!(verify_checkpoint_bundle(&bundle, &body[..body.len() - 1], &log_pub, &witnesses, policy).is_err());
+    assert!(
+        verify_checkpoint_bundle(
+            &bundle[..bundle.len() - 1],
+            &body,
+            &log_pub,
+            &witnesses,
+            policy
+        )
+        .is_err()
+    );
+    assert!(
+        verify_checkpoint_bundle(
+            &bundle,
+            &body[..body.len() - 1],
+            &log_pub,
+            &witnesses,
+            policy
+        )
+        .is_err()
+    );
 }
 
 fn split_bundle(bundle: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {

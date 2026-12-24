@@ -71,7 +71,15 @@ func TestVerifyReceiptCLI(t *testing.T) {
 	if code := run([]string{"verify", "entry", "--entry", entryFile, "--json"}); code != exitOK {
 		t.Fatalf("valid entry exit %d", code)
 	}
-	if code := run([]string{"verify", "receipt", "--receipt", receiptFile, "--entry", entryFile, "--pub", pubHex, "--alg", "19", "--json"}); code != exitVerify {
+	receipt8, rerr8 := core.BuildInclusionReceipt(entryRaw, 1, 0, nil, core.COSEAlgEdDSA, priv)
+	if rerr8 != nil {
+		t.Fatal(rerr8)
+	}
+	receipt8File := filepath.Join(dir, "receipt8.bin")
+	if err := os.WriteFile(receipt8File, receipt8, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := run([]string{"verify", "receipt", "--receipt", receipt8File, "--entry", entryFile, "--pub", pubHex, "--alg", "19", "--json"}); code != exitVerify {
 		t.Fatalf("alg-restricted receipt exit %d", code)
 	}
 	tampered := append([]byte(nil), receipt...)

@@ -33,16 +33,18 @@ const (
 	VDPConsistency   int64  = -2
 	COSETagSign1     uint64 = 18
 
-	EmitAlg int64 = COSEAlgEdDSA
+	EmitAlg int64 = COSEAlgEd25519
 )
 
 type SuitePolicy struct {
-	AllowAlg8  bool
-	AllowAlg19 bool
+	AllowAlg8     bool
+	AllowAlg19    bool
+	AllowAlg49    bool
+	RequireHybrid bool
 }
 
 func DefaultSuitePolicy() SuitePolicy {
-	return SuitePolicy{AllowAlg8: true, AllowAlg19: true}
+	return SuitePolicy{AllowAlg8: true, AllowAlg19: true, AllowAlg49: true}
 }
 
 func (p SuitePolicy) Allows(alg int64) bool {
@@ -51,6 +53,8 @@ func (p SuitePolicy) Allows(alg int64) bool {
 		return p.AllowAlg8
 	case COSEAlgEd25519:
 		return p.AllowAlg19
+	case COSEAlgMLDSA65:
+		return p.AllowAlg49
 	}
 	return false
 }
@@ -299,7 +303,7 @@ func decodeConsistencyProofContent(b []byte) (ConsistencyProof, *Error) {
 
 // encodeProtectedHeader encodes the deterministic map {1: alg, 395: 1}.
 func encodeProtectedHeader(alg int64, dst []byte) (int, *Error) {
-	if alg != COSEAlgEdDSA && alg != COSEAlgEd25519 {
+	if alg != COSEAlgEdDSA && alg != COSEAlgEd25519 && alg != COSEAlgMLDSA65 {
 		return 0, errCode(ErrAlgorithmUnsupported, "alg not supported for emission")
 	}
 	w := newCBORWriter(dst)
@@ -314,7 +318,7 @@ func encodeProtectedHeader(alg int64, dst []byte) (int, *Error) {
 
 // encodeReceiptProtected encodes the map {1: alg} for checkpoint signatures.
 func encodeCheckpointProtected(alg int64, dst []byte) (int, *Error) {
-	if alg != COSEAlgEdDSA && alg != COSEAlgEd25519 {
+	if alg != COSEAlgEdDSA && alg != COSEAlgEd25519 && alg != COSEAlgMLDSA65 {
 		return 0, errCode(ErrAlgorithmUnsupported, "alg not supported for emission")
 	}
 	w := newCBORWriter(dst)
@@ -333,11 +337,7 @@ func encodeSigStructure(protected []byte, payload []byte, dst []byte) (int, *Err
 	return w.off, nil
 }
 
-// BuildInclusionReceipt builds a tagged COSE_Sign1 inclusion receipt with detached root.
-func BuildInclusionReceipt(entryCBOR []byte, treeSize, leafIndex uint64, path [][32]byte, alg int64, signer ed25519.PrivateKey) ([]byte, *Error) {
-	if len(signer) != ed25519.PrivateKeySize {
-		return nil, errCode(ErrInvalidArgument, "receipt signing key")
-	}
+func buildInclusionReceiptRaw(entryCBOR []byte, treeSize, leafIndex uint64, path [][32]byte, alg int64, sign func(msg []byte) ([]byte, *Error)) ([]byte, *Error) {
 	if len(path) > MaxProofHashes {
 		return nil, receiptMalformed("inclusion path too long")
 	}
@@ -381,7 +381,10 @@ func BuildInclusionReceipt(entryCBOR []byte, treeSize, leafIndex uint64, path []
 	if err != nil {
 		return nil, err
 	}
-	sig := ed25519.Sign(signer, sigStruct[:sn])
+	sig, serr := sign(sigStruct[:sn])
+	if serr != nil {
+		return nil, serr
+	}
 	out := make([]byte, 8192)
 	ow := newCBORWriter(out)
 	ok = ow.Tag(COSETagSign1) &&
@@ -399,11 +402,17 @@ func BuildInclusionReceipt(entryCBOR []byte, treeSize, leafIndex uint64, path []
 	return out[:ow.off], nil
 }
 
-// BuildConsistencyReceipt builds a tagged COSE_Sign1 consistency receipt.
-func BuildConsistencyReceipt(oldSize, newSize uint64, oldRoot, newRoot [32]byte, path [][32]byte, alg int64, signer ed25519.PrivateKey) ([]byte, *Error) {
+// BuildInclusionReceipt builds a tagged COSE_Sign1 inclusion receipt with detached root.
+func BuildInclusionReceipt(entryCBOR []byte, treeSize, leafIndex uint64, path [][32]byte, alg int64, signer ed25519.PrivateKey) ([]byte, *Error) {
 	if len(signer) != ed25519.PrivateKeySize {
 		return nil, errCode(ErrInvalidArgument, "receipt signing key")
 	}
+	return buildInclusionReceiptRaw(entryCBOR, treeSize, leafIndex, path, alg, func(msg []byte) ([]byte, *Error) {
+		return ed25519.Sign(signer, msg), nil
+	})
+}
+
+func buildConsistencyReceiptRaw(oldSize, newSize uint64, oldRoot, newRoot [32]byte, path [][32]byte, alg int64, sign func(msg []byte) ([]byte, *Error)) ([]byte, *Error) {
 	if len(path) > MaxProofHashes {
 		return nil, receiptMalformed("consistency path too long")
 	}
@@ -444,7 +453,10 @@ func BuildConsistencyReceipt(oldSize, newSize uint64, oldRoot, newRoot [32]byte,
 	if err != nil {
 		return nil, err
 	}
-	sig := ed25519.Sign(signer, sigStruct[:sn])
+	sig, serr := sign(sigStruct[:sn])
+	if serr != nil {
+		return nil, serr
+	}
 	out := make([]byte, 8192)
 	ow := newCBORWriter(out)
 	ok = ow.Tag(COSETagSign1) &&
@@ -462,12 +474,22 @@ func BuildConsistencyReceipt(oldSize, newSize uint64, oldRoot, newRoot [32]byte,
 	return out[:ow.off], nil
 }
 
+// BuildConsistencyReceipt builds a tagged COSE_Sign1 consistency receipt.
+func BuildConsistencyReceipt(oldSize, newSize uint64, oldRoot, newRoot [32]byte, path [][32]byte, alg int64, signer ed25519.PrivateKey) ([]byte, *Error) {
+	if len(signer) != ed25519.PrivateKeySize {
+		return nil, errCode(ErrInvalidArgument, "receipt signing key")
+	}
+	return buildConsistencyReceiptRaw(oldSize, newSize, oldRoot, newRoot, path, alg, func(msg []byte) ([]byte, *Error) {
+		return ed25519.Sign(signer, msg), nil
+	})
+}
+
 type ParsedReceipt struct {
 	Alg         int64
 	VDS         int64
 	ProofType   int64
 	Protected   []byte
-	Signature   [64]byte
+	Signature   []byte
 	Inclusion   InclusionProof
 	Consistency ConsistencyProof
 }
@@ -547,15 +569,21 @@ func decodeReceipt(b []byte, policy SuitePolicy) (*ParsedReceipt, *Error) {
 	if err := d.Null(); err != nil {
 		return nil, receiptMalformed("receipt payload not detached null")
 	}
-	sig, err := d.Bstr(64)
-	if err != nil || len(sig) != 64 {
+	sig, err := d.Bstr(4096)
+	if err != nil {
 		return nil, receiptMalformed("receipt signature bstr")
+	}
+	wantSig := 64
+	if alg == COSEAlgMLDSA65 {
+		wantSig = 3309
+	}
+	if len(sig) != wantSig {
+		return nil, receiptMalformed("receipt signature length")
 	}
 	if err := d.Finish(); err != nil {
 		return nil, receiptMalformed("receipt trailing bytes")
 	}
-	pr := &ParsedReceipt{Alg: alg, VDS: vds, ProofType: pt, Protected: prot}
-	copy(pr.Signature[:], sig)
+	pr := &ParsedReceipt{Alg: alg, VDS: vds, ProofType: pt, Protected: prot, Signature: sig}
 	if pt == VDPInclusion {
 		ip, err := decodeInclusionProofContent(content)
 		if err != nil {
@@ -583,6 +611,12 @@ func VerifyInclusionReceipt(receiptBytes, entryCBOR []byte, pub ed25519.PublicKe
 	if err != nil {
 		return zero, err
 	}
+	if policy.RequireHybrid {
+		return zero, errCode(ErrHybridRequired, "hybrid receipt required")
+	}
+	if pr.Alg == COSEAlgMLDSA65 {
+		return zero, errCode(ErrAlgorithmUnsupported, "single ML-DSA receipt requires hybrid verifier")
+	}
 	if pr.ProofType != VDPInclusion {
 		return zero, receiptMalformed("expected inclusion receipt")
 	}
@@ -597,7 +631,7 @@ func VerifyInclusionReceipt(receiptBytes, entryCBOR []byte, pub ed25519.PublicKe
 	if err != nil {
 		return zero, err
 	}
-	if !ed25519.Verify(pub, sigStruct[:sn], pr.Signature[:]) {
+	if !ed25519.Verify(pub, sigStruct[:sn], pr.Signature) {
 		return zero, errCode(ErrReceiptSignature, "inclusion receipt signature invalid")
 	}
 	return root, nil
@@ -612,6 +646,12 @@ func VerifyConsistencyReceipt(receiptBytes []byte, oldRoot, newRoot [32]byte, pu
 	if err != nil {
 		return err
 	}
+	if policy.RequireHybrid {
+		return errCode(ErrHybridRequired, "hybrid receipt required")
+	}
+	if pr.Alg == COSEAlgMLDSA65 {
+		return errCode(ErrAlgorithmUnsupported, "single ML-DSA receipt requires hybrid verifier")
+	}
 	if pr.ProofType != VDPConsistency {
 		return receiptMalformed("expected consistency receipt")
 	}
@@ -621,7 +661,7 @@ func VerifyConsistencyReceipt(receiptBytes []byte, oldRoot, newRoot [32]byte, pu
 	if err != nil {
 		return err
 	}
-	if !ed25519.Verify(pub, sigStruct[:sn], pr.Signature[:]) {
+	if !ed25519.Verify(pub, sigStruct[:sn], pr.Signature) {
 		return errCode(ErrReceiptSignature, "consistency receipt signature invalid")
 	}
 	path := pr.Consistency.Path[:pr.Consistency.PathLen]

@@ -117,6 +117,16 @@ func verifyAttestationSignature(b []byte, pub ed25519.PublicKey) bool {
 	return ed25519.Verify(pub, msg, b[96:160])
 }
 
+// AttestationLevel records the root of trust behind an attestation result.
+type AttestationLevel uint8
+
+const (
+	// AttestationLevelSoftwareDev is an Ed25519-signed software statement.
+	AttestationLevelSoftwareDev AttestationLevel = 0
+	// AttestationLevelHardware is a hardware-rooted quote (TEE/TPM/SPIRE).
+	AttestationLevelHardware AttestationLevel = 1
+)
+
 type AttestationResult struct {
 	WorkloadID     [16]byte
 	Measurement    [32]byte
@@ -125,6 +135,7 @@ type AttestationResult struct {
 	ExpiresTick    uint64
 	EvidenceDigest [32]byte
 	ResultDigest   [32]byte
+	Level          AttestationLevel
 }
 
 func computeAttestationResultDigest(r *AttestationResult) [32]byte {
@@ -138,6 +149,7 @@ func computeAttestationResultDigest(r *AttestationResult) [32]byte {
 	binary.LittleEndian.PutUint64(tmp[8:16], r.ExpiresTick)
 	h.Write(tmp[:])
 	h.Write(r.EvidenceDigest[:])
+	h.Write([]byte{byte(r.Level)})
 	var out [32]byte
 	copy(out[:], h.Sum(nil))
 	return out
@@ -149,6 +161,10 @@ type AttestationVerifierConfig struct {
 	ChallengeTTL          uint64
 	MaxFreshness          uint64
 	MaxChallenges         int
+	// Level declares the root of trust this verifier checks. Software
+	// verifiers MUST leave it zero (SoftwareDev); hardware providers set
+	// AttestationLevelHardware.
+	Level AttestationLevel
 }
 
 type challengeRecord struct {
@@ -165,6 +181,7 @@ type AttestationVerifier struct {
 	challengeTTL  uint64
 	maxFreshness  uint64
 	maxChallenges int
+	level         AttestationLevel
 }
 
 func NewAttestationVerifier(cfg AttestationVerifierConfig) (*AttestationVerifier, *Error) {
@@ -193,6 +210,7 @@ func NewAttestationVerifier(cfg AttestationVerifierConfig) (*AttestationVerifier
 		challengeTTL:  cfg.ChallengeTTL,
 		maxFreshness:  cfg.MaxFreshness,
 		maxChallenges: cfg.MaxChallenges,
+		level:         cfg.Level,
 	}
 	for _, k := range cfg.TrustedKeys {
 		if len(k) != ed25519.PublicKeySize {
@@ -298,6 +316,7 @@ func (v *AttestationVerifier) Verify(evidence []byte, nowTick uint64) (*Attestat
 		VerifiedTick:   nowTick,
 		ExpiresTick:    e.ExpiresTick,
 		EvidenceDigest: sha256.Sum256(evidence),
+		Level:          v.level,
 	}
 	if nowTick+v.maxFreshness < res.ExpiresTick {
 		res.ExpiresTick = nowTick + v.maxFreshness

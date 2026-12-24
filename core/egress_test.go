@@ -448,7 +448,7 @@ func TestJITInjectInjectionRedactionAndRefusal(t *testing.T) {
 	if _, e := jitInject("Authorization", "Bearer ", secret, req, nil); e == nil {
 		t.Fatal("nil sender accepted")
 	}
-	if _, e := jitInject("X-Bad", "", secret, req, sender); e == nil {
+	if _, e := jitInject("Bad Header", "", secret, req, sender); e == nil {
 		t.Fatal("invalid header name accepted")
 	}
 	if _, e := jitInject("Authorization", "Bad\nPrefix", secret, req, sender); e == nil {

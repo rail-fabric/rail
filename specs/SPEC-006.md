@@ -2,11 +2,11 @@
 
 - **Spec ID:** SPEC-006
 - **Status:** FROZEN
-- **Version:** 1.0.0
+- **Version:** 2.0.0
 - **Date:** 2026-12-24
-- **Governing parent:** `specs/SPEC-000.md` — `sha256:fb891f68b72d9df11feb3cd82226cd539058010fa401ae5e47c34ee27c37d761`, FROZEN
-- **Implementation dependencies:** `specs/SPEC-001.md` — `sha256:fea37af27aeac8410751ba479744a67146fa18664bfc777e006713f9fe7c83cb`, FROZEN; `specs/SPEC-005.md` — `sha256:d964ecc8157af4bc6c3b238e13ade4c2c2500f7909463939fe1fe46abcfb35c7`, FROZEN
-- **Freeze rule:** Frozen on 2026-12-24 in `GATE-0010`; the frozen content hash is recorded in `RESULT-0010`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Governing parent:** `specs/SPEC-000.md` — `sha256:e388747b0b1f079e2da9c5fe34d5586c896d75c505b640e17328f0bed7c07464`, FROZEN (v2.0.0)
+- **Implementation dependencies:** `specs/SPEC-001.md` — `sha256:fea37af27aeac8410751ba479744a67146fa18664bfc777e006713f9fe7c83cb`, FROZEN; `specs/SPEC-005.md` — `sha256:b2f34b3a4e25c710081ed0654a94d370bdb2dc4e045b7ac69f80957dccde24ac`, FROZEN (v2.0.0)
+- **Freeze rule:** v1.0.0 frozen on 2026-12-24 in `GATE-0010` (hash `sha256:9c1f058a6e79fc74ca7450f48070b0f07bf68e17ecb2ffa24829160e6a96034b`). Amended and refrozen as v2.0.0 on 2026-12-24 in `GATE-0011`; the frozen content hash is recorded in `RESULT-0011`. Any further change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN`, `MEASURED`, `PUBLISHED`, `UNVERIFIED` as defined in `SPEC-000`.
 - **Time unit:** one tick is one millisecond on authority, lease, and pipeline paths; network timeouts are Go `time.Duration` values and never feed deterministic decisions.
@@ -628,3 +628,43 @@ adapter's startup self-test still refuses on probe or memory-lock failure.
 - `rail-sdk` is a new crate; `rail-verify` remains unchanged in API.
 - Darwin memory locking and core-dump suppression are additive; platforms
   outside the six targets continue to fail closed via `memlock_other.go`.
+
+## 10. Version 2.0.0 amendment (2026-12-24)
+
+Normative deltas; earlier sections govern where not superseded.
+
+1. **Unified tick domain.** `rail exec` and `core/localipc` MUST use
+   `core.BootTick` (SPEC-007 §3.1) for `Handle(frame, nowTick)` and MUST
+   register the secret with the same `BootTick` value. `time.Now().UnixMilli()`
+   is forbidden on the custodian/lease path. The launch authority's logical
+   tick `1000` remains a separate synthetic domain for policy explain/escrow
+   and is never mixed with custodian ticks.
+2. **Default development attestation.** `rail init` generates
+   `.rail/attest.key` (32-byte Ed25519 seed hex, mode 0600) and `.rail/attest.pub`
+   and writes `verifier_pub_hex` and `reference_measurement_hex` (the SHA-256 of
+   the public key) into `rail.workspace.json`. `rail exec` configures the
+   verifier from those fields and passes `RAIL_ATTEST_KEY_FILE` (the resolved
+   dev key path) to the child. This is development material; production secret
+   classes require hardware attestation (SPEC-000 §0A.3).
+3. **Locked secret read.** `rail exec` reads the secret file into a locked arena
+   (`core.ReadLockedFile`) and zeroizes it after registration; no heap copy of
+   the raw secret is retained for the process lifetime.
+4. **Hybrid receipt artifacts.** When `.rail/mldsa.key` exists (created by
+   `rail init`, 32-byte seed hex), `rail exec` and `rail approve` emit a hybrid
+   receipt (`receipt.bin`, tag 399) and `mldsa.pub`; `rail verify receipt` takes
+   `--mldsa-pub HEX` and verifies the hybrid pair. Without the key the Ed25519
+   `-19` receipt remains valid for development.
+5. **Capability pinning.** `rail.workspace.json` MAY include
+   `allowed_methods` (array of `GET|POST|PUT|PATCH|DELETE`), `path_prefix`
+   (string), and `max_body_bytes` (integer); when present they are passed to
+   `RegisterSecretWithCapability` and enforced per lease (SPEC-007 §3.11).
+6. **Policy scale.** `core/policyfile` continues to compile `RAILPOL1` for up
+   to 64 rules. `RAILPOL2` (SPEC-007 §3.5) is the indexed format for ≥100,000
+   rules; until its implementation lands, a source exceeding the `RAILPOL1`
+   limit MUST fail closed with `POLICY_TOO_MANY_RULES`.
+7. **Merge queue.** `Rail Gate Merge Group` verifies the queued PR head against
+   its own parent (`HEAD^2^`) after asserting that parent is an ancestor of the
+   merge-group base (`HEAD^1`), so legitimate PRs based on an older `main`
+   commit are not rejected as multi-commit.
+8. **Reason codes.** `INDETERMINATE_HALT=153`, `ATTESTATION_REQUIRED=154`,
+   `CAPABILITY_DENIED=155`, `HYBRID_REQUIRED=156`.

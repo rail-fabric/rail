@@ -17,6 +17,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
+
 	"rail/core"
 	"rail/core/hostiso"
 )
@@ -163,6 +165,7 @@ func verifyReceipt(args []string) int {
 	receiptPath := fs.String("receipt", "", "receipt file")
 	entryPath := fs.String("entry", "", "entry CBOR file")
 	pubHex := fs.String("pub", "", "Ed25519 public key hex")
+	mldsaPubHex := fs.String("mldsa-pub", "", "ML-DSA-65 public key hex for hybrid receipts")
 	alg := fs.String("alg", "", "allowed alg: 8, 19, or both")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	pretty := fs.Bool("pretty", false, "human-friendly output")
@@ -184,6 +187,20 @@ func verifyReceipt(args []string) int {
 	if kerr != nil {
 		return out.fail(kerr.Code, kerr.Detail)
 	}
+	var mlPub *mldsa65.PublicKey
+	if strings.TrimSpace(*mldsaPubHex) != "" {
+		mlBytes, merr := parseHex(*mldsaPubHex, 1952)
+		if merr != nil {
+			return out.fail(merr.Code, merr.Detail)
+		}
+		parsed, mperr := core.MLDSA65PublicKeyFromBytes(mlBytes)
+		if mperr != nil {
+			return out.fail(mperr.Code, mperr.Detail)
+		}
+		mlPub = parsed
+		policy.AllowAlg19 = true
+		policy.AllowAlg49 = true
+	}
 	receipt, rerr := readLimited(*receiptPath, core.ReceiptHardCapBytes)
 	if rerr != nil {
 		return out.fail(rerr.Code, rerr.Detail)
@@ -196,7 +213,13 @@ func verifyReceipt(args []string) int {
 	if derr != nil {
 		return out.fail(derr.Code, derr.Detail)
 	}
-	root, verr := core.VerifyInclusionReceipt(receipt, entryRaw, ed25519.PublicKey(pub), policy)
+	var root [32]byte
+	var verr *core.Error
+	if mlPub != nil {
+		root, verr = core.VerifyHybridInclusionReceipt(receipt, entryRaw, ed25519.PublicKey(pub), mlPub, policy)
+	} else {
+		root, verr = core.VerifyInclusionReceipt(receipt, entryRaw, ed25519.PublicKey(pub), policy)
+	}
 	if verr != nil {
 		return out.fail(verr.Code, verr.Detail)
 	}
@@ -218,6 +241,7 @@ func verifyConsistency(args []string) int {
 	oldRootHex := fs.String("old-root", "", "old root hex")
 	newRootHex := fs.String("new-root", "", "new root hex")
 	pubHex := fs.String("pub", "", "Ed25519 public key hex")
+	mldsaPubHex := fs.String("mldsa-pub", "", "ML-DSA-65 public key hex for hybrid receipts")
 	alg := fs.String("alg", "", "allowed alg: 8, 19, or both")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	pretty := fs.Bool("pretty", false, "human-friendly output")
@@ -239,6 +263,20 @@ func verifyConsistency(args []string) int {
 	if kerr != nil {
 		return out.fail(kerr.Code, kerr.Detail)
 	}
+	var mlPub *mldsa65.PublicKey
+	if strings.TrimSpace(*mldsaPubHex) != "" {
+		mlBytes, merr := parseHex(*mldsaPubHex, 1952)
+		if merr != nil {
+			return out.fail(merr.Code, merr.Detail)
+		}
+		parsed, mperr := core.MLDSA65PublicKeyFromBytes(mlBytes)
+		if mperr != nil {
+			return out.fail(mperr.Code, mperr.Detail)
+		}
+		mlPub = parsed
+		policy.AllowAlg19 = true
+		policy.AllowAlg49 = true
+	}
 	oldRoot, oerr := parseHex(*oldRootHex, 32)
 	if oerr != nil {
 		return out.fail(oerr.Code, oerr.Detail)
@@ -254,7 +292,13 @@ func verifyConsistency(args []string) int {
 	var oldArr, newArr [32]byte
 	copy(oldArr[:], oldRoot)
 	copy(newArr[:], newRoot)
-	if verr := core.VerifyConsistencyReceipt(receipt, oldArr, newArr, ed25519.PublicKey(pub), policy); verr != nil {
+	var verr *core.Error
+	if mlPub != nil {
+		verr = core.VerifyHybridConsistencyReceipt(receipt, oldArr, newArr, ed25519.PublicKey(pub), mlPub, policy)
+	} else {
+		verr = core.VerifyConsistencyReceipt(receipt, oldArr, newArr, ed25519.PublicKey(pub), policy)
+	}
+	if verr != nil {
 		return out.fail(verr.Code, verr.Detail)
 	}
 	oldHex := strings.ToLower(strings.TrimSpace(*oldRootHex))

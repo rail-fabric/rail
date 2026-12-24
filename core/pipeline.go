@@ -37,19 +37,32 @@ type EgressPipelineConfig struct {
 	CrashHook func(step PipelineStep) *Error
 }
 
+// IdempotencyClass classifies an upstream mutation for crash recovery
+// (SPEC-007 §3.7). A zero value is treated as IdempotentSafe for compatibility.
+type IdempotencyClass uint8
+
+const (
+	IdempotencyClassIdempotentSafe       IdempotencyClass = 1
+	IdempotencyClassNonIdempotentUnknown IdempotencyClass = 2
+)
+
 type PipelineRequest struct {
-	WorkloadID     [16]byte
-	SecretID       [16]byte
-	IdempotencyKey [16]byte
-	RequestDigest  [32]byte
-	ActionDigest   [32]byte
-	DecisionDigest [32]byte
-	PolicyHash     [32]byte
-	FencingToken   uint64
-	PolicyEpoch    uint64
-	AuthorityEpoch uint64
-	LeaseToken     []byte
-	Egress         *EgressRequest
+	WorkloadID       [16]byte
+	SecretID         [16]byte
+	IdempotencyKey   [16]byte
+	RequestDigest    [32]byte
+	ActionDigest     [32]byte
+	DecisionDigest   [32]byte
+	PolicyHash       [32]byte
+	FencingToken     uint64
+	PolicyEpoch      uint64
+	AuthorityEpoch   uint64
+	IdempotencyClass IdempotencyClass
+	// Envelope optionally binds the request to the exact ActionEnvelope; when
+	// present the pipeline recomputes ActionDigest and RequestDigest.
+	Envelope   []byte
+	LeaseToken []byte
+	Egress     *EgressRequest
 }
 
 type PipelineResponse struct {
@@ -72,6 +85,7 @@ const (
 type pipelineRecord struct {
 	state          pipelineRecordState
 	recovered      bool
+	class          IdempotencyClass
 	requestDigest  [32]byte
 	actionDigest   [32]byte
 	decisionDigest [32]byte
@@ -145,6 +159,9 @@ func validatePipelineRequest(req *PipelineRequest) *Error {
 	if req == nil {
 		return errCode(ErrInvalidArgument, "nil pipeline request")
 	}
+	if req.IdempotencyClass > IdempotencyClassNonIdempotentUnknown {
+		return errCode(ErrInvalidArgument, "pipeline idempotency class")
+	}
 	if isZero16(req.WorkloadID) || isZero16(req.SecretID) || isZero16(req.IdempotencyKey) ||
 		isZero32(req.RequestDigest) || isZero32(req.ActionDigest) || isZero32(req.DecisionDigest) || isZero32(req.PolicyHash) ||
 		req.FencingToken == 0 || req.PolicyEpoch == 0 || req.AuthorityEpoch == 0 {
@@ -162,6 +179,26 @@ func validatePipelineRequest(req *PipelineRequest) *Error {
 	}
 	if err := validateEgressRequest(req.Egress); err != nil {
 		return err
+	}
+	return nil
+}
+
+// bindEnvelope verifies that the optional ActionEnvelope matches the digests
+// and identity fields of the pipeline request (SPEC-007 §3.7).
+func bindEnvelope(req *PipelineRequest) *Error {
+	if len(req.Envelope) == 0 {
+		return nil
+	}
+	v, code := ParseEnvelope(req.Envelope)
+	if code != ReasonOK {
+		return errCode(ErrMalformed, "pipeline envelope invalid")
+	}
+	if ActionDigest(req.Envelope) != req.ActionDigest || v.RequestDigest != req.RequestDigest {
+		return errCode(ErrIdempotencyConflict, "pipeline envelope digest mismatch")
+	}
+	if v.IdempotencyKey != req.IdempotencyKey || v.WorkloadID != req.WorkloadID ||
+		v.PolicyEpoch != req.PolicyEpoch {
+		return errCode(ErrIdempotencyConflict, "pipeline envelope identity mismatch")
 	}
 	return nil
 }
@@ -233,6 +270,13 @@ func (p *EgressPipeline) Submit(req *PipelineRequest) (PipelineResponse, *Error)
 	if err := validatePipelineRequest(req); err != nil {
 		return resp, err
 	}
+	if err := bindEnvelope(req); err != nil {
+		return resp, err
+	}
+	class := req.IdempotencyClass
+	if class == 0 {
+		class = IdempotencyClassIdempotentSafe
+	}
 	cost := PipelineRequestBytes(req)
 	if p.cfg.Admission != nil {
 		if err := p.cfg.Admission.TryAcquire(req.WorkloadID, cost); err != nil {
@@ -262,6 +306,9 @@ func (p *EgressPipeline) Submit(req *PipelineRequest) (PipelineResponse, *Error)
 			resp.Replayed = true
 			return resp, nil
 		case recordDurable:
+			if rec.recovered && class == IdempotencyClassNonIdempotentUnknown {
+				return resp, errCode(ErrIndeterminateHalt, "non-idempotent effect outcome unknown after recovery")
+			}
 			if err := p.checkLeaseBinding(req); err != nil {
 				return resp, err
 			}
@@ -308,6 +355,7 @@ func (p *EgressPipeline) Submit(req *PipelineRequest) (PipelineResponse, *Error)
 	}
 	rec := &pipelineRecord{
 		state:          recordPending,
+		class:          class,
 		requestDigest:  req.RequestDigest,
 		actionDigest:   req.ActionDigest,
 		decisionDigest: req.DecisionDigest,

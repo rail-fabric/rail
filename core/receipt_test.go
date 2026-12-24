@@ -255,7 +255,11 @@ func TestInclusionReceiptValidAndTamper(t *testing.T) {
 	if _, verr := VerifyInclusionReceipt(r19, entries[idx], pub[0], SuitePolicy{AllowAlg8: true}); verr == nil || verr.Code != ErrAlgorithmUnsupported {
 		t.Fatalf("-19 with alg8-only policy: %v", verr)
 	}
-	if _, verr := VerifyInclusionReceipt(receipt, entries[idx], pub[0], SuitePolicy{AllowAlg19: true}); verr == nil || verr.Code != ErrAlgorithmUnsupported {
+	r8, err := BuildInclusionReceipt(entries[idx], 100, idx, p, COSEAlgEdDSA, priv[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, verr := VerifyInclusionReceipt(r8, entries[idx], pub[0], SuitePolicy{AllowAlg19: true}); verr == nil || verr.Code != ErrAlgorithmUnsupported {
 		t.Fatalf("-8 with alg19-only policy: %v", verr)
 	}
 }
@@ -325,11 +329,15 @@ func TestCOSEHeaderAndStructureAttacks(t *testing.T) {
 	path := [][32]byte{{1}, {2}}
 	root := hashNode([32]byte{1}, [32]byte{2})
 
-	// alg -49 (ML-DSA-65) crafted with valid signature must be rejected.
+	// alg -49 (ML-DSA-65) is rejected by a policy that does not allow it, and
+	// an Ed25519-sized signature under -49 is rejected as malformed.
 	parts, _ := standardInclusionParts(t, COSEAlgMLDSA65, 1, 4, 0, path)
 	r := buildCraftReceipt(t, parts, root[:], priv[0])
-	if _, err := VerifyInclusionReceipt(r, entry, pub[0], DefaultSuitePolicy()); err == nil || err.Code != ErrAlgorithmUnsupported {
-		t.Fatalf("alg -49: %v", err)
+	if _, err := VerifyInclusionReceipt(r, entry, pub[0], SuitePolicy{AllowAlg8: true, AllowAlg19: true}); err == nil || err.Code != ErrAlgorithmUnsupported {
+		t.Fatalf("alg -49 with alg49-disabled policy: %v", err)
+	}
+	if _, err := VerifyInclusionReceipt(r, entry, pub[0], DefaultSuitePolicy()); err == nil || err.Code != ErrReceiptMalformed {
+		t.Fatalf("alg -49 with short signature: %v", err)
 	}
 	// Unknown alg.
 	parts, _ = standardInclusionParts(t, -999, 1, 4, 0, path)
@@ -534,7 +542,7 @@ func TestCheckpointBundleAndChain(t *testing.T) {
 	// Witness with alg -49 must fail ALGORITHM_UNSUPPORTED.
 	badWitness := craftCheckpointCOSE(t, body1, COSEAlgMLDSA65, wPrivs[0])
 	badAlgBundle, _ := EncodeCheckpointBundle(lsig, [][]byte{badWitness, mustWitnessSig(t, body1, wPrivs[1])})
-	if err := VerifyCheckpointBundle(badAlgBundle, body1, logPub, witnesses, DefaultSuitePolicy()); err == nil || err.Code != ErrAlgorithmUnsupported {
+	if err := VerifyCheckpointBundle(badAlgBundle, body1, logPub, witnesses, SuitePolicy{AllowAlg8: true, AllowAlg19: true}); err == nil || err.Code != ErrAlgorithmUnsupported {
 		t.Fatalf("witness alg -49: %v", err)
 	}
 	// Witness alg -19 accepted.

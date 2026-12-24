@@ -102,7 +102,7 @@ func NewServer(cfg ServerConfig) (*Server, *core.Error) {
 		return nil, errCode(core.ErrInvalidArgument, "handler")
 	}
 	if cfg.Tick == nil {
-		cfg.Tick = func() uint64 { return uint64(time.Now().UnixMilli()) }
+		cfg.Tick = core.BootTick
 	}
 	if cfg.MaxConns <= 0 {
 		cfg.MaxConns = DefaultMaxConns

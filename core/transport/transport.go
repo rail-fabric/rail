@@ -19,6 +19,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,9 +75,10 @@ type Stats struct {
 }
 
 type idemEntry struct {
-	done chan struct{}
-	resp core.UpstreamResponse
-	err  *core.Error
+	done      chan struct{}
+	resp      core.UpstreamResponse
+	err       *core.Error
+	completed bool
 }
 
 // Sender is a concurrency-safe core.EgressSender implementation.
@@ -417,7 +420,31 @@ func validHeaderValue(v []byte) bool {
 	return true
 }
 
-// Send executes one pinned upstream request. See SPEC-005 §3.1.
+// validRequestPath enforces the same strict rule as core.validPath on every
+// sender path: bytes 0x21..0x7E only, no '#', '\\', or '%', no ".." segment.
+func validRequestPath(path string) bool {
+	if len(path) < 1 || len(path) > core.EgressMaxPathLen || path[0] != '/' {
+		return false
+	}
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		if c < 0x21 || c > 0x7e || c == '#' || c == '\\' || c == '%' {
+			return false
+		}
+	}
+	start := 0
+	for i := 0; i <= len(path); i++ {
+		if i == len(path) || path[i] == '/' {
+			if i-start == 2 && path[start] == '.' && path[start+1] == '.' {
+				return false
+			}
+			start = i + 1
+		}
+	}
+	return true
+}
+
+// Send executes one pinned upstream request. See SPEC-005 §3.1 and SPEC-007 §3.4.
 func (s *Sender) Send(req core.UpstreamRequest) (core.UpstreamResponse, *core.Error) {
 	var zero core.UpstreamResponse
 	method, ok := methodString(req.Method)
@@ -433,8 +460,7 @@ func (s *Sender) Send(req core.UpstreamRequest) (core.UpstreamResponse, *core.Er
 	if req.Port == 0 || !s.portAllowed(req.Port) {
 		return zero, s.fail(errPortInvalid)
 	}
-	if len(req.Path) < 1 || len(req.Path) > core.EgressMaxPathLen || req.Path[0] != '/' ||
-		strings.ContainsAny(req.Path, " #\\%") || strings.Contains(req.Path, "..") {
+	if !validRequestPath(req.Path) {
 		return zero, s.fail(errPathInvalid)
 	}
 	if len(req.Body) > core.EgressMaxBodyLen {
@@ -512,29 +538,115 @@ func (s *Sender) sendDeduped(method string, req core.UpstreamRequest) (core.Upst
 	} else {
 		e.resp = cloneResp(resp)
 	}
+	e.completed = true
 	close(e.done)
-	for len(s.order) > s.cfg.MaxIdempotency {
-		old := s.order[0]
-		s.order = s.order[1:]
-		if old != key {
-			delete(s.inflight, old)
-		} else {
-			// Keep the newest entry; drop the next oldest instead.
-			if len(s.order) == 0 {
-				break
-			}
-			old2 := s.order[0]
-			s.order = s.order[1:]
-			if old2 != key {
-				delete(s.inflight, old2)
-			}
-		}
-	}
+	// Only completed entries are eligible for FIFO eviction; an in-flight
+	// entry must never be removed or a duplicate effect becomes possible.
+	s.evictCompletedLocked()
 	s.mu.Unlock()
 	if err != nil {
 		return core.UpstreamResponse{}, s.fail(err)
 	}
 	return resp, nil
+}
+
+func zeroizeBuf(b []byte) {
+	clear(b)
+	runtime.KeepAlive(b)
+}
+
+// dialPinnedAddrs implements RFC 8305-style Happy Eyeballs across every
+// validated address with a 250 ms stagger. The first successful connection
+// wins and all losing connections are closed (SPEC-007 §3.4).
+func (s *Sender) dialPinnedAddrs(ctx context.Context, addrs []netip.Addr, portStr string) (net.Conn, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type dialResult struct {
+		conn net.Conn
+		err  error
+	}
+	results := make(chan dialResult, len(addrs))
+	var wg sync.WaitGroup
+	for i := range addrs {
+		addr := addrs[i].Unmap()
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if idx > 0 {
+				t := time.NewTimer(time.Duration(idx) * 250 * time.Millisecond)
+				defer t.Stop()
+				select {
+				case <-ctx.Done():
+					results <- dialResult{err: ctx.Err()}
+					return
+				case <-t.C:
+				}
+			}
+			dialAddr := net.JoinHostPort(addr.String(), portStr)
+			dctx, dcancel := context.WithTimeout(ctx, s.cfg.DialTimeout)
+			defer dcancel()
+			var conn net.Conn
+			var err error
+			if s.cfg.dial != nil {
+				conn, err = s.cfg.dial(dctx, "tcp", dialAddr)
+			} else {
+				d := &net.Dialer{Timeout: s.cfg.DialTimeout, KeepAlive: -1, Control: pinnedControl(addr)}
+				conn, err = d.DialContext(dctx, "tcp", dialAddr)
+			}
+			if err == nil && conn == nil {
+				err = errPinnedMismatch
+			}
+			results <- dialResult{conn: conn, err: err}
+		}()
+	}
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+	var lastErr error
+	for r := range results {
+		if r.err == nil && r.conn != nil {
+			cancel()
+			go func() {
+				for rest := range results {
+					if rest.conn != nil {
+						_ = rest.conn.Close()
+					}
+				}
+			}()
+			return r.conn, nil
+		}
+		if r.err != nil {
+			lastErr = r.err
+		}
+	}
+	if lastErr == nil {
+		lastErr = errPinnedMismatch
+	}
+	return nil, lastErr
+}
+
+// evictCompletedLocked removes completed entries until the table is within
+// MaxIdempotency. In-flight entries are never evicted (SPEC-007 §3.4).
+// Caller must hold s.mu.
+func (s *Sender) evictCompletedLocked() {
+	for len(s.order) > s.cfg.MaxIdempotency {
+		evicted := false
+		for i := 0; i < len(s.order); i++ {
+			k := s.order[i]
+			ent := s.inflight[k]
+			if ent != nil && ent.completed {
+				delete(s.inflight, k)
+				s.order = append(s.order[:i], s.order[i+1:]...)
+				evicted = true
+				break
+			}
+		}
+		if !evicted {
+			break
+		}
+	}
 }
 
 func (s *Sender) execute(method string, req core.UpstreamRequest) (core.UpstreamResponse, *core.Error) {
@@ -564,24 +676,10 @@ func (s *Sender) execute(method string, req core.UpstreamRequest) (core.Upstream
 			return zero, errResolvedDenied
 		}
 	}
-	pinned := addrs[0].Unmap()
 	portStr := strconv.Itoa(int(req.Port))
-	dialAddr := net.JoinHostPort(pinned.String(), portStr)
-
 	dialCtx, dcancel := context.WithTimeout(ctx, s.cfg.DialTimeout)
-	defer dcancel()
-	var conn net.Conn
-	var dialErr error
-	if s.cfg.dial != nil {
-		conn, dialErr = s.cfg.dial(dialCtx, "tcp", dialAddr)
-	} else {
-		d := &net.Dialer{
-			Timeout:   s.cfg.DialTimeout,
-			KeepAlive: -1,
-			Control:   pinnedControl(pinned),
-		}
-		conn, dialErr = d.DialContext(dialCtx, "tcp", dialAddr)
-	}
+	conn, dialErr := s.dialPinnedAddrs(dialCtx, addrs, portStr)
+	dcancel()
 	if dialErr != nil || conn == nil {
 		if conn != nil {
 			_ = conn.Close()
@@ -597,9 +695,10 @@ func (s *Sender) execute(method string, req core.UpstreamRequest) (core.Upstream
 	_ = conn.SetDeadline(overall)
 
 	tlsConn := tls.Client(conn, &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		ServerName: req.Host,
-		RootCAs:    s.cfg.RootCAs,
+		MinVersion:             tls.VersionTLS13,
+		ServerName:             req.Host,
+		RootCAs:                s.cfg.RootCAs,
+		SessionTicketsDisabled: true,
 	})
 	hsCtx, hcancel := context.WithTimeout(ctx, s.cfg.TLSHandshakeTimeout)
 	herr := tlsConn.HandshakeContext(hsCtx)
@@ -611,40 +710,73 @@ func (s *Sender) execute(method string, req core.UpstreamRequest) (core.Upstream
 		return zero, errTLSVersion
 	}
 
-	var reqBuf strings.Builder
-	reqBuf.Grow(256 + len(req.Path) + len(req.Body))
-	reqBuf.WriteString(method)
-	reqBuf.WriteByte(' ')
-	reqBuf.WriteString(req.Path)
-	reqBuf.WriteString(" HTTP/1.1\r\nHost: ")
-	reqBuf.WriteString(req.Host)
+	head := make([]byte, 0, 256+len(req.Path))
+	head = append(head, method...)
+	head = append(head, ' ')
+	head = append(head, req.Path...)
+	head = append(head, " HTTP/1.1\r\nHost: "...)
+	head = append(head, req.Host...)
 	if req.Port != 443 {
-		reqBuf.WriteByte(':')
-		reqBuf.WriteString(portStr)
+		head = append(head, ':')
+		head = append(head, portStr...)
 	}
-	reqBuf.WriteString("\r\nConnection: close\r\nContent-Length: ")
-	reqBuf.WriteString(strconv.Itoa(len(req.Body)))
-	reqBuf.WriteString("\r\n")
-	for _, h := range req.Headers {
-		reqBuf.WriteString(h.Name)
-		reqBuf.WriteString(": ")
-		reqBuf.Write(h.Value)
-		reqBuf.WriteString("\r\n")
-	}
-	reqBuf.WriteString("\r\n")
-	head := []byte(reqBuf.String())
-
+	head = append(head, "\r\nConnection: close\r\nContent-Length: "...)
+	head = append(head, strconv.Itoa(len(req.Body))...)
+	head = append(head, "\r\n"...)
+	written := 0
 	_ = tlsConn.SetWriteDeadline(time.Now().Add(s.cfg.ResponseHeaderTimeout))
-	if _, werr := tlsConn.Write(head); werr != nil {
-		return zero, errWriteFailed
+	writeAll := func(b []byte) *core.Error {
+		if len(b) == 0 {
+			return nil
+		}
+		n, werr := tlsConn.Write(b)
+		if werr != nil || n != len(b) {
+			return errWriteFailed
+		}
+		written += n
+		return nil
 	}
+	for _, h := range req.Headers {
+		if h.Sensitive {
+			// Flush the non-sensitive prefix, then write the credential
+			// directly from the caller's locked buffer (SPEC-007 §3.3).
+			if werr := writeAll(head); werr != nil {
+				zeroizeBuf(head)
+				return zero, werr
+			}
+			head = head[:0]
+			if werr := writeAll([]byte(h.Name + ": ")); werr != nil {
+				zeroizeBuf(head)
+				return zero, werr
+			}
+			if werr := writeAll(h.Value); werr != nil {
+				zeroizeBuf(head)
+				return zero, werr
+			}
+			if werr := writeAll([]byte("\r\n")); werr != nil {
+				zeroizeBuf(head)
+				return zero, werr
+			}
+			continue
+		}
+		head = append(head, h.Name...)
+		head = append(head, ": "...)
+		head = append(head, h.Value...)
+		head = append(head, "\r\n"...)
+	}
+	head = append(head, "\r\n"...)
+	if werr := writeAll(head); werr != nil {
+		zeroizeBuf(head)
+		return zero, werr
+	}
+	zeroizeBuf(head)
 	if len(req.Body) > 0 {
-		if _, werr := tlsConn.Write(req.Body); werr != nil {
-			return zero, errWriteFailed
+		if werr := writeAll(req.Body); werr != nil {
+			return zero, werr
 		}
 	}
 	s.mu.Lock()
-	s.stats.BytesOut += uint64(len(head) + len(req.Body))
+	s.stats.BytesOut += uint64(written)
 	s.mu.Unlock()
 
 	headerDeadline := time.Now().Add(s.cfg.ResponseHeaderTimeout)
@@ -693,6 +825,12 @@ func (s *Sender) execute(method string, req core.UpstreamRequest) (core.Upstream
 			headers = append(headers, core.EgressHeader{Name: low, Value: v})
 		}
 	}
+	sort.Slice(headers, func(i, j int) bool {
+		if headers[i].Name != headers[j].Name {
+			return headers[i].Name < headers[j].Name
+		}
+		return headers[i].Value < headers[j].Value
+	})
 	s.mu.Lock()
 	s.stats.BytesIn += uint64(len(body))
 	s.mu.Unlock()

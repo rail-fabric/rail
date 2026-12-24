@@ -26,3 +26,6 @@ name = "rail_sdk"
 path = "src/lib.rs"
 
 [dependencies]
+sha2 = "=0.11.3"
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["fast"] }
+ml-dsa = { version = "=0.1.3", default-features = false, features = ["alloc"] }

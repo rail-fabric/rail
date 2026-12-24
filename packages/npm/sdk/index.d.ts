@@ -13,6 +13,8 @@ export class SdkError extends Error {
 export interface SuitePolicy {
   allowAlg8?: boolean;
   allowAlg19?: boolean;
+  allowAlg49?: boolean;
+  requireHybrid?: boolean;
 }
 
 export function defaultSuitePolicy(): Required<SuitePolicy>;
@@ -127,6 +129,13 @@ export function verifyInclusionReceipt(
   publicKey: Uint8Array,
   policy?: SuitePolicy,
 ): Uint8Array;
+
+export function verifyInclusionBatch(
+  entries: Uint8Array[],
+  receipts: Uint8Array[],
+  publicKey: Uint8Array,
+  policy?: SuitePolicy,
+): Uint8Array[];
 
 export function verifyConsistencyReceipt(
   receiptBytes: Uint8Array,

@@ -64,6 +64,11 @@ const (
 	ReasonWitnessTimeout        ReasonCode = 150
 	ReasonSelfTestFailed        ReasonCode = 151
 	ReasonSecretLeakDetected    ReasonCode = 152
+	// SPEC-007 production hardening reason codes.
+	ReasonIndeterminateHalt   ReasonCode = 153
+	ReasonAttestationRequired ReasonCode = 154
+	ReasonCapabilityDenied    ReasonCode = 155
+	ReasonHybridRequired      ReasonCode = 156
 )
 
 var reasonNames = [...]string{
@@ -122,6 +127,10 @@ var reasonNames = [...]string{
 	ReasonWitnessTimeout:        "WITNESS_TIMEOUT",
 	ReasonSelfTestFailed:        "SELFTEST_FAILED",
 	ReasonSecretLeakDetected:    "SECRET_LEAK_DETECTED",
+	ReasonIndeterminateHalt:     "INDETERMINATE_HALT",
+	ReasonAttestationRequired:   "ATTESTATION_REQUIRED",
+	ReasonCapabilityDenied:      "CAPABILITY_DENIED",
+	ReasonHybridRequired:        "HYBRID_REQUIRED",
 }
 
 // ReasonName returns the stable ASCII name for a reason code.
@@ -230,4 +239,9 @@ const (
 	ErrWitnessTimeout        = "WITNESS_TIMEOUT"
 	ErrSelfTestFailed        = "SELFTEST_FAILED"
 	ErrSecretLeakDetected    = "SECRET_LEAK_DETECTED"
+	// SPEC-007 production hardening error codes.
+	ErrIndeterminateHalt   = "INDETERMINATE_HALT"
+	ErrAttestationRequired = "ATTESTATION_REQUIRED"
+	ErrCapabilityDenied    = "CAPABILITY_DENIED"
+	ErrHybridRequired      = "HYBRID_REQUIRED"
 )

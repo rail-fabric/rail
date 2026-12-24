@@ -111,21 +111,38 @@ func runInit(args []string) int {
 	}
 	approverID := nonZeroID(approverHash)
 	workloadID := nonZeroID(sha256.Sum256(append([]byte("RAIL-INIT-WORKLOAD-V1"), approverPub...)))
+	// Development attestation key (SPEC-006 §10.2): software level only.
+	attestKeyPath := filepath.Join(base, ".rail", "attest.key")
+	_, attestPub, aerr := ensureHexKey(attestKeyPath)
+	if aerr != nil {
+		fmt.Fprintln(os.Stderr, aerr.Code+": "+aerr.Detail)
+		return exitUsage
+	}
+	measurement := sha256.Sum256(attestPub)
+	mldsaSeed, mserr := ensureSeed32(filepath.Join(base, ".rail", "mldsa.key"))
+	if mserr != nil {
+		fmt.Fprintln(os.Stderr, mserr.Code+": "+mserr.Detail)
+		return exitUsage
+	}
+	mldsaPub := core.MLDSA65PublicFromSeed(mldsaSeed)
 	cfg := workspaceConfig{
-		Version:         1,
-		WorkloadID:      hex.EncodeToString(workloadID[:]),
-		Policy:          "rail.toml",
-		SecretFile:      "rail.secret",
-		HeaderName:      "X-API-Key",
-		Prefix:          "Bearer ",
-		Hosts:           []string{"api.example.com"},
-		ReceiptsDir:     ".rail/receipts",
-		PendingDir:      ".rail/pending",
-		ApproverKeyFile: ".rail/approver.key",
-		ApproverPubFile: ".rail/approver.pub",
-		ApproverID:      hex.EncodeToString(approverID[:]),
-		ResourceID:      1,
-		AmountMinor:     0,
+		Version:                 1,
+		WorkloadID:              hex.EncodeToString(workloadID[:]),
+		Policy:                  "rail.toml",
+		SecretFile:              "rail.secret",
+		HeaderName:              "X-API-Key",
+		Prefix:                  "Bearer ",
+		Hosts:                   []string{"api.example.com"},
+		VerifierPubHex:          hex.EncodeToString(attestPub),
+		ReferenceMeasurementHex: hex.EncodeToString(measurement[:]),
+		AttestKeyFile:           ".rail/attest.key",
+		ReceiptsDir:             ".rail/receipts",
+		PendingDir:              ".rail/pending",
+		ApproverKeyFile:         ".rail/approver.key",
+		ApproverPubFile:         ".rail/approver.pub",
+		ApproverID:              hex.EncodeToString(approverID[:]),
+		ResourceID:              1,
+		AmountMinor:             0,
 	}
 	cfgBytes, jerr := json.MarshalIndent(cfg, "", "  ")
 	if jerr != nil {
@@ -171,6 +188,12 @@ func runInit(args []string) int {
 		files = append(files, "rail.secret")
 	}
 	if !writeIf(filepath.Join(".rail", "approver.pub"), []byte(hex.EncodeToString(approverPub)+"\n"), 0o644) {
+		return exitUsage
+	}
+	if !writeIf(filepath.Join(".rail", "attest.pub"), []byte(hex.EncodeToString(attestPub)+"\n"), 0o644) {
+		return exitUsage
+	}
+	if !writeIf(filepath.Join(".rail", "mldsa.pub"), []byte(hex.EncodeToString(mldsaPub)+"\n"), 0o644) {
 		return exitUsage
 	}
 	if !writeIf(filepath.Join(".rail", ".gitignore"), []byte("*\n"), 0o644) {

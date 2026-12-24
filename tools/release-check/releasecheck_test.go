@@ -264,7 +264,8 @@ func TestRulesetRepositoryAndTamper(t *testing.T) {
 func decisionMap() map[string]any {
 	return map[string]any{
 		"host": "linux/amd64", "go_version": "go1.26.3", "cpus": 4,
-		"allocs_per_decision": 0.0, "tight_ops": 2000000, "tight_ns_per_op": 100.0, "tight_ops_per_sec": 5000000.0,
+		"allocs_per_decision": 0.0, "allocs_total": 0, "alloc_ops": 200000,
+		"tight_ops": 2000000, "tight_ns_per_op": 100.0, "tight_ops_per_sec": 5000000.0,
 		"batch_p50_ns": 100000, "batch_p99_ns": 300000, "batch_p999_ns": 600000,
 		"rate": 5000, "duration_sec": 3,
 		"p50_ns": 100000, "p99_ns": 300000, "p999_ns": 600000,
@@ -331,6 +332,12 @@ func TestBenchDiffPolicy(t *testing.T) {
 	alloc["allocs_per_decision"] = 1.0
 	if res := run(alloc); res.Verdict != "REJECT" || !hasReason(res, "ALLOCATION_REGRESSION") {
 		t.Fatalf("allocation increase not rejected: %v", res.Reasons)
+	}
+
+	detAlloc := decisionMap()
+	detAlloc["allocs_total"] = 200000
+	if res := run(detAlloc); res.Verdict != "REJECT" || !hasReason(res, "DETERMINISTIC_ALLOC_CANDIDATE") {
+		t.Fatalf("deterministic allocation counter not rejected: %v", res.Reasons)
 	}
 
 	throughput := decisionMap()

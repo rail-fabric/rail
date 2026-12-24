@@ -2,10 +2,10 @@
 
 - **Spec ID:** SPEC-002
 - **Status:** FROZEN
-- **Version:** 1.0.0
-- **Date:** 2026-12-23
-- **Governing parent:** `specs/SPEC-000.md` — `sha256:fb891f68b72d9df11feb3cd82226cd539058010fa401ae5e47c34ee27c37d761`, FROZEN
-- **Freeze rule:** Frozen on 2026-12-23 in `GATE-0006`; the frozen content hash is recorded in `RESULT-0006`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Version:** 2.0.0
+- **Date:** 2026-12-24
+- **Governing parent:** `specs/SPEC-000.md` — `sha256:e388747b0b1f079e2da9c5fe34d5586c896d75c505b640e17328f0bed7c07464`, FROZEN (v2.0.0)
+- **Freeze rule:** v1.0.0 frozen on 2026-12-23 in `GATE-0006` (hash `sha256:2455a48d3f425d4f0111fd198832299670995822d0eee01e712e28dc2893a901`). Amended and refrozen as v2.0.0 on 2026-12-24 in `GATE-0011`; the frozen content hash is recorded in `RESULT-0011`. Any further change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN`, `MEASURED`, `PUBLISHED`, `UNVERIFIED` as defined in `SPEC-000`.
 
@@ -304,6 +304,37 @@ Bounds: model checks are exhaustive over the stated finite state domains only; f
 - SPEC-000 §6.4 mandates COSE `alg = -8` for v1 Ed25519 receipts. Gate 1 live research found that RFC 9864 (2025) assigns the fully-specified Ed25519 identifier `-19` and marks polymorphic `-8` deprecated, and RFC 9964 (May 2026) assigns ML-DSA-65 `-49`. To stay compliant with the frozen parent while remaining crypto-agile, v1 emits `-8` and accepts both `-8` and `-19` as the same Ed25519 suite under explicit suite policy; `-49` and all other algorithms fail `ALGORITHM_UNSUPPORTED`. A future SPEC-000 amendment should switch emission to `-19` after a dual-verification period. ML-DSA-65 requires a future amendment, a reviewed implementation, and a dual-signature transition; its measured signature size (3,309 bytes) makes dual-signature receipts exceed the 4 KiB typical receipt bound, so it is not enabled in v1.
 - Old receipts remain verifiable with the algorithm and keys valid at signing time; retired keys remain registered for the audit retention period.
 - The core is zero-dependency Go 1.26.3; language-neutral wire formats and substrate traits permit future Rust/Wasm/JS adapters without changing bytes.
+
+## 10. Version 2.0.0 amendment (2026-12-24)
+
+Normative deltas; earlier sections govern where not superseded.
+
+1. **Receipt algorithm.** `EmitAlg` is `-19` (Ed25519, RFC 9864). `-8` remains
+   decodable only when `SuitePolicy.AllowAlg8` is true (historical verification);
+   production verifiers set `RequireHybrid=true`. `SuitePolicy` adds `AllowAlg49`
+   and `RequireHybrid`.
+2. **Hybrid receipts.** `BuildHybridInclusionReceipt` / `BuildHybridConsistencyReceipt`
+   emit CBOR tag `399` over `[bstr(Ed25519 COSE_Sign1), bstr(ML-DSA-65 COSE_Sign1)]`
+   with the exact layout of SPEC-007 §3.4. `VerifyHybridInclusionReceipt` requires
+   both signatures, identical proof content and identical root, and rejects a
+   single-signature receipt when `RequireHybrid` is true (`HYBRID_REQUIRED`).
+   `ReceiptHardCapBytes` is 65,536; ML-DSA-65 signatures are 3,309 bytes.
+3. **Reason codes 153–156.** `INDETERMINATE_HALT=153`, `ATTESTATION_REQUIRED=154`,
+   `CAPABILITY_DENIED=155`, `HYBRID_REQUIRED=156` are added to §3.11 and to the
+   cross-language reason tables.
+4. **Policy formats.** `RAILPOL1` (this spec) remains frozen and supported.
+   `RAILPOL2` (SPEC-007 §3.5) is the indexed multi-tenant arena; `ParsePolicy`
+   dispatches on magic and both formats evaluate identically.
+5. **Endpoint classification.** Mutation endpoints are classified
+   `IDEMPOTENT_SAFE` or `NON_IDEMPOTENT_UNKNOWN` (SPEC-007 §3.7). A post-effect
+   crash on `NON_IDEMPOTENT_UNKNOWN` MUST transition to `INDETERMINATE_HALT` and
+   MUST NOT replay the effect automatically.
+6. **Streaming payloads.** `ActionEnvelope` v1 is unchanged and remains ≤ 4,096
+   bytes. Large request bodies are bound by a SHA-256 `BodyDigest` in the egress
+   extension of SPEC-007 §3.6; the decision kernel never reads the body.
+7. **Model checking.** State transitions in §4 MUST be covered by the exhaustive
+   bounded model checker of SPEC-007 §5 (escrow, WAL crash recovery, witness
+   rotation, multi-node fencing) and recorded under `model-check`.
 
 ## Appendix A — Gate 1 research record and architecture comparison
 

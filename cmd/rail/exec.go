@@ -260,13 +260,14 @@ func runExec(args []string) int {
 	}
 
 	secretPath := resolvePath(baseDir, cfg.SecretFile)
-	secretRaw, serr := readLimited(secretPath, core.MaxSecretBytes)
+	secretBuf, secretLen, serr := core.ReadLockedFile(secretPath, core.MaxSecretBytes)
 	if serr != nil {
 		fmt.Fprintln(os.Stderr, serr.Code+": "+sanitizeTerminal(serr.Detail))
 		return exitUsage
 	}
+	defer secretBuf.Zeroize()
 	// Trim a single trailing newline so secret files can be written with echo.
-	secret := secretRaw
+	secret := secretBuf.Bytes()[:secretLen]
 	if len(secret) > 0 && secret[len(secret)-1] == '\n' {
 		secret = secret[:len(secret)-1]
 		if len(secret) > 0 && secret[len(secret)-1] == '\r' {
@@ -277,11 +278,6 @@ func runExec(args []string) int {
 		fmt.Fprintln(os.Stderr, core.ErrCustodianDenied+": empty secret")
 		return exitUsage
 	}
-	defer func() {
-		for i := range secretRaw {
-			secretRaw[i] = 0
-		}
-	}()
 
 	ctx := context.Background()
 	adapter := hostiso.NewUnixSocketAdapter(*external)
@@ -344,14 +340,36 @@ func runExec(args []string) int {
 		}
 		verifier = v
 	}
-	cust, cerr := core.NewCustodian(core.CustodianConfig{})
+	cust, cerr := core.NewCustodian(core.CustodianConfig{
+		RequireHardwareAttestation: cfg.RequireHardwareAttestation,
+	})
 	if cerr != nil {
 		fmt.Fprintln(os.Stderr, sanitizeTerminal(cerr.Error()))
 		return exitUnsupported
 	}
 	defer cust.Close()
 	secretID := deriveSecretID()
-	if err := cust.RegisterSecret(secretID, secret, cfg.HeaderName, cfg.Prefix, cfg.Hosts, 1000); err != nil {
+	var cap core.SecretCapability
+	cap.PathPrefix = cfg.PathPrefix
+	cap.MaxBodyBytes = cfg.MaxBodyBytes
+	for _, m := range cfg.AllowedMethods {
+		switch strings.ToUpper(strings.TrimSpace(m)) {
+		case "GET":
+			cap.Methods = append(cap.Methods, core.EgressMethodGET)
+		case "POST":
+			cap.Methods = append(cap.Methods, core.EgressMethodPOST)
+		case "PUT":
+			cap.Methods = append(cap.Methods, core.EgressMethodPUT)
+		case "PATCH":
+			cap.Methods = append(cap.Methods, core.EgressMethodPATCH)
+		case "DELETE":
+			cap.Methods = append(cap.Methods, core.EgressMethodDELETE)
+		default:
+			fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": unknown allowed_methods entry")
+			return exitUsage
+		}
+	}
+	if err := cust.RegisterSecretWithCapability(secretID, secret, cfg.HeaderName, cfg.Prefix, cfg.Hosts, cap, core.BootTick()); err != nil {
 		fmt.Fprintln(os.Stderr, sanitizeTerminal(err.Error()))
 		return exitUsage
 	}
@@ -378,7 +396,7 @@ func runExec(args []string) int {
 	}
 	ipcServer, ierr := localipc.NewServer(localipc.ServerConfig{
 		SocketPath: sockPath, Handler: custServer, ReplaceStale: true,
-		Tick:         func() uint64 { return uint64(time.Now().UnixMilli()) },
+		Tick:         core.BootTick,
 		FrameTimeout: 2 * time.Second,
 	})
 	if ierr != nil {
@@ -392,10 +410,14 @@ func runExec(args []string) int {
 	defer ipcServer.Close()
 
 	cmd := exec.CommandContext(ctx, childArgs[0], childArgs[1:]...)
-	cmd.Env = buildChildEnv(os.Environ(), map[string]string{
+	childExtra := map[string]string{
 		"RAIL_IPC_SOCKET":  sockPath,
 		"RAIL_WORKLOAD_ID": wlHex,
-	})
+	}
+	if cfg.AttestKeyFile != "" {
+		childExtra["RAIL_ATTEST_KEY_FILE"] = resolvePath(baseDir, cfg.AttestKeyFile)
+	}
+	cmd.Env = buildChildEnv(os.Environ(), childExtra)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

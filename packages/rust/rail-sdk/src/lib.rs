@@ -126,6 +126,10 @@ pub fn reason_name(code: u16) -> &'static str {
         150 => "WITNESS_TIMEOUT",
         151 => "SELFTEST_FAILED",
         152 => "SECRET_LEAK_DETECTED",
+        153 => "INDETERMINATE_HALT",
+        154 => "ATTESTATION_REQUIRED",
+        155 => "CAPABILITY_DENIED",
+        156 => "HYBRID_REQUIRED",
         _ => "UNKNOWN_REASON",
     }
 }

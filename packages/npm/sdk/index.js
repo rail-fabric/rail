@@ -496,6 +496,8 @@ const MAX_PROOF_HASHES = 64;
 const MAX_CHECKPOINT_BODY_SIZE = 512;
 const COSE_ALG_EDDSA = -8n;
 const COSE_ALG_ED25519 = -19n;
+const COSE_ALG_MLDSA65 = -49n;
+const HYBRID_RECEIPT_TAG = 399n;
 const COSE_HEADER_ALG = 1n;
 const COSE_HEADER_VDS = 395n;
 const COSE_HEADER_VDP = 396n;
@@ -703,22 +705,46 @@ export function verifyConsistency(oldSize, newSize, oldRoot, newRoot, path) {
 }
 
 function normalizePolicy(policy) {
-  if (policy === undefined || policy === null) return { allowAlg8: true, allowAlg19: true };
+  if (policy === undefined || policy === null) {
+    return { allowAlg8: true, allowAlg19: true, allowAlg49: true, requireHybrid: false };
+  }
   if (typeof policy !== 'object') throw err('INVALID_ARGUMENT', 'policy must be an object');
   return {
     allowAlg8: policy.allowAlg8 !== false,
     allowAlg19: policy.allowAlg19 !== false,
+    allowAlg49: policy.allowAlg49 !== false,
+    requireHybrid: policy.requireHybrid === true,
   };
 }
 
 function policyAllows(policy, alg) {
   if (alg === COSE_ALG_EDDSA) return policy.allowAlg8;
   if (alg === COSE_ALG_ED25519) return policy.allowAlg19;
+  if (alg === COSE_ALG_MLDSA65) return policy.allowAlg49;
   return false;
 }
 
 export function defaultSuitePolicy() {
-  return { allowAlg8: true, allowAlg19: true };
+  return { allowAlg8: true, allowAlg19: true, allowAlg49: true, requireHybrid: false };
+}
+
+function receiptTag(b) {
+  try {
+    const d = new Decoder(b);
+    const h = d.readHead();
+    return h.major === 6 ? h.val : null;
+  } catch {
+    return null;
+  }
+}
+
+function refuseHybridIfNeeded(receipt, rawPolicy) {
+  const policy = normalizePolicy(rawPolicy);
+  if (receiptTag(receipt) === HYBRID_RECEIPT_TAG) {
+    throw err('ALGORITHM_UNSUPPORTED', 'hybrid receipt requires ML-DSA-65 verifier');
+  }
+  if (policy.requireHybrid) throw err('HYBRID_REQUIRED', 'hybrid receipt required');
+  return policy;
 }
 
 function sigStructure(protectedBytes, payload) {
@@ -801,6 +827,9 @@ function decodeReceipt(b, rawPolicy) {
     throw receiptErr('protected trailing bytes');
   }
   if (!policyAllows(policy, alg)) throw err('ALGORITHM_UNSUPPORTED', 'receipt alg not allowed');
+  if (alg === COSE_ALG_MLDSA65) {
+    throw err('ALGORITHM_UNSUPPORTED', 'single ML-DSA receipt requires hybrid verifier');
+  }
   if (vds !== VDS_RFC9162_SHA256) throw receiptErr('receipt vds');
   let un;
   try {
@@ -911,7 +940,8 @@ export function verifyInclusionReceipt(receiptBytes, entryCbor, publicKey, polic
   const receipt = asBytes(receiptBytes, 'receipt');
   const entry = asBytes(entryCbor, 'entry');
   const pub = fixedBytes(publicKey, 32, 'publicKey');
-  const pr = decodeReceipt(receipt, policy);
+  const pol = refuseHybridIfNeeded(receipt, policy);
+  const pr = decodeReceipt(receipt, pol);
   if (pr.inclusion === null || pr.consistency !== null) throw receiptErr('expected inclusion receipt');
   const inc = pr.inclusion;
   const leaf = leafHash(entry);
@@ -928,7 +958,8 @@ export function verifyConsistencyReceipt(receiptBytes, oldRoot, newRoot, publicK
   const oldR = fixedBytes(oldRoot, 32, 'oldRoot');
   const newR = fixedBytes(newRoot, 32, 'newRoot');
   const pub = fixedBytes(publicKey, 32, 'publicKey');
-  const pr = decodeReceipt(receipt, policy);
+  const pol = refuseHybridIfNeeded(receipt, policy);
+  const pr = decodeReceipt(receipt, pol);
   if (pr.consistency === null || pr.inclusion !== null) throw receiptErr('expected consistency receipt');
   const con = pr.consistency;
   const ss = sigStructure(pr.protected, newR);
@@ -936,6 +967,81 @@ export function verifyConsistencyReceipt(receiptBytes, oldRoot, newRoot, publicK
     throw err('RECEIPT_SIGNATURE_INVALID', 'consistency receipt signature invalid');
   }
   verifyConsistency(con.oldSize, con.newSize, oldR, newR, con.path);
+}
+
+function hashNodeMemo(left, right, cache) {
+  const key = left.toString('hex') + right.toString('hex');
+  const hit = cache.get(key);
+  if (hit !== undefined) return hit;
+  const h = hashNode(left, right);
+  cache.set(key, h);
+  return h;
+}
+
+function computeInclusionRootMemo(lh, idx, size, hashes, cache) {
+  const proofErr = (d) => err('RECEIPT_PROOF_INVALID', d);
+  if (size === 0n || idx >= size) throw proofErr('inclusion index out of range');
+  if (hashes.length > MAX_PROOF_HASHES || hashes.length > ceilLog2(size) + 1) {
+    throw proofErr('inclusion path length invalid');
+  }
+  let fn = idx;
+  let sn = size - 1n;
+  let r = lh;
+  for (const p of hashes) {
+    if (sn === 0n) throw proofErr('inclusion path extra hashes');
+    if ((fn & 1n) === 1n || fn === sn) {
+      r = hashNodeMemo(p, r, cache);
+      if ((fn & 1n) === 0n) {
+        while ((fn & 1n) === 0n && fn !== 0n) {
+          fn >>= 1n;
+          sn >>= 1n;
+        }
+      }
+    } else {
+      r = hashNodeMemo(r, p, cache);
+    }
+    fn >>= 1n;
+    sn >>= 1n;
+  }
+  if (sn !== 0n) throw proofErr('inclusion path incomplete');
+  return r;
+}
+
+// Verifies many inclusion receipts against one log key with a memoized
+// internal-node cache shared across the batch (SPEC-007 §3.4). ML-DSA-65 and
+// hybrid receipts are refused with ALGORITHM_UNSUPPORTED in the Node SDK.
+export function verifyInclusionBatch(entries, receipts, publicKey, policy) {
+  if (!Array.isArray(entries) || !Array.isArray(receipts)) {
+    throw err('INVALID_ARGUMENT', 'batch inputs must be arrays');
+  }
+  if (entries.length !== receipts.length) {
+    throw err('INVALID_ARGUMENT', 'batch length mismatch');
+  }
+  const pub = fixedBytes(publicKey, 32, 'publicKey');
+  const pol = normalizePolicy(policy);
+  if (pol.requireHybrid) throw err('HYBRID_REQUIRED', 'hybrid receipt required');
+  const cache = new Map();
+  const roots = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = asBytes(entries[i], 'entry');
+    const receipt = asBytes(receipts[i], 'receipt');
+    if (receiptTag(receipt) === HYBRID_RECEIPT_TAG) {
+      throw err('ALGORITHM_UNSUPPORTED', 'hybrid receipt requires ML-DSA-65 verifier');
+    }
+    const pr = decodeReceipt(receipt, pol);
+    if (pr.inclusion === null || pr.consistency !== null) {
+      throw receiptErr('expected inclusion receipt');
+    }
+    const inc = pr.inclusion;
+    const leaf = leafHash(entry);
+    const root = computeInclusionRootMemo(leaf, inc.leafIndex, inc.treeSize, inc.path, cache);
+    const ss = sigStructure(pr.protected, root);
+    if (!ed25519Verify(pub, ss, pr.signature)) {
+      throw err('RECEIPT_SIGNATURE_INVALID', 'inclusion receipt signature invalid');
+    }
+    roots.push(root);
+  }
+  return roots;
 }
 
 export function decodeCheckpointBody(bytes) {
@@ -1421,6 +1527,8 @@ const REASON_NAME_TABLE = [
   [145, 'EGRESS_REQUEST_INVALID'], [146, 'EGRESS_FAILED'], [147, 'WAL_CORRUPT'],
   [148, 'WAL_TORN_TAIL'], [149, 'WAL_IO_ERROR'], [150, 'WITNESS_TIMEOUT'],
   [151, 'SELFTEST_FAILED'], [152, 'SECRET_LEAK_DETECTED'],
+  [153, 'INDETERMINATE_HALT'], [154, 'ATTESTATION_REQUIRED'],
+  [155, 'CAPABILITY_DENIED'], [156, 'HYBRID_REQUIRED'],
 ];
 
 export const REASON_NAMES = Object.freeze(

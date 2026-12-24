@@ -140,7 +140,7 @@ func TestCustodianRegisterSecretValidation(t *testing.T) {
 		avoidFull bool
 	}{
 		{"zero id", [16]byte{}, material, "Authorization", "Bearer ", hosts, ErrCustodianDenied, false},
-		{"bad header", id, material, "X-Custom", "Bearer ", hosts, ErrCustodianDenied, false},
+		{"bad header", id, material, "Bad Header", "Bearer ", hosts, ErrCustodianDenied, false},
 		{"bad prefix", id, material, "Authorization", "Bad\nPrefix", hosts, ErrCustodianDenied, false},
 		{"long prefix", id, material, "Authorization", string(bytes.Repeat([]byte("a"), MaxSecretPrefixBytes+1)), hosts, ErrCustodianDenied, false},
 		{"no hosts", id, material, "Authorization", "", nil, ErrCustodianDenied, false},
@@ -434,7 +434,7 @@ func TestCustodianRotationAndEpochs(t *testing.T) {
 	if err := env.cust.RotateSecret(env.secretID, nil, base); err == nil || err.Code != ErrCustodianDenied {
 		t.Fatalf("rotate empty material: %v", err)
 	}
-	if err := env.cust.RotateSecretWithMetadata(env.secretID, []byte("x"), "Bad-Header", "", []string{"api.example.test"}, base); err == nil || err.Code != ErrCustodianDenied {
+	if err := env.cust.RotateSecretWithMetadata(env.secretID, []byte("x"), "Bad Header", "", []string{"api.example.test"}, base); err == nil || err.Code != ErrCustodianDenied {
 		t.Fatalf("rotate bad metadata: %v", err)
 	}
 	if err := env.cust.RotateSecretWithMetadata(env.secretID, []byte("x"), "Authorization", "Bearer ", nil, base); err == nil || err.Code != ErrCustodianDenied {

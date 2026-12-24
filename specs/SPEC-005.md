@@ -2,11 +2,11 @@
 
 - **Spec ID:** SPEC-005
 - **Status:** FROZEN
-- **Version:** 1.0.0
+- **Version:** 2.0.0
 - **Date:** 2026-12-24
-- **Governing parent:** `specs/SPEC-000.md` — `sha256:fb891f68b72d9df11feb3cd82226cd539058010fa401ae5e47c34ee27c37d761`, FROZEN
-- **Implementation dependencies:** `specs/SPEC-001.md` — `sha256:fea37af27aeac8410751ba479744a67146fa18664bfc777e006713f9fe7c83cb`, FROZEN; `specs/SPEC-002.md` — `sha256:2455a48d3f425d4f0111fd198832299670995822d0eee01e712e28dc2893a901`, FROZEN; `specs/SPEC-003.md` — `sha256:430a0b9e85dedb994c13fe0995fd0bba32a3d3f4452a50eee4afe4c870abe3f5`, FROZEN; `specs/SPEC-004.md` — `sha256:4b472bb6595f72a45f5ef22bfc56c07473126afee67fff5012b1b6aa40957ff9`, FROZEN
-- **Freeze rule:** Frozen on 2026-12-24 in `GATE-0009`; the frozen content hash is recorded in `RESULT-0009`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Governing parent:** `specs/SPEC-000.md` — `sha256:e388747b0b1f079e2da9c5fe34d5586c896d75c505b640e17328f0bed7c07464`, FROZEN (v2.0.0)
+- **Implementation dependencies:** `specs/SPEC-001.md` — `sha256:fea37af27aeac8410751ba479744a67146fa18664bfc777e006713f9fe7c83cb`, FROZEN; `specs/SPEC-002.md` — `sha256:fa6006929c5e922c056b0c78f0d32ef35862bfb2dbd8ffa578a8905009e693a1`, FROZEN (v2.0.0); `specs/SPEC-003.md` — `sha256:803a1a538b25c7da6d75fb55bc00885ab331a1c907c914b3951b594728f4c949`, FROZEN (v2.0.0); `specs/SPEC-004.md` — `sha256:4b472bb6595f72a45f5ef22bfc56c07473126afee67fff5012b1b6aa40957ff9`, FROZEN
+- **Freeze rule:** v1.0.0 frozen on 2026-12-24 in `GATE-0009` (hash `sha256:d964ecc8157af4bc6c3b238e13ade4c2c2500f7909463939fe1fe46abcfb35c7`). Amended and refrozen as v2.0.0 on 2026-12-24 in `GATE-0011`; the frozen content hash is recorded in `RESULT-0011`. Any further change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN`, `MEASURED`, `PUBLISHED`, `UNVERIFIED` as defined in `SPEC-000`.
 - **Time unit:** one tick is one millisecond on authority, lease, and pipeline paths; network timeouts are Go `time.Duration` values and never feed deterministic decisions.
@@ -208,6 +208,43 @@ The interface is `core.EgressSender` for egress and `hostiso.Adapter` for isolat
 - Existing `rail-wire` Rust/npm packages remain at 0.1.0 and continue to pass dry-runs; `rail-verify` and `@rail-fabric/sdk` are additive 0.1.0 packages.
 - `cmd/rail` is additive; no existing tool is replaced. `rail-gate` and `release-check` behavior is extended only to cover the new package directories and canonical license files; existing reason codes and CLI schemas are preserved.
 - License matrix unchanged: `core/**` AGPL-3.0-only; `cmd/**`, `packages/**`, `tools/**`, `specs/**`, `.github/**`, docs Apache-2.0. The `rail` binary combines both and is distributed under AGPL-3.0-only.
+
+## 10. Version 2.0.0 amendment (2026-12-24)
+
+Normative deltas; earlier sections govern where not superseded.
+
+1. **Transport hardening (`core/transport`).** `tls.Config` MUST set
+   `SessionTicketsDisabled: true` and leave `ClientSessionCache` nil. `Send` MUST
+   validate `Path` with the same strict rule as `core.validPath` (bytes
+   0x21..0x7E only, no `#`, `\`, `%`, no `..` segment, no CR/LF). DNS pinning
+   MUST validate every resolved address and attempt all validated addresses
+   (≤16) with Happy Eyeballs (250 ms stagger), pinning `ServerName` to the
+   original host and `Control` to each candidate IP. Response headers MUST be
+   emitted in deterministic `(name, value)` byte order. Idempotency entries
+   that are still in flight MUST NOT be evicted; only completed entries are
+   eligible for FIFO eviction. The credential header MUST be written from the
+   caller's locked buffer; request assembly buffers MUST be zeroized after use.
+2. **Receipts and SDKs.** Default emission is `-19`; hybrid receipts use CBOR
+   tag `399` with ML-DSA-65 `-49` (SPEC-007 §3.4). `rail-verify` and `rail-sdk`
+   MUST NOT contain hand-written SHA-256/SHA-512/Ed25519 implementations: they
+   MUST use pinned audited crates (`ed25519-dalek`, `sha2`, and `ml-dsa` for
+   hybrid verification) with `Cargo.lock` integrity. `@rail-fabric/sdk` uses
+   `node:crypto`; Node 22 has no ML-DSA, so hybrid verification there returns
+   `HYBRID_REQUIRED`/`ALGORITHM_UNSUPPORTED` rather than accepting a downgrade.
+   Batch Merkle multi-proof verification (`verifyBatch`) is added to Go, Rust,
+   and Node (SPEC-007 §3.4).
+3. **Substrates.** `core.Declaration` adds `BootTimeClock bool`; adapters that
+   cannot provide a boot-time clock MUST declare false and refuse production
+   secret classes. `AttestationLevel`/`RequireHardwareAttestation` (SPEC-003 §10)
+   are enforced by `hostiso.Start` and `rail selftest --require-i1`.
+4. **CLI.** `rail exec` and `localipc` use `core.BootTick` for the custodian
+   tick domain; secret registration uses the same tick. `rail init` generates a
+   development attestation key and writes `verifier_pub_hex` and
+   `reference_measurement_hex`; `rail exec` configures the verifier and passes
+   `RAIL_ATTEST_KEY_FILE` to the child so local JIT workflows work out of the
+   box. `rail verify receipt` accepts hybrid receipts (`--mldsa-pub`).
+5. **Reason codes.** `INDETERMINATE_HALT=153`, `ATTESTATION_REQUIRED=154`,
+   `CAPABILITY_DENIED=155`, `HYBRID_REQUIRED=156`.
 
 ## Appendix A — Gate 1 research record (2026-12-24)
 

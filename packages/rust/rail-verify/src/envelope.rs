@@ -88,7 +88,8 @@ pub fn build_envelope(
     if fencing_token != 0 && opcode != OPCODE_ESCROW_RELEASE {
         return Err(err("MALFORMED", "fencing token must be zero"));
     }
-    if (opcode == OPCODE_AUTHORIZE_MUTATION || opcode == OPCODE_ESCROW_RELEASE) && amount_minor < 0 {
+    if (opcode == OPCODE_AUTHORIZE_MUTATION || opcode == OPCODE_ESCROW_RELEASE) && amount_minor < 0
+    {
         return Err(err("MALFORMED", "negative amount"));
     }
     let total = ENVELOPE_HEADER_SIZE + payload.len();
@@ -173,7 +174,8 @@ pub fn parse_envelope(b: &[u8]) -> Result<Envelope, SdkError> {
         return Err(err("MALFORMED", "fencing token must be zero"));
     }
     let amount_minor = i64::from_le_bytes(b[48..56].try_into().unwrap_or([0u8; 8]));
-    if (opcode == OPCODE_AUTHORIZE_MUTATION || opcode == OPCODE_ESCROW_RELEASE) && amount_minor < 0 {
+    if (opcode == OPCODE_AUTHORIZE_MUTATION || opcode == OPCODE_ESCROW_RELEASE) && amount_minor < 0
+    {
         return Err(err("AMOUNT_INVALID", "negative amount"));
     }
     let payload = &b[ENVELOPE_HEADER_SIZE..];

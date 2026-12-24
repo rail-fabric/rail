@@ -47,7 +47,7 @@ const hex = (s) => Buffer.from(s, 'hex');
 const toHex = (b) => Buffer.from(b).toString('hex');
 
 test('reason names match core/reason.go', () => {
-  assert.equal(REASON_NAMES.length, 153);
+  assert.equal(REASON_NAMES.length, 157);
   assert.equal(reasonName(0), 'OK');
   assert.equal(reasonName(1), 'ESCROW_REQUIRED');
   assert.equal(reasonName(100), 'MALFORMED');
@@ -56,7 +56,11 @@ test('reason names match core/reason.go', () => {
   assert.equal(reasonName(143), 'EGRESS_REDIRECT_BLOCKED');
   assert.equal(reasonName(152), 'SECRET_LEAK_DETECTED');
   assert.equal(reasonName(99), 'UNKNOWN_REASON');
-  assert.equal(reasonName(153), 'UNKNOWN_REASON');
+  assert.equal(reasonName(153), 'INDETERMINATE_HALT');
+  assert.equal(reasonName(154), 'ATTESTATION_REQUIRED');
+  assert.equal(reasonName(155), 'CAPABILITY_DENIED');
+  assert.equal(reasonName(156), 'HYBRID_REQUIRED');
+  assert.equal(reasonName(157), 'UNKNOWN_REASON');
   assert.equal(reasonName(65535), 'UNKNOWN_REASON');
   assert.equal(REASON_NAMES[152], 'SECRET_LEAK_DETECTED');
   assert.equal(REASON_NAMES[50], 'UNKNOWN_REASON');

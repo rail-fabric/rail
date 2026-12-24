@@ -92,6 +92,8 @@ type decisionReport struct {
 	GoVersion         string  `json:"go_version"`
 	CPUs              int     `json:"cpus"`
 	AllocsPerDecision float64 `json:"allocs_per_decision"`
+	AllocsTotal       uint64  `json:"allocs_total"`
+	AllocOps          int     `json:"alloc_ops"`
 	TightOps          int     `json:"tight_ops"`
 	TightNS           float64 `json:"tight_ns_per_op"`
 	TightOpsPerSec    float64 `json:"tight_ops_per_sec"`
@@ -149,7 +151,8 @@ func runDecision(args []string) int {
 		core.Decide(envs[i&1023], snap, &out)
 	}
 	runtime.ReadMemStats(&m2)
-	allocsPerDecision := float64(m2.Mallocs-m1.Mallocs) / 200000.0
+	allocsTotal := m2.Mallocs - m1.Mallocs
+	allocsPerDecision := float64(allocsTotal) / 200000.0
 
 	// Tight throughput.
 	startTight := time.Now()
@@ -208,7 +211,7 @@ func runDecision(args []string) int {
 	}
 	rep := decisionReport{
 		Host: runtime.GOOS + "/" + runtime.GOARCH, GoVersion: runtime.Version(), CPUs: runtime.NumCPU(),
-		AllocsPerDecision: allocsPerDecision, TightOps: *tightOps, TightNS: tightNS, TightOpsPerSec: tightOpsSec,
+		AllocsPerDecision: allocsPerDecision, AllocsTotal: allocsTotal, AllocOps: 200000, TightOps: *tightOps, TightNS: tightNS, TightOpsPerSec: tightOpsSec,
 		BatchP50NS: bp50, BatchP99NS: bp99, BatchP999NS: bp999, BatchMaxNS: bmax,
 		Rate: *rate, DurationSec: *duration, Decisions: decisions,
 		P50NS: p50, P99NS: p99, P999NS: p999, MaxNS: mx,

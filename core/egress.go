@@ -86,6 +86,10 @@ type EgressResult = EgressResponse
 type UpstreamHeader struct {
 	Name  string
 	Value []byte
+	// Sensitive marks the injected credential header so the transport writes it
+	// directly from the caller's locked buffer without copying it into a
+	// request assembly buffer (SPEC-007 §3.3).
+	Sensitive bool
 }
 
 type UpstreamRequest struct {
@@ -541,22 +545,19 @@ func jitInject(headerName, prefix string, secret []byte, req *EgressRequest, sen
 	if err := validateEgressRequest(req); err != nil {
 		return out, err
 	}
-	cred := make([]byte, len(prefix)+len(secret))
-	copy(cred, prefix)
-	copy(cred[len(prefix):], secret)
-	if err := lockMemory(cred); err != nil {
-		zeroizeBytes(cred)
+	credBuf, lerr := AllocLockedBuffer(len(prefix) + len(secret))
+	if lerr != nil {
 		return out, errCode(ErrCustodianDenied, "jit scratch lock")
 	}
-	defer func() {
-		zeroizeBytes(cred)
-		_ = unlockMemory(cred)
-	}()
+	defer credBuf.Zeroize()
+	cred := credBuf.Bytes()
+	copy(cred, prefix)
+	copy(cred[len(prefix):], secret)
 	headers := make([]UpstreamHeader, 0, len(req.Headers)+1)
 	for _, h := range req.Headers {
 		headers = append(headers, UpstreamHeader{Name: h.Name, Value: []byte(h.Value)})
 	}
-	headers = append(headers, UpstreamHeader{Name: headerName, Value: cred})
+	headers = append(headers, UpstreamHeader{Name: headerName, Value: cred, Sensitive: true})
 	up := UpstreamRequest{
 		Method:         req.Method,
 		Host:           req.Host,

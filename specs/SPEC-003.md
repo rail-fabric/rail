@@ -2,11 +2,11 @@
 
 - **Spec ID:** SPEC-003
 - **Status:** FROZEN
-- **Version:** 1.0.0
+- **Version:** 2.0.0
 - **Date:** 2026-12-24
-- **Governing parent:** `specs/SPEC-000.md` — `sha256:fb891f68b72d9df11feb3cd82226cd539058010fa401ae5e47c34ee27c37d761`, FROZEN
-- **Implementation dependency:** `specs/SPEC-002.md` — `sha256:2455a48d3f425d4f0111fd198832299670995822d0eee01e712e28dc2893a901`, FROZEN
-- **Freeze rule:** Frozen on 2026-12-24 in `GATE-0007`; the frozen content hash is recorded in `RESULT-0007`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Governing parent:** `specs/SPEC-000.md` — `sha256:e388747b0b1f079e2da9c5fe34d5586c896d75c505b640e17328f0bed7c07464`, FROZEN (v2.0.0)
+- **Implementation dependency:** `specs/SPEC-002.md` — `sha256:fa6006929c5e922c056b0c78f0d32ef35862bfb2dbd8ffa578a8905009e693a1`, FROZEN (v2.0.0)
+- **Freeze rule:** v1.0.0 frozen on 2026-12-24 in `GATE-0007` (hash `sha256:430a0b9e85dedb994c13fe0995fd0bba32a3d3f4452a50eee4afe4c870abe3f5`). Amended and refrozen as v2.0.0 on 2026-12-24 in `GATE-0011`; the frozen content hash is recorded in `RESULT-0011`. Any further change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN`, `MEASURED`, `PUBLISHED`, `UNVERIFIED` as defined in `SPEC-000`.
 - **Time unit:** one tick is one millisecond. Ticks are supplied by an injected `TickSource` and are never read from wall-clock APIs on decision or authorization paths.
@@ -395,6 +395,52 @@ Additional acceptance tests: C1 property/fuzz over corrupted/truncated/torn WAL 
 - Existing checkpoint bundle/body formats and COSE receipt formats are reused unchanged.
 - No external Go modules are added; `net/netip` is used only for pure address classification and no socket or network I/O is performed by the core.
 - Migration: deployments adopting SPEC-003 replace in-memory `MemorySink` with `WAL`/`GroupCommitSink`, route credentials through the custodian and JIT injector, and enable the checkpoint coordinator and self-test gate. A substrate without external isolation remains on SPEC-002's non-I1 declarations.
+
+## 10. Version 2.0.0 amendment (2026-12-24)
+
+Normative deltas; earlier sections govern where not superseded.
+
+1. **Unified boot-time tick domain.** Secret registration, attestation, lease
+   issuance, and IPC `Handle` calls MUST share one `BootTick` domain
+   (SPEC-007 §3.1: Linux `CLOCK_BOOTTIME`, Windows `QueryInterruptTime`).
+   `time.Now().UnixMilli()` MUST NOT be used on any custodian/lease path, and
+   relative ticks such as `1000` MUST NOT be mixed with absolute ticks.
+2. **Locked secret lifecycle.** Every transient secret copy (lease scratch,
+   prefix+secret credential buffer, secret-file read) MUST live in a dedicated
+   locked arena allocated by `allocLockedMemory` and MUST be zeroized with
+   `clear()`/`runtime.KeepAlive` before release. Copies into GC-managed heap
+   slices are forbidden; transport MUST write the credential from the locked
+   buffer and zeroize any request assembly buffer it owns.
+3. **Attestation levels.** `AttestationResult.Level` is `SoftwareDev=0` or
+   `Hardware=1`. `CustodianConfig.RequireHardwareAttestation` MUST cause
+   `IssueLease` to reject `SoftwareDev` evidence with `ATTESTATION_INVALID`.
+   Production secret classes require a hardware-rooted `AttestationProvider`
+   (SPEC-007 §3.2); absence fails closed.
+4. **Capability pinning and header names.** A secret MAY carry
+   `SecretCapability{Methods, PathPrefix, MaxBodyBytes}` (SPEC-007 §3.11)
+   enforced in `UseLease`; violations return `CAPABILITY_DENIED`. The injected
+   header name MUST accept any valid RFC token of length 1..64 that is not a
+   forbidden hop-by-hop/credential header (not only `Authorization`/`X-API-Key`).
+5. **Crash-safe deduplication.** `PipelineRequest` carries an `IdempotencyClass`
+   (`IdempotentSafe=1`, `NonIdempotentUnknown=2`). After WAL recovery a
+   `NonIdempotentUnknown` record whose effect is unknown MUST return
+   `INDETERMINATE_HALT` and MUST NOT call the sender. When `Envelope` is
+   supplied, the pipeline MUST recompute `ActionDigest` and `RequestDigest` and
+   bind recovered records to them. In-flight idempotency entries MUST NOT be
+   evicted.
+6. **Non-blocking witness coordination.** `CheckpointCoordinator.MaybeCheckpoint`
+   MUST NOT hold its state mutex across witness RPCs; each witness call is
+   bounded by `WitnessTimeoutTicks` and `context.Context` (`ContextWitness`).
+   `ReceiptLog.Checkpoint()` MUST refuse local witness private-key signing
+   unless `AllowLocalWitnesses` is explicitly true. Production uses external
+   witnesses; witness rotation follows `EPOCH_CONFIG_CHANGE` (SPEC-007 §3.8).
+7. **Receipt log retention.** `ReceiptLogConfig.RetentionEntries` (default
+   4,096) bounds in-memory entry retention; entries older than the window are
+   pruned after their leaves are committed to the Merkle tree. `MaxEntries`
+   default is 1,048,576. `Entry(seq)` for a pruned entry returns
+   `INVALID_ARGUMENT`; proofs and root remain valid.
+8. **Reason codes.** `INDETERMINATE_HALT=153`, `ATTESTATION_REQUIRED=154`,
+   `CAPABILITY_DENIED=155`, `HYBRID_REQUIRED=156`.
 
 ## Appendix A — Gate 1 research record (2026-12-24)
 

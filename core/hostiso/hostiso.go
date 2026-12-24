@@ -40,8 +40,9 @@ type adapter struct {
 
 func baseDeclaration(name, provider string, external bool) core.Declaration {
 	d := core.Declaration{
-		Name:     name,
-		Enforced: []core.Capability{core.CapDeterministicHotPath, core.CapMonotonicFencing, core.CapDurableReceiptLog, core.CapOfflineVerification},
+		Name:          name,
+		Enforced:      []core.Capability{core.CapDeterministicHotPath, core.CapMonotonicFencing, core.CapDurableReceiptLog, core.CapOfflineVerification},
+		BootTimeClock: core.BootTimeClockAvailable(),
 	}
 	if external {
 		d.Inherited = []core.InheritedCapability{{Capability: core.CapI1Isolation, Provider: provider}}

@@ -42,6 +42,8 @@ type decisionReport struct {
 	GoVersion         *string  `json:"go_version"`
 	CPUs              *int     `json:"cpus"`
 	AllocsPerDecision *float64 `json:"allocs_per_decision"`
+	AllocsTotal       *uint64  `json:"allocs_total"`
+	AllocOps          *int     `json:"alloc_ops"`
 	TightOps          *int     `json:"tight_ops"`
 	TightNS           *float64 `json:"tight_ns_per_op"`
 	TightOpsPerSec    *float64 `json:"tight_ops_per_sec"`
@@ -89,6 +91,12 @@ func parseDecision(data []byte) (*decisionReport, error) {
 	}
 	if r.AllocsPerDecision == nil {
 		missing = append(missing, "allocs_per_decision")
+	}
+	if r.AllocsTotal == nil {
+		missing = append(missing, "allocs_total")
+	}
+	if r.AllocOps == nil {
+		missing = append(missing, "alloc_ops")
 	}
 	if r.TightOps == nil {
 		missing = append(missing, "tight_ops")
@@ -212,6 +220,7 @@ func compareDecision(baseline, candidate []*decisionReport) *result {
 	burstRate := *baseline[0].BurstRate
 	burstDuration := *baseline[0].BurstDurationSec
 	tightOps := *baseline[0].TightOps
+	allocOps := *baseline[0].AllocOps
 	for _, r := range append(append([]*decisionReport{}, baseline...), candidate...) {
 		if *r.Host != host || *r.CPUs != cpus {
 			res.reject("ENVIRONMENT_MISMATCH")
@@ -219,21 +228,28 @@ func compareDecision(baseline, candidate []*decisionReport) *result {
 		if *r.GoVersion == "" {
 			res.reject("ENVIRONMENT_EMPTY go_version")
 		}
-		if *r.Rate != rate || *r.DurationSec != duration || *r.BurstRate != burstRate || *r.BurstDurationSec != burstDuration || *r.TightOps != tightOps {
+		if *r.Rate != rate || *r.DurationSec != duration || *r.BurstRate != burstRate || *r.BurstDurationSec != burstDuration || *r.TightOps != tightOps || *r.AllocOps != allocOps || allocOps <= 0 {
 			res.reject("PARAMETER_MISMATCH")
 		}
 	}
 	_ = goVer
 
-	// Budget flags are hard gates on every run.
+	// Budget flags and deterministic allocation counters are hard gates on
+	// every run; wall-clock jitter can never mask a nonzero allocation.
 	for i, r := range baseline {
 		if !*r.BudgetB1 || !*r.BudgetB2 || !*r.BudgetB12 {
 			res.reject(fmt.Sprintf("BASELINE_BUDGET_FALSE run=%d", i))
+		}
+		if *r.AllocsTotal != 0 {
+			res.reject(fmt.Sprintf("DETERMINISTIC_ALLOC_BASELINE run=%d total=%d", i, *r.AllocsTotal))
 		}
 	}
 	for i, r := range candidate {
 		if !*r.BudgetB1 || !*r.BudgetB2 || !*r.BudgetB12 {
 			res.reject(fmt.Sprintf("CANDIDATE_BUDGET_FALSE run=%d", i))
+		}
+		if *r.AllocsTotal != 0 {
+			res.reject(fmt.Sprintf("DETERMINISTIC_ALLOC_CANDIDATE run=%d total=%d", i, *r.AllocsTotal))
 		}
 	}
 

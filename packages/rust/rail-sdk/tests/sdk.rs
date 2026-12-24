@@ -505,7 +505,11 @@ fn reason_names_and_secret_id_match_go() {
     assert_eq!(reason_name(143), "EGRESS_REDIRECT_BLOCKED");
     assert_eq!(reason_name(152), "SECRET_LEAK_DETECTED");
     assert_eq!(reason_name(99), "UNKNOWN_REASON");
-    assert_eq!(reason_name(153), "UNKNOWN_REASON");
+    assert_eq!(reason_name(153), "INDETERMINATE_HALT");
+    assert_eq!(reason_name(154), "ATTESTATION_REQUIRED");
+    assert_eq!(reason_name(155), "CAPABILITY_DENIED");
+    assert_eq!(reason_name(156), "HYBRID_REQUIRED");
+    assert_eq!(reason_name(157), "UNKNOWN_REASON");
     assert_eq!(reason_name(65535), "UNKNOWN_REASON");
     let want = rail_sdk::sha256::sha256(b"rail-exec-secret-v1");
     assert_eq!(RAIL_EXEC_SECRET_ID, want[0..16]);

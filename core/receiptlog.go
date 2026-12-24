@@ -65,6 +65,11 @@ type ReceiptLogConfig struct {
 	MaxEntries        int
 	MaxBytes          int
 	CheckpointEntries uint64
+	// RetentionEntries bounds in-memory entry retention (SPEC-007 §3.4).
+	RetentionEntries int
+	// AllowLocalWitnesses permits Checkpoint() to sign with locally held
+	// witness keys. Development only; production uses external witnesses.
+	AllowLocalWitnesses bool
 }
 
 type ReceiptLog struct {
@@ -72,7 +77,9 @@ type ReceiptLog struct {
 	cfg                ReceiptLogConfig
 	tree               *MerkleTree
 	entries            [][]byte
+	firstSeq           uint64
 	bytesUsed          int
+	retention          int
 	treeSize           uint64
 	lastLeaf           [32]byte
 	lastSeq            uint64
@@ -117,10 +124,16 @@ func NewReceiptLog(cfg ReceiptLogConfig) (*ReceiptLog, *Error) {
 		}
 	}
 	if cfg.MaxEntries == 0 {
-		cfg.MaxEntries = 4096
+		cfg.MaxEntries = 1 << 20
 	}
 	if cfg.MaxBytes == 0 {
 		cfg.MaxBytes = 8 << 20
+	}
+	if cfg.RetentionEntries == 0 {
+		cfg.RetentionEntries = 4096
+	}
+	if cfg.RetentionEntries < 1 {
+		return nil, errCode(ErrInvalidArgument, "retention entries")
 	}
 	if cfg.CheckpointEntries == 0 {
 		cfg.CheckpointEntries = 64
@@ -128,7 +141,7 @@ func NewReceiptLog(cfg ReceiptLogConfig) (*ReceiptLog, *Error) {
 	if cfg.Suite == (SuitePolicy{}) {
 		cfg.Suite = DefaultSuitePolicy()
 	}
-	return &ReceiptLog{cfg: cfg, tree: NewMerkleTree()}, nil
+	return &ReceiptLog{cfg: cfg, tree: NewMerkleTree(), firstSeq: 1, retention: cfg.RetentionEntries}, nil
 }
 
 func (l *ReceiptLog) NextSequence() uint64 {
@@ -158,10 +171,10 @@ func (l *ReceiptLog) Root() [32]byte {
 func (l *ReceiptLog) Entry(seq uint64) ([]byte, *Error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if seq == 0 || seq > l.treeSize {
+	if seq == 0 || seq > l.treeSize || seq < l.firstSeq {
 		return nil, errCode(ErrInvalidArgument, "entry sequence out of range")
 	}
-	src := l.entries[seq-1]
+	src := l.entries[seq-l.firstSeq]
 	out := make([]byte, len(src))
 	copy(out, src)
 	return out, nil
@@ -225,6 +238,16 @@ func (l *ReceiptLog) AppendDurableWithSink(e *ReceiptEntry, sink DurableSink) (u
 	l.treeSize++
 	l.lastSeq = wantSeq
 	l.lastLeaf = leaf
+	// Prune entries older than the retention window after their leaves are in
+	// the tree; proofs and the root remain valid (SPEC-007 §3.4).
+	if len(l.entries) > l.retention {
+		drop := len(l.entries) - l.retention
+		for i := 0; i < drop; i++ {
+			l.bytesUsed -= len(l.entries[i])
+		}
+		l.entries = append(l.entries[:0], l.entries[drop:]...)
+		l.firstSeq += uint64(drop)
+	}
 	return wantSeq, nil
 }
 
@@ -299,6 +322,9 @@ func (l *ReceiptLog) Checkpoint(nowTick uint64) ([]byte, *Error) {
 	}
 	if len(l.cfg.WitnessSigners) < 2 {
 		return nil, errCode(ErrCheckpointNoQuorum, "fewer than two witness signers configured")
+	}
+	if !l.cfg.AllowLocalWitnesses {
+		return nil, errCode(ErrCheckpointNoQuorum, "local witness signing disabled; use external witnesses")
 	}
 	var prev [32]byte
 	if l.lastBody != nil {

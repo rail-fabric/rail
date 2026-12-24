@@ -2,12 +2,96 @@
 
 - **Spec ID:** SPEC-000
 - **Status:** FROZEN
-- **Version:** 1.0.0
-- **Date:** 2026-12-23
+- **Version:** 2.0.0
+- **Date:** 2026-12-24
 - **Governing parent:** NONE (initial specification)
-- **Freeze rule:** Frozen on 2026-12-23 by explicit human approval recorded in `specs/gates/LEDGER.md` under GATE-0002. The frozen content hash is recorded in RESULT-0002. Any change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Freeze rule:** v1.0.0 frozen on 2026-12-23 under GATE-0002 (hash `sha256:fb891f68b72d9df11feb3cd82226cd539058010fa401ae5e47c34ee27c37d761`). Amended and refrozen as v2.0.0 on 2026-12-24 under GATE-0011; the frozen content hash is recorded in RESULT-0011. Any further change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN` (machine-checked with assumptions listed), `MEASURED` (reproduced with command and environment), `PUBLISHED` (cited source, not reproduced), `UNVERIFIED` (reasoning or design target, not yet demonstrated). Budgets in §3 and scores in Appendix A are `UNVERIFIED` until Gate 4 evidence exists.
+
+## 0A. Version 2.0.0 amendment (2026-12-24)
+
+This section is normative and supersedes earlier sections on conflict. It is the
+governing delta for `specs/SPEC-007.md` and the v2 deltas of SPEC-002, SPEC-003,
+SPEC-005, and SPEC-006.
+
+### 0A.1 Cryptographic suite and receipts (I4)
+
+- Receipts and checkpoints MUST emit COSE algorithm `-19` (Ed25519, RFC 9864) by
+  default. `-8` is accepted only for historical verification when
+  `SuitePolicy.AllowAlg8` is explicitly enabled; production verification MUST set
+  `RequireHybrid=true`.
+- Production clearing receipts MUST be hybrid dual-signatures: an Ed25519 (`-19`)
+  COSE_Sign1 and an ML-DSA-65 (`-49`, FIPS 204 / RFC 9964) COSE_Sign1 over the
+  same `Sig_structure` and root, wrapped in CBOR tag `399` as a 2-element array
+  of `bstr` (SPEC-007 §3.4). A verifier with `RequireHybrid=true` MUST reject a
+  single-signature receipt (downgrade protection).
+- `ReceiptHardCapBytes` is raised to 65,536. ML-DSA-65 signature length is 3,309
+  bytes and public key length is 1,952 bytes; the hybrid wrapper and proofs MUST
+  fit within the cap.
+- Batch Merkle multi-proofs (`MerkleMultiProof`, SPEC-007 §3.4) MUST verify N
+  receipts with deduplicated internal nodes; offline verification MUST NOT
+  recompute the tree per receipt.
+
+### 0A.2 Time (I2, I3)
+
+- Every freshness tick (B5, B6, B9) MUST be derived from a boot-time monotonic
+  clock that advances across suspend: Linux `CLOCK_BOOTTIME`; Windows
+  `QueryInterruptTime` (100 ns units, divided by 10,000 to milliseconds).
+  `QueryUnbiasedInterruptTime` MUST NOT govern expiry because it excludes sleep
+  and hibernation.
+- One tick domain MUST be used for secret registration, attestation, lease
+  issuance, and IPC. Mixing relative ticks with wall-clock milliseconds is
+  forbidden.
+- On platforms without a boot-time clock the adapter MUST declare
+  `BootTimeClock=false` and refuse production secret classes.
+- Witnesses MUST reject a checkpoint whose `LogTimestamp` is behind the
+  witness's own boot tick minus the configured skew bound.
+
+### 0A.3 Attestation (I1)
+
+- The operator-declared `ExternalIsolation` boolean is retained only for
+  development substrates. Production secret classes (`SecretClassProduction`)
+  MUST require hardware-rooted attestation (Nitro NSM, Intel TDX, AMD SEV-SNP,
+  TPM 2.0, or SPIFFE/SPIRE SVID quote) verified by an `AttestationProvider`. If
+  no hardware provider is configured the custodian MUST refuse lease issuance
+  with `ATTESTATION_INVALID`/`UNSUPPORTED_SUBSTRATE`.
+- `AttestationResult` carries `Level` (`SoftwareDev=0`, `Hardware=1`);
+  `CustodianConfig.RequireHardwareAttestation` gates production classes.
+
+### 0A.4 Payloads and policy scale (I2, B2)
+
+- `ActionEnvelope` metadata remains ≤ 4,096 bytes on the hot path. Large bodies
+  (32 KiB–10 MiB) MUST be bound by a SHA-256 content-addressed `BodyDigest` and
+  streamed through the egress buffer; the decision kernel MUST NOT read the body.
+- `RAILPOL2` (SPEC-007 §3.5) replaces the flat 64-rule/64 KiB arena for
+  multi-tenant deployments with an indexed/radix structure supporting ≥ 100,000
+  rules while preserving the B1 `< 200 ns, 0 allocs` lookup path. `RAILPOL1`
+  remains supported and frozen.
+
+### 0A.5 Receipt log retention (I4)
+
+- `ReceiptLog` MUST support ≥ 4,096 entries with configurable retention
+  (`RetentionEntries`, default 4,096). Entries older than the retention window
+  MAY be pruned from memory after their leaves are committed to the Merkle tree;
+  the tree, root, and proofs remain valid. `MaxEntries` default is raised to
+  1,048,576.
+
+### 0A.6 Transport (I1, I3)
+
+- TLS 1.3 only; `SessionTicketsDisabled: true` and a nil `ClientSessionCache`
+  MUST be set on every client `tls.Config` (no resumption, no 0-RTT).
+- Request path and header validation MUST reject bytes < 0x21 and > 0x7E and
+  CR/LF on every sender path.
+- DNS pinning MUST validate every resolved A/AAAA record and MUST attempt all
+  validated records (Happy Eyeballs, ≤ 16 addresses) while pinning `ServerName`
+  to the original host.
+- Idempotency tables MUST NOT evict in-flight entries.
+
+### 0A.7 Evidence classes
+
+- `Evidence` gains `model-check` coverage for the exhaustive state-space models
+  of SPEC-007 §5; model bounds MUST be recorded in the RESULT entry.
 
 ## 1. Scope, non-goals, and invariants
 

@@ -23,24 +23,29 @@ const launchTick uint64 = 1000
 // superset of the SPEC-005 exec config; when Policy is empty the legacy
 // behavior is preserved.
 type workspaceConfig struct {
-	Version                 int      `json:"version,omitempty"`
-	WorkloadID              string   `json:"workload_id,omitempty"`
-	Policy                  string   `json:"policy,omitempty"`
-	SecretFile              string   `json:"secret_file"`
-	HeaderName              string   `json:"header_name"`
-	Prefix                  string   `json:"prefix"`
-	Hosts                   []string `json:"hosts"`
-	TLSCAFile               string   `json:"tls_ca_file"`
-	SocketPath              string   `json:"socket_path"`
-	VerifierPubHex          string   `json:"verifier_pub_hex,omitempty"`
-	ReferenceMeasurementHex string   `json:"reference_measurement_hex,omitempty"`
-	ReceiptsDir             string   `json:"receipts_dir,omitempty"`
-	PendingDir              string   `json:"pending_dir,omitempty"`
-	ApproverKeyFile         string   `json:"approver_key_file,omitempty"`
-	ApproverPubFile         string   `json:"approver_pub_file,omitempty"`
-	ApproverID              string   `json:"approver_id,omitempty"`
-	ResourceID              uint64   `json:"resource_id,omitempty"`
-	AmountMinor             int64    `json:"amount_minor,omitempty"`
+	Version                    int      `json:"version,omitempty"`
+	WorkloadID                 string   `json:"workload_id,omitempty"`
+	Policy                     string   `json:"policy,omitempty"`
+	SecretFile                 string   `json:"secret_file"`
+	HeaderName                 string   `json:"header_name"`
+	Prefix                     string   `json:"prefix"`
+	Hosts                      []string `json:"hosts"`
+	TLSCAFile                  string   `json:"tls_ca_file"`
+	SocketPath                 string   `json:"socket_path"`
+	VerifierPubHex             string   `json:"verifier_pub_hex,omitempty"`
+	ReferenceMeasurementHex    string   `json:"reference_measurement_hex,omitempty"`
+	AttestKeyFile              string   `json:"attest_key_file,omitempty"`
+	RequireHardwareAttestation bool     `json:"require_hardware_attestation,omitempty"`
+	AllowedMethods             []string `json:"allowed_methods,omitempty"`
+	PathPrefix                 string   `json:"path_prefix,omitempty"`
+	MaxBodyBytes               int      `json:"max_body_bytes,omitempty"`
+	ReceiptsDir                string   `json:"receipts_dir,omitempty"`
+	PendingDir                 string   `json:"pending_dir,omitempty"`
+	ApproverKeyFile            string   `json:"approver_key_file,omitempty"`
+	ApproverPubFile            string   `json:"approver_pub_file,omitempty"`
+	ApproverID                 string   `json:"approver_id,omitempty"`
+	ResourceID                 uint64   `json:"resource_id,omitempty"`
+	AmountMinor                int64    `json:"amount_minor,omitempty"`
 }
 
 func errOf(code, detail string) *core.Error {
@@ -239,7 +244,47 @@ type launchAuthority struct {
 	auth      *core.MutationAuthority
 	log       *core.ReceiptLog
 	logPriv   ed25519.PrivateKey
+	mldsaSeed [32]byte
+	hasMldsa  bool
 	approvers map[[16]byte]ed25519.PublicKey
+}
+
+func ensureSeed32(path string) ([32]byte, *core.Error) {
+	var seed [32]byte
+	if data, err := os.ReadFile(path); err == nil {
+		b, derr := hex.DecodeString(strings.TrimSpace(string(data)))
+		if derr != nil || len(b) != 32 {
+			return seed, errOf(core.ErrInvalidArgument, "invalid seed file")
+		}
+		copy(seed[:], b)
+		return seed, nil
+	} else if !os.IsNotExist(err) {
+		return seed, errOf("IO_ERROR", "cannot read seed file")
+	}
+	if _, err := rand.Read(seed[:]); err != nil {
+		return seed, errOf("IO_ERROR", "seed generation failed")
+	}
+	if err := writeFileAtomic(path, []byte(hex.EncodeToString(seed[:])+"\n"), 0o600); err != nil {
+		return seed, errOf("IO_ERROR", "cannot write seed file")
+	}
+	return seed, nil
+}
+
+func loadSeed32(path string) ([32]byte, bool, *core.Error) {
+	var seed [32]byte
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return seed, false, nil
+	}
+	if err != nil {
+		return seed, false, errOf("IO_ERROR", "cannot read seed file")
+	}
+	b, derr := hex.DecodeString(strings.TrimSpace(string(data)))
+	if derr != nil || len(b) != 32 {
+		return seed, false, errOf(core.ErrInvalidArgument, "invalid seed file")
+	}
+	copy(seed[:], b)
+	return seed, true, nil
 }
 
 func setupLaunchAuthority(baseDir string, cfg *workspaceConfig, policy *core.CompiledPolicy, policyBytes []byte) (*launchAuthority, *core.Error) {
@@ -274,7 +319,11 @@ func setupLaunchAuthority(baseDir string, cfg *workspaceConfig, policy *core.Com
 	if err := auth.ApplyPolicy(policyBytes, launchTick); err != nil {
 		return nil, err
 	}
-	return &launchAuthority{auth: auth, log: rl, logPriv: logPriv, approvers: approvers}, nil
+	seed, hasMldsa, serr := loadSeed32(filepath.Join(baseDir, ".rail", "mldsa.key"))
+	if serr != nil {
+		return nil, serr
+	}
+	return &launchAuthority{auth: auth, log: rl, logPriv: logPriv, mldsaSeed: seed, hasMldsa: hasMldsa, approvers: approvers}, nil
 }
 
 type receiptArtifacts struct {
@@ -282,6 +331,8 @@ type receiptArtifacts struct {
 	ReceiptFile   string `json:"receipt_file"`
 	EntryFile     string `json:"entry_file"`
 	PubHex        string `json:"pub_hex"`
+	MLDSAPubHex   string `json:"mldsa_pub_hex,omitempty"`
+	MLDSAPubFile  string `json:"mldsa_pub_file,omitempty"`
 	VerifyCommand string `json:"verify_command"`
 }
 
@@ -302,9 +353,13 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func verifyCommand(receiptFile, entryFile, pubHex string) string {
-	return fmt.Sprintf("rail verify receipt --receipt %s --entry %s --pub %s --pretty",
+func verifyCommand(receiptFile, entryFile, pubHex, mldsaPubHex string) string {
+	cmd := fmt.Sprintf("rail verify receipt --receipt %s --entry %s --pub %s --pretty",
 		shellQuote(receiptFile), shellQuote(entryFile), shellQuote(pubHex))
+	if mldsaPubHex != "" {
+		cmd += " --mldsa-pub " + shellQuote(mldsaPubHex)
+	}
+	return cmd
 }
 
 // writeReceiptArtifacts writes entry.bin, receipt.bin, log.pub, and meta.json
@@ -323,9 +378,26 @@ func writeReceiptArtifacts(dir string, la *launchAuthority, seq uint64, meta map
 	for i := 0; i < proof.PathLen; i++ {
 		path[i] = proof.Path[i]
 	}
-	receiptBytes, berr := core.BuildInclusionReceipt(entryRaw, proof.TreeSize, proof.LeafIndex, path, core.EmitAlg, la.logPriv)
-	if berr != nil {
-		return out, berr
+	var receiptBytes []byte
+	var berr *core.Error
+	mldsaPubHex := ""
+	mldsaPubFile := ""
+	if la.hasMldsa {
+		mlPriv := core.MLDSA65KeyFromSeed(la.mldsaSeed)
+		receiptBytes, berr = core.BuildHybridInclusionReceipt(entryRaw, proof.TreeSize, proof.LeafIndex, path, la.logPriv, mlPriv)
+		if berr != nil {
+			return out, berr
+		}
+		mldsaPubHex = hex.EncodeToString(core.MLDSA65PublicFromSeed(la.mldsaSeed))
+		mldsaPubFile = filepath.Join(dir, "mldsa.pub")
+		if err := writeFileAtomic(mldsaPubFile, []byte(mldsaPubHex+"\n"), 0o644); err != nil {
+			return out, errOf("IO_ERROR", "cannot write mldsa public key")
+		}
+	} else {
+		receiptBytes, berr = core.BuildInclusionReceipt(entryRaw, proof.TreeSize, proof.LeafIndex, path, core.EmitAlg, la.logPriv)
+		if berr != nil {
+			return out, berr
+		}
 	}
 	logPub := la.logPriv.Public().(ed25519.PublicKey)
 	pubHex := hex.EncodeToString(logPub)
@@ -342,7 +414,8 @@ func writeReceiptArtifacts(dir string, la *launchAuthority, seq uint64, meta map
 	}
 	out = receiptArtifacts{
 		Dir: dir, ReceiptFile: receiptFile, EntryFile: entryFile, PubHex: pubHex,
-		VerifyCommand: verifyCommand(receiptFile, entryFile, pubHex),
+		MLDSAPubHex: mldsaPubHex, MLDSAPubFile: mldsaPubFile,
+		VerifyCommand: verifyCommand(receiptFile, entryFile, pubHex, mldsaPubHex),
 	}
 	if meta == nil {
 		meta = map[string]any{}

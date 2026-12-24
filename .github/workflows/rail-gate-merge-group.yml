@@ -48,8 +48,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$MERGE_SHA"
           BASE="$(git rev-parse HEAD^1)"
           PR_HEAD="$(git rev-parse HEAD^2)"
+          PR_BASE="$(git rev-parse "$PR_HEAD^")"
+          git merge-base --is-ancestor "$PR_BASE" "$BASE"
           set +e
-          "$RUNNER_TEMP/rail-gate" verify --repo . --base "$BASE" --head "$PR_HEAD" --json > "$RUNNER_TEMP/verdict.json"
+          "$RUNNER_TEMP/rail-gate" verify --repo . --base "$PR_BASE" --head "$PR_HEAD" --json > "$RUNNER_TEMP/verdict.json"
           code=$?
           if [ "$code" -eq 0 ]; then state=success; else state=failure; fi
           gh api "repos/${GITHUB_REPOSITORY}/statuses/${MERGE_SHA}" -f state="$state" -f context="rail-gate/authoritative" -f description="rail-gate merge-group verify exit $code" >/dev/null
