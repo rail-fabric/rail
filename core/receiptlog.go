@@ -5,6 +5,8 @@ package core
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/binary"
 	"sync"
 )
 
@@ -70,6 +72,9 @@ type ReceiptLogConfig struct {
 	// AllowLocalWitnesses permits Checkpoint() to sign with locally held
 	// witness keys. Development only; production uses external witnesses.
 	AllowLocalWitnesses bool
+	// WitnessQuorum is the minimum number of distinct witness cosignatures
+	// (default 2, bounded by the configured witness count).
+	WitnessQuorum int
 }
 
 type ReceiptLog struct {
@@ -89,6 +94,19 @@ type ReceiptLog struct {
 	lastBundle         []byte
 	checkpointState    CheckpointState
 	checkpointCount    uint64
+	epochs             []WitnessEpoch
+	currentEpoch       uint64
+}
+
+// WitnessEpoch records one immutable witness configuration epoch
+// (SPEC-007 §3.8). Historical checkpoints verify under the epoch recorded in
+// their body.
+type WitnessEpoch struct {
+	Epoch       uint64
+	WitnessPubs []ed25519.PublicKey
+	Quorum      int
+	ConfigHash  [32]byte
+	StartSeq    uint64
 }
 
 func NewReceiptLog(cfg ReceiptLogConfig) (*ReceiptLog, *Error) {
@@ -141,7 +159,42 @@ func NewReceiptLog(cfg ReceiptLogConfig) (*ReceiptLog, *Error) {
 	if cfg.Suite == (SuitePolicy{}) {
 		cfg.Suite = DefaultSuitePolicy()
 	}
-	return &ReceiptLog{cfg: cfg, tree: NewMerkleTree(), firstSeq: 1, retention: cfg.RetentionEntries}, nil
+	if cfg.WitnessQuorum == 0 {
+		cfg.WitnessQuorum = 2
+	}
+	if cfg.WitnessQuorum < 2 || cfg.WitnessQuorum > 3 {
+		return nil, errCode(ErrInvalidArgument, "receipt log witness quorum")
+	}
+	l := &ReceiptLog{cfg: cfg, tree: NewMerkleTree(), firstSeq: 1, retention: cfg.RetentionEntries, currentEpoch: 1}
+	if len(cfg.WitnessPubs) > 0 {
+		pubs := make([]ed25519.PublicKey, len(cfg.WitnessPubs))
+		for i, p := range cfg.WitnessPubs {
+			cp := make(ed25519.PublicKey, len(p))
+			copy(cp, p)
+			pubs[i] = cp
+		}
+		l.epochs = append(l.epochs, WitnessEpoch{
+			Epoch: 1, WitnessPubs: pubs, Quorum: cfg.WitnessQuorum,
+			ConfigHash: witnessConfigHash(1, pubs), StartSeq: 1,
+		})
+	}
+	return l, nil
+}
+
+func witnessConfigHash(epoch uint64, pubs []ed25519.PublicKey) [32]byte {
+	h := sha256.New()
+	h.Write([]byte("RAIL-WITNESS-EPOCH-V1"))
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], epoch)
+	h.Write(b[:])
+	binary.LittleEndian.PutUint32(b[:4], uint32(len(pubs)))
+	h.Write(b[:4])
+	for _, p := range pubs {
+		h.Write(p)
+	}
+	var out [32]byte
+	h.Sum(out[:0])
+	return out
 }
 
 func (l *ReceiptLog) NextSequence() uint64 {
@@ -191,6 +244,10 @@ func (l *ReceiptLog) AppendDurable(e *ReceiptEntry) (uint64, *Error) {
 func (l *ReceiptLog) AppendDurableWithSink(e *ReceiptEntry, sink DurableSink) (uint64, *Error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.appendLocked(e, sink)
+}
+
+func (l *ReceiptLog) appendLocked(e *ReceiptEntry, sink DurableSink) (uint64, *Error) {
 	if e == nil {
 		return 0, errCode(ErrInvalidArgument, "nil receipt entry")
 	}
@@ -335,6 +392,7 @@ func (l *ReceiptLog) Checkpoint(nowTick uint64) ([]byte, *Error) {
 		RootHash:           l.tree.Root(),
 		LogTimestamp:       nowTick,
 		PrevCheckpointHash: prev,
+		Epoch:              l.currentEpoch,
 	}
 	bodyRaw, err := EncodeCheckpointBody(body)
 	if err != nil {
@@ -344,7 +402,7 @@ func (l *ReceiptLog) Checkpoint(nowTick uint64) ([]byte, *Error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := l.checkpointState.VerifyAndAdvance(bundle, bodyRaw, l.cfg.LogPub, l.cfg.WitnessPubs, l.cfg.Suite); err != nil {
+	if err := l.checkpointState.VerifyAndAdvanceQuorum(bundle, bodyRaw, l.cfg.LogPub, l.cfg.WitnessPubs, l.cfg.WitnessQuorum, l.cfg.Suite); err != nil {
 		return nil, err
 	}
 	l.lastBody = bodyRaw
@@ -369,11 +427,15 @@ func (l *ReceiptLog) InstallCheckpoint(body, bundle []byte) *Error {
 	if len(l.cfg.WitnessPubs) == 0 {
 		return errCode(ErrCheckpointInvalid, "no witness keys configured")
 	}
-	if err := VerifyCheckpointBundle(bundle, body, l.cfg.LogPub, l.cfg.WitnessPubs, l.cfg.Suite); err != nil {
-		return err
-	}
 	decoded, err := DecodeCheckpointBody(body)
 	if err != nil {
+		return err
+	}
+	pubs, quorum, eerr := l.epochParamsLocked(decoded.Epoch)
+	if eerr != nil {
+		return eerr
+	}
+	if err := VerifyCheckpointBundleQuorum(bundle, body, l.cfg.LogPub, pubs, quorum, l.cfg.Suite); err != nil {
 		return err
 	}
 	if decoded.TreeSize != l.treeSize {
@@ -382,7 +444,7 @@ func (l *ReceiptLog) InstallCheckpoint(body, bundle []byte) *Error {
 	if decoded.RootHash != l.tree.Root() {
 		return errCode(ErrCheckpointInvalid, "checkpoint root does not match log")
 	}
-	if err := l.checkpointState.VerifyAndAdvance(bundle, body, l.cfg.LogPub, l.cfg.WitnessPubs, l.cfg.Suite); err != nil {
+	if err := l.checkpointState.VerifyAndAdvanceQuorum(bundle, body, l.cfg.LogPub, pubs, quorum, l.cfg.Suite); err != nil {
 		return err
 	}
 	bodyCopy := make([]byte, len(body))
@@ -404,7 +466,31 @@ func (l *ReceiptLog) VerifyCheckpoint(bundle []byte) *Error {
 	if l.lastBody == nil {
 		return errCode(ErrCheckpointInvalid, "no checkpoint stored")
 	}
-	return VerifyCheckpointBundle(bundle, l.lastBody, l.cfg.LogPub, l.cfg.WitnessPubs, l.cfg.Suite)
+	return l.verifyBundleAtLocked(bundle, l.lastBody)
+}
+
+func (l *ReceiptLog) verifyBundleAtLocked(bundle, body []byte) *Error {
+	decoded, err := DecodeCheckpointBody(body)
+	if err != nil {
+		return err
+	}
+	pubs, quorum, eerr := l.epochParamsLocked(decoded.Epoch)
+	if eerr != nil {
+		return eerr
+	}
+	return VerifyCheckpointBundleQuorum(bundle, body, l.cfg.LogPub, pubs, quorum, l.cfg.Suite)
+}
+
+func (l *ReceiptLog) epochParamsLocked(epoch uint64) ([]ed25519.PublicKey, int, *Error) {
+	if epoch == 0 {
+		epoch = 1
+	}
+	for i := range l.epochs {
+		if l.epochs[i].Epoch == epoch {
+			return l.epochs[i].WitnessPubs, l.epochs[i].Quorum, nil
+		}
+	}
+	return nil, 0, errCode(ErrCheckpointInvalid, "unknown witness epoch")
 }
 
 // LastCheckpoint returns the latest checkpoint body and bundle.
@@ -425,7 +511,121 @@ func (l *ReceiptLog) LastCheckpoint() ([]byte, []byte, *Error) {
 func (l *ReceiptLog) VerifyCheckpointBundleAt(bundle, body []byte) *Error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return VerifyCheckpointBundle(bundle, body, l.cfg.LogPub, l.cfg.WitnessPubs, l.cfg.Suite)
+	return l.verifyBundleAtLocked(bundle, body)
+}
+
+// CurrentEpoch returns the active witness configuration epoch.
+func (l *ReceiptLog) CurrentEpoch() uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.currentEpoch
+}
+
+// Epochs returns a copy of all recorded witness epochs.
+func (l *ReceiptLog) Epochs() []WitnessEpoch {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]WitnessEpoch, len(l.epochs))
+	for i, e := range l.epochs {
+		pubs := make([]ed25519.PublicKey, len(e.WitnessPubs))
+		for j, p := range e.WitnessPubs {
+			cp := make(ed25519.PublicKey, len(p))
+			copy(cp, p)
+			pubs[j] = cp
+		}
+		out[i] = WitnessEpoch{Epoch: e.Epoch, WitnessPubs: pubs, Quorum: e.Quorum, ConfigHash: e.ConfigHash, StartSeq: e.StartSeq}
+	}
+	return out
+}
+
+// RotateWitnesses appends a durable EPOCH_CONFIG_CHANGE entry and activates a
+// new witness set and quorum. Historical checkpoints remain verifiable under
+// the epoch recorded in their bodies (SPEC-007 §3.8).
+func (l *ReceiptLog) RotateWitnesses(newPubs []ed25519.PublicKey, newSigners []ed25519.PrivateKey, quorum int, nowTick uint64) (uint64, *Error) {
+	if len(newPubs) < 2 || len(newPubs) > 3 || quorum < 2 || quorum > len(newPubs) {
+		return 0, errCode(ErrInvalidArgument, "witness rotation configuration")
+	}
+	if len(newSigners) > 0 {
+		if len(newSigners) != len(newPubs) {
+			return 0, errCode(ErrInvalidArgument, "witness rotation signer count")
+		}
+	}
+	seen := make([]ed25519.PublicKey, len(newPubs))
+	seenSigners := make([]ed25519.PrivateKey, len(newSigners))
+	for i, p := range newPubs {
+		if len(p) != ed25519.PublicKeySize {
+			return 0, errCode(ErrInvalidArgument, "witness rotation key size")
+		}
+		for j := 0; j < i; j++ {
+			if bytesEqual(p, seen[j]) {
+				return 0, errCode(ErrInvalidArgument, "witness rotation duplicate key")
+			}
+		}
+		cp := make(ed25519.PublicKey, ed25519.PublicKeySize)
+		copy(cp, p)
+		seen[i] = cp
+		if len(newSigners) > 0 {
+			sk := newSigners[i]
+			if len(sk) != ed25519.PrivateKeySize {
+				return 0, errCode(ErrInvalidArgument, "witness rotation signer size")
+			}
+			pub, ok := sk.Public().(ed25519.PublicKey)
+			if !ok || !bytesEqual(pub, p) {
+				return 0, errCode(ErrInvalidArgument, "witness rotation signer mismatch")
+			}
+			skCopy := make(ed25519.PrivateKey, ed25519.PrivateKeySize)
+			copy(skCopy, sk)
+			seenSigners[i] = skCopy
+		}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.treeSize == 0 {
+		return 0, errCode(ErrCheckpointInvalid, "cannot rotate witnesses on empty log")
+	}
+	if l.cfg.AllowLocalWitnesses && len(newSigners) == 0 {
+		return 0, errCode(ErrInvalidArgument, "witness rotation requires local signers")
+	}
+	newEpoch := l.currentEpoch + 1
+	oldHash := witnessConfigHash(l.currentEpoch, l.cfg.WitnessPubs)
+	newHash := witnessConfigHash(newEpoch, seen)
+	actionDigest := sha256.Sum256(append([]byte("RAIL-EPOCH-CONFIG-CHANGE-V1"), newHash[:]...))
+	var decisionInput [80]byte
+	binary.LittleEndian.PutUint64(decisionInput[0:8], l.currentEpoch)
+	binary.LittleEndian.PutUint64(decisionInput[8:16], newEpoch)
+	copy(decisionInput[16:48], oldHash[:])
+	copy(decisionInput[48:80], newHash[:])
+	decisionDigest := sha256.Sum256(decisionInput[:])
+	var idem [16]byte
+	copy(idem[:], newHash[:16])
+	if idem == ([16]byte{}) {
+		idem[0] = 1
+	}
+	e := &ReceiptEntry{
+		PrevEntryHash:  l.lastLeaf,
+		Sequence:       l.treeSize + 1,
+		ActionDigest:   actionDigest,
+		DecisionDigest: decisionDigest,
+		PolicyHash:     newHash,
+		FencingToken:   newEpoch,
+		IdempotencyKey: idem,
+		AuthorityEpoch: l.currentEpoch,
+		OutcomeCode:    OutcomeConfigChange,
+	}
+	seq, err := l.appendLocked(e, l.cfg.Sink)
+	if err != nil {
+		return 0, err
+	}
+	l.epochs = append(l.epochs, WitnessEpoch{
+		Epoch: newEpoch, WitnessPubs: seen, Quorum: quorum, ConfigHash: newHash, StartSeq: seq,
+	})
+	l.cfg.WitnessPubs = seen
+	l.cfg.WitnessQuorum = quorum
+	if len(seenSigners) > 0 {
+		l.cfg.WitnessSigners = seenSigners
+	}
+	l.currentEpoch = newEpoch
+	return seq, nil
 }
 
 // FindEntry scans durable entries for a committed entry matching the triple.

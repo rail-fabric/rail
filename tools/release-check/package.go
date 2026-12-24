@@ -70,7 +70,7 @@ func validateCrateFileList(crateFiles []string) []string {
 
 func validateNpmFileList(files []string) []string {
 	reasons := []string{}
-	allowed := map[string]bool{"package.json": true, "index.js": true, "index.d.ts": true, "LICENSE": true, "NOTICE": true, "README.md": true}
+	allowed := map[string]bool{"package.json": true, "index.js": true, "index.d.ts": true, "mldsa65.js": true, "agent.js": true, "agent.d.ts": true, "LICENSE": true, "NOTICE": true, "README.md": true}
 	required := map[string]bool{"package.json": false, "index.js": false, "index.d.ts": false, "LICENSE": false, "NOTICE": false, "README.md": false}
 	for _, f := range files {
 		f = strings.ReplaceAll(f, "\\", "/")

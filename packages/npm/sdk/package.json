@@ -18,11 +18,19 @@
       "types": "./index.d.ts",
       "import": "./index.js",
       "default": "./index.js"
+    },
+    "./agent": {
+      "types": "./agent.d.ts",
+      "import": "./agent.js",
+      "default": "./agent.js"
     }
   },
   "files": [
     "index.js",
+    "mldsa65.js",
+    "agent.js",
     "index.d.ts",
+    "agent.d.ts",
     "LICENSE",
     "NOTICE",
     "README.md"

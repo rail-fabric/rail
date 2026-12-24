@@ -167,21 +167,7 @@ func (a *MutationAuthority) ApplyPolicy(policyBytes []byte, nowTick uint64) *Err
 			return errCode(ErrStaleEpoch, "policy epoch must increase")
 		}
 	}
-	next := &Snapshot{
-		PolicyEpoch:       p.PolicyEpoch,
-		AuthorityEpoch:    p.AuthorityEpoch,
-		MinPolicyEpoch:    p.MinPolicyEpoch,
-		CurrentTick:       nowTick,
-		LeaseExpiresTick:  nowTick + p.LeaseTTL,
-		LeaseTTL:          p.LeaseTTL,
-		MaxEscrowTicks:    p.MaxEscrowTicks,
-		DefaultAllowedOps: p.DefaultAllowedOps,
-		RuleCount:         p.RuleCount,
-		PolicyHash:        p.Hash,
-	}
-	for i := 0; i < p.RuleCount; i++ {
-		next.Rules[i].PolicyRule = p.Rules[i]
-	}
+	next := NewSnapshot(p, nowTick)
 	if old := a.snap.Load(); old != nil {
 		next.WorkloadCount = old.WorkloadCount
 		next.Workloads = old.Workloads
@@ -264,6 +250,18 @@ func snapshotWithSequence(snap *Snapshot, now uint64, workloadID [16]byte, seque
 }
 
 func snapshotWithCommit(snap *Snapshot, now uint64, resourceID uint64, amount int64, workloadID [16]byte, sequence uint64) *Snapshot {
+	if snap.Rules2 != nil {
+		next := withRuleUsage(snap, resourceID, amount)
+		next.CurrentTick = now
+		wi := next.findWorkload(workloadID)
+		if wi >= 0 {
+			next.Workloads[wi].LastSequence = sequence
+		} else if next.WorkloadCount < MaxWorkloads {
+			next.Workloads[next.WorkloadCount] = WorkloadState{WorkloadID: workloadID, LastSequence: sequence}
+			next.WorkloadCount++
+		}
+		return next
+	}
 	next := *snap
 	next.CurrentTick = now
 	ri := next.findRule(resourceID)

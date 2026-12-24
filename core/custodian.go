@@ -4,6 +4,7 @@
 package core
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -95,6 +96,9 @@ type SecretCapability struct {
 	Methods      []uint8
 	PathPrefix   string
 	MaxBodyBytes int
+	// BodySchema pins the request body to a compiled JSON-schema subset
+	// (SPEC-007 §3.11). Nil disables structured body pinning.
+	BodySchema *CapabilitySchema
 }
 
 func (c SecretCapability) validate() *Error {
@@ -114,10 +118,38 @@ func (c SecretCapability) validate() *Error {
 			return errCode(ErrInvalidArgument, "capability path prefix")
 		}
 	}
-	if c.MaxBodyBytes < 0 || c.MaxBodyBytes > EgressMaxBodyLen {
+	if c.MaxBodyBytes < 0 || c.MaxBodyBytes > MaxStreamBodyBytes {
 		return errCode(ErrInvalidArgument, "capability body limit")
 	}
+	if c.BodySchema != nil && c.BodySchema.root == nil {
+		return errCode(ErrInvalidArgument, "capability body schema")
+	}
 	return nil
+}
+
+func (c SecretCapability) allowsStream(req *StreamEgressRequest) bool {
+	if len(c.Methods) > 0 {
+		ok := false
+		for _, m := range c.Methods {
+			if m == req.Method {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	if c.PathPrefix != "" && !strings.HasPrefix(req.Path, c.PathPrefix) {
+		return false
+	}
+	if c.MaxBodyBytes > 0 && len(req.Body) > c.MaxBodyBytes {
+		return false
+	}
+	if c.BodySchema != nil && c.BodySchema.ValidateBody(req.Body) != nil {
+		return false
+	}
+	return true
 }
 
 func (c SecretCapability) allows(req *EgressRequest) bool {
@@ -137,6 +169,9 @@ func (c SecretCapability) allows(req *EgressRequest) bool {
 		return false
 	}
 	if c.MaxBodyBytes > 0 && len(req.Body) > c.MaxBodyBytes {
+		return false
+	}
+	if c.BodySchema != nil && c.BodySchema.ValidateBody(req.Body) != nil {
 		return false
 	}
 	return true
@@ -729,6 +764,118 @@ func (c *Custodian) UseLease(token []byte, req *EgressRequest, sender EgressSend
 	defer scratch.Zeroize()
 	out, err = jitInject(headerName, prefix, scratch.Bytes(), req, sender)
 	return out, err
+}
+
+// UseLeaseStream verifies a single-use lease for a content-addressed streaming
+// request (SPEC-007 §3.6). It enforces capability body bounds and streams the
+// body through the custodian-side sender without copying secret bytes to heap.
+func (c *Custodian) UseLeaseStream(token []byte, req *StreamEgressRequest, sender StreamingSender, nowTick uint64) (EgressResult, *Error) {
+	var out EgressResult
+	if req == nil || sender == nil {
+		return out, errCode(ErrCustodianDenied, "jit stream arguments")
+	}
+	if err := validateStreamRequest(req); err != nil {
+		return out, err
+	}
+	c.mu.Lock()
+	lease, err := parseSecretLease(token, c.leaseKey)
+	if err != nil {
+		c.mu.Unlock()
+		return out, err
+	}
+	lr, ok := c.leases[lease.LeaseID]
+	if !ok {
+		c.mu.Unlock()
+		return out, errCode(ErrSecretLeaseInvalid, "lease unknown")
+	}
+	if lr.used {
+		c.mu.Unlock()
+		return out, errCode(ErrSecretLeaseReplayed, "lease replayed")
+	}
+	if nowTick >= lease.ExpiresTick {
+		c.mu.Unlock()
+		return out, errCode(ErrSecretLeaseExpired, "lease expired")
+	}
+	if lease.ExpiresTick <= lease.IssuedTick || lease.ExpiresTick-lease.IssuedTick > c.leaseTTL {
+		c.mu.Unlock()
+		return out, errCode(ErrSecretLeaseInvalid, "lease ttl")
+	}
+	if lease.PolicyEpoch < c.minPolicyEpoch || lease.AuthorityEpoch < c.minAuthority {
+		c.mu.Unlock()
+		return out, errCode(ErrStaleEpoch, "lease epoch stale")
+	}
+	if lease.WorkloadID != req.WorkloadID || lease.SecretID != req.SecretID ||
+		lease.IdempotencyKey != req.IdempotencyKey || lease.RequestDigest != req.RequestDigest {
+		c.mu.Unlock()
+		return out, errCode(ErrSecretLeaseInvalid, "lease binding mismatch")
+	}
+	rec, ok := c.secrets[lease.SecretID]
+	if !ok {
+		c.mu.Unlock()
+		return out, errCode(ErrSecretNotFound, "use lease")
+	}
+	if rec.version != lease.SecretVersion {
+		c.mu.Unlock()
+		return out, errCode(ErrSecretLeaseInvalid, "lease secret version")
+	}
+	if c.rotationOverdue(rec, nowTick) {
+		c.mu.Unlock()
+		return out, errCode(ErrSecretRotationOverdue, "use lease")
+	}
+	if !hostAllowed(rec.hosts, req.Host) {
+		c.mu.Unlock()
+		return out, errCode(ErrEgressHostDenied, "secret host policy")
+	}
+	if !rec.capability.allowsStream(req) {
+		c.mu.Unlock()
+		return out, errCode(ErrCapabilityDenied, "secret capability")
+	}
+	scratch, lerr := AllocLockedBuffer(len(rec.buf.data))
+	if lerr != nil {
+		c.mu.Unlock()
+		return out, lerr
+	}
+	copy(scratch.Bytes(), rec.buf.data)
+	headerName := rec.headerName
+	prefix := rec.prefix
+	lr.used = true
+	c.mu.Unlock()
+	defer scratch.Zeroize()
+	credBuf, cerr := AllocLockedBuffer(len(prefix) + len(scratch.Bytes()))
+	if cerr != nil {
+		return out, errCode(ErrCustodianDenied, "jit stream scratch lock")
+	}
+	defer credBuf.Zeroize()
+	cred := credBuf.Bytes()
+	copy(cred, prefix)
+	copy(cred[len(prefix):], scratch.Bytes())
+	headers := make([]UpstreamHeader, 0, len(req.Headers)+1)
+	for _, h := range req.Headers {
+		headers = append(headers, UpstreamHeader{Name: h.Name, Value: []byte(h.Value)})
+	}
+	headers = append(headers, UpstreamHeader{Name: headerName, Value: cred, Sensitive: true})
+	up := UpstreamRequest{
+		Method:         req.Method,
+		Host:           req.Host,
+		Port:           req.Port,
+		Path:           req.Path,
+		Headers:        headers,
+		IdempotencyKey: req.IdempotencyKey,
+	}
+	resp, serr := sender.SendStream(up, bytes.NewReader(req.Body), int64(len(req.Body)))
+	if serr != nil {
+		switch serr.Code {
+		case ErrEgressRedirectBlocked:
+			return out, errCode(ErrEgressRedirectBlocked, "upstream redirect blocked")
+		case ErrEgressHostDenied:
+			return out, errCode(ErrEgressHostDenied, "upstream host denied")
+		case ErrEgressRequestInvalid:
+			return out, errCode(ErrEgressRequestInvalid, "upstream request invalid")
+		default:
+			return out, errCode(ErrEgressFailed, "sender failed")
+		}
+	}
+	return finalizeEgressResponse(resp, cred, scratch.Bytes())
 }
 
 // Close zeroizes and unlocks every secret buffer and clears lease state.

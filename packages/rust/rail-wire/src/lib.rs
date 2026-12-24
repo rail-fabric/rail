@@ -109,7 +109,9 @@ pub fn decode_wal_frame(
     expected_prev: &[u8; 32],
 ) -> Result<DecodedFrame, WireError> {
     if expected_sequence == 0 {
-        return Err(WireError::InvalidArgument("expected sequence must be non-zero"));
+        return Err(WireError::InvalidArgument(
+            "expected sequence must be non-zero",
+        ));
     }
     if frame.len() < WAL_FRAME_HEADER_SIZE {
         return Err(WireError::TornTail);

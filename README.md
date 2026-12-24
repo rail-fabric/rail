@@ -3,13 +3,16 @@
 Rail is a deterministic execution and cryptographic clearing fabric: an
 out-of-band secret custodian, just-in-time egress injector, crash-safe durable
 receipt WAL, witness checkpoint coordinator, DNS/TLS-pinned egress adapter,
-host isolation substrates, a zero-friction `rail` CLI, and offline verification
-SDKs for Rust and Node.js.
+host isolation substrates, a zero-friction `rail` CLI, an MCP tool gateway and
+HTTP CONNECT proxy, multi-node fencing replication, hardware/TPM/SPIFFE
+attestation adapters, and offline verification SDKs for Rust, Node.js, and
+Python.
 
 The core invariants are: **I1** no raw secrets in workload memory or
 environment, **I2** a deterministic zero-allocation decision hot path off the
 network, **I3** fail-closed replay-immune mutation semantics with monotonic
-fencing, **I4** a durable receipt for every applied effect, verifiable offline,
+fencing, **I4** a durable receipt for every applied effect, verifiable offline
+(including hybrid Ed25519 + ML-DSA-65 receipts across Go, Rust, and Node.js),
 and **I5** portable substrates with explicit enforced/inherited/unavailable
 capability declarations.
 
@@ -170,8 +173,46 @@ rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX [--j
 rail verify checkpoint  --body F --bundle F --log-pub HEX --witness-pubs HEX,HEX[,HEX] [--json] [--pretty]
 rail verify entry       --entry F [--json] [--pretty]
 rail selftest           [--json] [--substrate unix|vsock|namespace|ebpf]
-                        [--require-i1] [--external-isolation]
+                        [--require-i1] [--external-isolation] [--multi-node]
 ```
+
+`rail selftest --multi-node` runs an in-memory three-node replication
+self-test (`multi_node_election`, `multi_node_replication`,
+`multi_node_partition_fencing`) and reports `multi_node_verified`.
+
+### GATE-0012 capabilities
+
+- **High-scale policy (I2):** `RAILPOL2` binary policy supports 100,000+
+  tenant rules with path, method, and structured parameter constraints;
+  lookups are O(log n) with zero steady-state heap allocations (measured
+  553.4 ns/op, 0 B/op, 0 allocs/op at 100k rules). Policies above 64 rules
+  compile automatically to `RAILPOL2`; `Policy2HardCapBytes` bounds input.
+- **Large-payload atomic execution (I2+I3):** streaming egress (`RAILSTR1`)
+  lifts the 4 KiB payload ceiling to 16 MiB (`MaxStreamBodyBytes`), with
+  body-digest binding, escrow, idempotency, and receipt verification intact.
+- **Attestation adapters (I1+I5):** `aws-nitro-nsm` (COSE_Sign1 ES384),
+  `tpm2-quote`, and `spiffe-x509-svid` (`RAILSPF1`) make
+  `SecretClass.Production` verifiable without operator trust; replay is
+  rejected (`ATTESTATION_REPLAYED`). Intel TDX and AMD SEV-SNP remain
+  `DEFERRED-REFUSED` with reserved constants.
+- **Live witness rotation and repair (I3+I4):** `RotateWitnesses` changes
+  witness keys and quorum thresholds live while historical receipts remain
+  verifiable offline (`RAIL-WITNESS-EPOCH-V1` epoch binding); `RepairWAL`
+  recovers verifiably from mid-log corruption with a signed report.
+- **Multi-node consistency (I2+I3):** `FrontierGate` replicates fencing
+  tokens, spend/rate limits, and idempotency across horizontally scaled nodes
+  with term-based election and partition-safe quorum; regressions are refused
+  (`FENCING_REGRESSION`, `STALE_EPOCH`, `CHECKPOINT_NO_QUORUM`).
+- **Cross-language PQ parity (I4+I5):** Go, Rust, and Node.js all verify
+  hybrid Ed25519 + ML-DSA-65 (FIPS 204) receipts against shared golden
+  vectors; Node.js ships a zero-dependency pure-JS ML-DSA-65 verifier.
+- **Agent ecosystem (I5):** MCP gateway (`core/mcpgateway.go`, protocol
+  `2026-07-28`), HTTP CONNECT proxy with TLS termination (`core/proxy.go`),
+  strict capability schemas, and drop-in Python (`packages/python/rail_agent.py`)
+  and Node.js (`@rail-fabric/sdk/agent`) clients. Existing tool calls gain
+  policy enforcement, secret redaction, idempotency, and receipts by changing
+  only the endpoint (or setting `HTTP_PROXY` via `proxy_environment` /
+  `railProxyEnv`).
 
 Exit codes: `0` success; `1` usage/I/O/config error (including `--json` with
 `--pretty`); `2` verification, policy, denial, escrow, or refusal negative;
@@ -214,7 +255,9 @@ digests; errors carry only static codes, reason names, and request ids — never
 the lease token, headers, or body. `callTool` / `call_tool` build deterministic
 `RAILACT1` envelopes with canonical JSON payloads and a derived idempotency
 key; `wrapTool` adds an optional async handler. `reasonName(code)` maps reason
-codes 0–152.
+codes 0–156. `@rail-fabric/sdk/agent` adds `RailMCPClient` and `railProxyEnv`;
+`packages/python/rail_agent.py` provides the stdlib-only `RailMCPClient`,
+`proxy_environment`, and `rail_proxy` equivalents.
 
 ## Repository layout
 
@@ -236,8 +279,11 @@ codes 0–152.
   verification SDK, and zero-dependency client helpers.
 - `packages/npm/rail-wire/`, `packages/npm/sdk/` — Apache-2.0 npm packages:
   `@rail-fabric/rail-wire` (WAL codec) and `@rail-fabric/sdk` (zero-dependency
-  verification, RAILCIP1 frames, `CustodianClient`, egress codecs, and
-  `createRail`/`wrapTool` helpers).
+  verification including pure-JS ML-DSA-65, RAILCIP1 frames,
+  `CustodianClient`, egress codecs, `createRail`/`wrapTool`, and the
+  `./agent` MCP client).
+- `packages/python/` — Apache-2.0 stdlib-only agent adapter
+  (`rail_agent.py`, `MCP_PROTOCOL_VERSION = "2026-07-28"`) with unit tests.
 
 ## MEASURED benchmarks (SPEC-002 – SPEC-006)
 
@@ -265,6 +311,8 @@ and batch metrics carry the latency signal. Linux CI numbers are `UNVERIFIED`.
 | SPEC-006 | cross-compile: 6 targets × 4 modules (`CGO_ENABLED=0`) | 24/24 `go build` successes (`linux/darwin/windows` × `amd64/arm64`), zero failures |
 | SPEC-006 | `rail-sdk` / `@rail-fabric/sdk` helpers | Rust 11/11 tests (`cargo publish --dry-run --locked` packaged 19 files / 147.5 KiB); Node 24/24 tests (egress vectors, canonical JSON, denial redaction, tool-call envelopes) |
 | SPEC-006 | `rail platforms --json` | 6 targets, 4 substrates per target, `linux-ebpf-egress` available only on linux |
+| SPEC-007 | `go test -run '^$' -bench 'Policy2' -benchmem ./core` | `RAILPOL2` 100k-rule lookup 553.4 ns/op, 0 B/op, 0 allocs/op; large-payload streaming and MCP gateway tests pass (200 KB tool args, 10 MiB direct payload, replay/conflict/oversize refusals) |
+| SPEC-007 | cross-language PQ + agent suites | Go, Rust (incl. 11 shared hybrid vectors), Node 33/33 (pure-JS ML-DSA-65), Python 4/4; `rail selftest --multi-node` 3/3 checks pass |
 
 Fuzz targets (`go test -fuzz`): 14 core targets, 2 transport targets
 (`FuzzValidateHost`, `FuzzPinnedControl`), and 3 SPEC-006 targets
@@ -303,6 +351,7 @@ described in `LICENSING.md`.
 (cd packages/rust/rail-sdk && cargo test --locked)
 (cd packages/npm/rail-wire && npm test)
 (cd packages/npm/sdk && npm test)
+(cd packages/python && python -m unittest -v test_rail_agent)
 ```
 
 The repository gatekeeper requires every commit to carry `Rail-Change` and

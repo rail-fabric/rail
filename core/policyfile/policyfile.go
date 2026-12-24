@@ -16,12 +16,16 @@ import (
 
 // Limits (SPEC-006 §3.1).
 const (
-	MaxSourceBytes  = 65536
-	MaxSourceLines  = 4096
+	// MaxSourceBytes and MaxSourceLines bound high-scale RAILPOL2 compilation
+	// (up to 100,000 rules). Small policies remain well within these bounds.
+	MaxSourceBytes  = 16 << 20
+	MaxSourceLines  = 1 << 20
 	MaxSourceLine   = 1024
 	MaxKeyLen       = 64
 	MaxLabelBytes   = 128
 	MaxNestingDepth = 4
+	// maxPolicy2Rules mirrors core.MaxPolicy2Rules for parser-side bounds.
+	maxPolicy2Rules = 100000
 )
 
 // Diagnostic codes.
@@ -182,7 +186,7 @@ func CompileAuto(name string, src []byte) Result {
 
 func precheck(src []byte) (Result, bool) {
 	if len(src) > MaxSourceBytes {
-		return diagResult([]Diagnostic{{Line: 0, Column: 0, Code: CodeTooLarge, Message: "policy source exceeds 65536 bytes"}}), true
+		return diagResult([]Diagnostic{{Line: 0, Column: 0, Code: CodeTooLarge, Message: "policy source exceeds 16777216 bytes"}}), true
 	}
 	if !utf8.Valid(src) {
 		line, col := 1, 1
@@ -292,27 +296,58 @@ func compileRaw(raw rawPolicy) Result {
 	if len(diags) > 0 {
 		return diagResult(diags)
 	}
-	rules := make([]core.PolicyRule, len(order))
-	infos := make([]RuleInfo, len(order))
-	for i, idx := range order {
-		r := &raw.rules[idx]
-		flags := uint16(0)
-		if r.requireEscrow {
-			flags |= core.PolicyRuleFlagRequireEscrow
-		}
-		rules[i] = core.PolicyRule{
-			ResourceID:           r.resourceID,
-			AllowedOps:           r.ops,
-			Flags:                flags,
-			MaxAmountMinor:       r.maxAmount,
-			SpendLimitMinor:      r.spendLimit,
-			RateLimit:            r.rateLimit,
-			EscrowThresholdMinor: r.escrowThreshold,
-		}
-		infos[i] = RuleInfo{ResourceID: r.resourceID, Label: r.label}
+	if len(order) > core.MaxPolicy2Rules {
+		return diagResult([]Diagnostic{{Line: 1, Column: 1, Code: CodeTooManyRules, Message: "policy exceeds 100000 rules"}})
 	}
-	out, berr := core.BuildPolicy(raw.policyEpoch, raw.authorityEpoch, raw.minPolicyEpoch,
-		raw.leaseTTL, raw.maxEscrowTicks, raw.defaultOps, rules)
+	infos := make([]RuleInfo, len(order))
+	var out []byte
+	var berr *core.Error
+	if len(order) > core.MaxPolicyRules {
+		// High-scale RAILPOL2 arena (SPEC-007 §3.5).
+		rules2 := make([]core.PolicyRule2, len(order))
+		for i, idx := range order {
+			r := &raw.rules[idx]
+			flags := uint16(0)
+			if r.requireEscrow {
+				flags |= core.PolicyRuleFlagRequireEscrow
+			}
+			rules2[i] = core.PolicyRule2{
+				PolicyRule: core.PolicyRule{
+					ResourceID:           r.resourceID,
+					AllowedOps:           r.ops,
+					Flags:                flags,
+					MaxAmountMinor:       r.maxAmount,
+					SpendLimitMinor:      r.spendLimit,
+					RateLimit:            r.rateLimit,
+					EscrowThresholdMinor: r.escrowThreshold,
+				},
+			}
+			infos[i] = RuleInfo{ResourceID: r.resourceID, Label: r.label}
+		}
+		out, berr = core.BuildPolicy2(raw.policyEpoch, raw.authorityEpoch, raw.minPolicyEpoch,
+			raw.leaseTTL, raw.maxEscrowTicks, raw.defaultOps, rules2)
+	} else {
+		rules := make([]core.PolicyRule, len(order))
+		for i, idx := range order {
+			r := &raw.rules[idx]
+			flags := uint16(0)
+			if r.requireEscrow {
+				flags |= core.PolicyRuleFlagRequireEscrow
+			}
+			rules[i] = core.PolicyRule{
+				ResourceID:           r.resourceID,
+				AllowedOps:           r.ops,
+				Flags:                flags,
+				MaxAmountMinor:       r.maxAmount,
+				SpendLimitMinor:      r.spendLimit,
+				RateLimit:            r.rateLimit,
+				EscrowThresholdMinor: r.escrowThreshold,
+			}
+			infos[i] = RuleInfo{ResourceID: r.resourceID, Label: r.label}
+		}
+		out, berr = core.BuildPolicy(raw.policyEpoch, raw.authorityEpoch, raw.minPolicyEpoch,
+			raw.leaseTTL, raw.maxEscrowTicks, raw.defaultOps, rules)
+	}
 	if berr != nil {
 		return diagResult([]Diagnostic{{Line: 1, Column: 1, Code: CodeRange, Message: "policy build rejected"}})
 	}

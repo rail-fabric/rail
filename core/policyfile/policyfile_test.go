@@ -227,8 +227,14 @@ func TestTooManyRulesAndTooLarge(t *testing.T) {
 		b.WriteString("\nops = []\nmax_amount_minor = 1\nspend_limit_minor = 1\n")
 	}
 	r := CompileTOML([]byte(b.String()))
-	if len(r.Diagnostics) == 0 || r.Diagnostics[0].Code != CodeTooManyRules {
-		t.Fatalf("expected too many rules, got %+v", r.Diagnostics)
+	if len(r.Diagnostics) != 0 {
+		t.Fatalf("expected 65-rule RAILPOL2 compile, got %+v", r.Diagnostics)
+	}
+	if len(r.Policy) < 8 || string(r.Policy[0:8]) != "RAILPOL2" {
+		t.Fatalf("expected RAILPOL2 output for >64 rules")
+	}
+	if r.RuleCount != 65 {
+		t.Fatalf("expected 65 rules, got %d", r.RuleCount)
 	}
 	big := bytes.Repeat([]byte(" "), MaxSourceBytes+1)
 	r = CompileTOML(big)

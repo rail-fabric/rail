@@ -15,11 +15,12 @@ const (
 	ReceiptTypicalBytes   = 4096
 	MaxCheckpointBodySize = 512
 
-	OutcomeCommitted = 0
-	OutcomeApplied   = 1
-	OutcomeFailed    = 2
-	OutcomeExpired   = 3
-	OutcomeAborted   = 4
+	OutcomeCommitted    = 0
+	OutcomeApplied      = 1
+	OutcomeFailed       = 2
+	OutcomeExpired      = 3
+	OutcomeAborted      = 4
+	OutcomeConfigChange = 5
 
 	COSEAlgEdDSA   int64 = -8
 	COSEAlgEd25519 int64 = -19
@@ -76,7 +77,7 @@ func EncodeReceiptEntry(e *ReceiptEntry, dst []byte) (int, *Error) {
 	if e.Sequence == 0 || e.Sequence > math.MaxInt64 {
 		return 0, errCode(ErrMalformed, "receipt sequence out of range")
 	}
-	if e.OutcomeCode > OutcomeAborted {
+	if e.OutcomeCode > OutcomeConfigChange {
 		return 0, errCode(ErrMalformed, "receipt outcome out of range")
 	}
 	w := newCBORWriter(dst)
@@ -173,7 +174,7 @@ func DecodeReceiptEntry(b []byte) (ReceiptEntry, *Error) {
 	}
 	e.AuthorityEpoch = authority
 	outcome, err := d.Uint()
-	if err != nil || outcome > OutcomeAborted {
+	if err != nil || outcome > OutcomeConfigChange {
 		return e, receiptMalformed("receipt entry outcome")
 	}
 	e.OutcomeCode = uint8(outcome)
@@ -677,6 +678,9 @@ type CheckpointBody struct {
 	RootHash           [32]byte
 	LogTimestamp       uint64
 	PrevCheckpointHash [32]byte
+	// Epoch is the witness configuration epoch (SPEC-007 §3.8). Zero encodes
+	// the historical v1 five-element layout; non-zero encodes v2 with Epoch.
+	Epoch uint64
 }
 
 // CheckpointHash returns SHA-256("RAIL-CHECKPOINT-V1" || body bytes).
@@ -701,12 +705,23 @@ func EncodeCheckpointBody(c *CheckpointBody) ([]byte, *Error) {
 	}
 	buf := make([]byte, MaxCheckpointBodySize)
 	w := newCBORWriter(buf)
-	ok := w.ArrayHeader(5) &&
-		w.Uint(1) &&
-		w.Uint(c.TreeSize) &&
-		w.Bstr(c.RootHash[:]) &&
-		w.Uint(c.LogTimestamp) &&
-		w.Bstr(c.PrevCheckpointHash[:])
+	var ok bool
+	if c.Epoch <= 1 {
+		ok = w.ArrayHeader(5) &&
+			w.Uint(1) &&
+			w.Uint(c.TreeSize) &&
+			w.Bstr(c.RootHash[:]) &&
+			w.Uint(c.LogTimestamp) &&
+			w.Bstr(c.PrevCheckpointHash[:])
+	} else {
+		ok = w.ArrayHeader(6) &&
+			w.Uint(2) &&
+			w.Uint(c.TreeSize) &&
+			w.Bstr(c.RootHash[:]) &&
+			w.Uint(c.LogTimestamp) &&
+			w.Bstr(c.PrevCheckpointHash[:]) &&
+			w.Uint(c.Epoch)
+	}
 	if !ok || w.off > MaxCheckpointBodySize {
 		return nil, errCode(ErrCheckpointInvalid, "checkpoint body encode")
 	}
@@ -720,12 +735,12 @@ func DecodeCheckpointBody(b []byte) (*CheckpointBody, *Error) {
 		return nil, errCode(ErrCheckpointInvalid, "checkpoint body length")
 	}
 	d := &cborDecoder{b: b}
-	n, err := d.ArrayLen(5)
-	if err != nil || n != 5 {
+	n, err := d.ArrayLen(6)
+	if err != nil || (n != 5 && n != 6) {
 		return nil, errCode(ErrCheckpointInvalid, "checkpoint body array")
 	}
 	ver, err := d.Uint()
-	if err != nil || ver != 1 {
+	if err != nil || (n == 5 && ver != 1) || (n == 6 && ver != 2) {
 		return nil, errCode(ErrCheckpointInvalid, "checkpoint body version")
 	}
 	ts, err := d.Uint()
@@ -744,10 +759,18 @@ func DecodeCheckpointBody(b []byte) (*CheckpointBody, *Error) {
 	if err != nil || len(prev) != 32 {
 		return nil, errCode(ErrCheckpointInvalid, "checkpoint body prev hash")
 	}
+	epoch := uint64(1)
+	if n == 6 {
+		ep, eerr := d.Uint()
+		if eerr != nil || ep < 2 {
+			return nil, errCode(ErrCheckpointInvalid, "checkpoint body epoch")
+		}
+		epoch = ep
+	}
 	if err := d.Finish(); err != nil {
 		return nil, errCode(ErrCheckpointInvalid, "checkpoint body trailing bytes")
 	}
-	c := &CheckpointBody{TreeSize: ts, LogTimestamp: tsTick}
+	c := &CheckpointBody{TreeSize: ts, LogTimestamp: tsTick, Epoch: epoch}
 	copy(c.RootHash[:], root)
 	copy(c.PrevCheckpointHash[:], prev)
 	return c, nil
@@ -935,11 +958,20 @@ func decodeCheckpointBundle(raw []byte) (*decodedBundle, *Error) {
 
 // VerifyCheckpointBundle verifies log and 2-of-3 witness signatures over bodyRaw.
 func VerifyCheckpointBundle(bundleRaw, bodyRaw []byte, logPub ed25519.PublicKey, witnesses []ed25519.PublicKey, policy SuitePolicy) *Error {
+	return VerifyCheckpointBundleQuorum(bundleRaw, bodyRaw, logPub, witnesses, 2, policy)
+}
+
+// VerifyCheckpointBundleQuorum verifies a checkpoint bundle against a witness
+// set and explicit quorum threshold (SPEC-007 §3.8).
+func VerifyCheckpointBundleQuorum(bundleRaw, bodyRaw []byte, logPub ed25519.PublicKey, witnesses []ed25519.PublicKey, quorum int, policy SuitePolicy) *Error {
 	if _, err := DecodeCheckpointBody(bodyRaw); err != nil {
 		return err
 	}
-	if len(witnesses) == 0 || len(witnesses) > 3 {
-		return errCode(ErrCheckpointInvalid, "witness registry must hold 1..3 keys")
+	if len(witnesses) < 2 || len(witnesses) > 3 {
+		return errCode(ErrCheckpointInvalid, "witness registry must hold 2..3 keys")
+	}
+	if quorum < 2 || quorum > len(witnesses) {
+		return errCode(ErrCheckpointInvalid, "witness quorum out of range")
 	}
 	b, err := decodeCheckpointBundle(bundleRaw)
 	if err != nil {
@@ -974,8 +1006,8 @@ func VerifyCheckpointBundle(bundleRaw, bodyRaw []byte, logPub ed25519.PublicKey,
 		used[matched] = true
 		valid++
 	}
-	if valid < 2 {
-		return errCode(ErrCheckpointNoQuorum, "fewer than two distinct witnesses")
+	if valid < quorum {
+		return errCode(ErrCheckpointNoQuorum, "fewer than quorum distinct witnesses")
 	}
 	return nil
 }
@@ -1020,7 +1052,13 @@ type CheckpointState struct {
 
 // VerifyAndAdvance verifies a checkpoint bundle and advances the chain state.
 func (s *CheckpointState) VerifyAndAdvance(bundleRaw, bodyRaw []byte, logPub ed25519.PublicKey, witnesses []ed25519.PublicKey, policy SuitePolicy) *Error {
-	if err := VerifyCheckpointBundle(bundleRaw, bodyRaw, logPub, witnesses, policy); err != nil {
+	return s.VerifyAndAdvanceQuorum(bundleRaw, bodyRaw, logPub, witnesses, 2, policy)
+}
+
+// VerifyAndAdvanceQuorum verifies a checkpoint bundle with an explicit
+// witness quorum and advances the chain state.
+func (s *CheckpointState) VerifyAndAdvanceQuorum(bundleRaw, bodyRaw []byte, logPub ed25519.PublicKey, witnesses []ed25519.PublicKey, quorum int, policy SuitePolicy) *Error {
+	if err := VerifyCheckpointBundleQuorum(bundleRaw, bodyRaw, logPub, witnesses, quorum, policy); err != nil {
 		return err
 	}
 	body, err := DecodeCheckpointBody(bodyRaw)

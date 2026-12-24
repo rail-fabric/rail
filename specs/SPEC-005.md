@@ -2,11 +2,11 @@
 
 - **Spec ID:** SPEC-005
 - **Status:** FROZEN
-- **Version:** 2.0.0
+- **Version:** 2.0.1
 - **Date:** 2026-12-24
-- **Governing parent:** `specs/SPEC-000.md` — `sha256:e388747b0b1f079e2da9c5fe34d5586c896d75c505b640e17328f0bed7c07464`, FROZEN (v2.0.0)
-- **Implementation dependencies:** `specs/SPEC-001.md` — `sha256:fea37af27aeac8410751ba479744a67146fa18664bfc777e006713f9fe7c83cb`, FROZEN; `specs/SPEC-002.md` — `sha256:fa6006929c5e922c056b0c78f0d32ef35862bfb2dbd8ffa578a8905009e693a1`, FROZEN (v2.0.0); `specs/SPEC-003.md` — `sha256:803a1a538b25c7da6d75fb55bc00885ab331a1c907c914b3951b594728f4c949`, FROZEN (v2.0.0); `specs/SPEC-004.md` — `sha256:4b472bb6595f72a45f5ef22bfc56c07473126afee67fff5012b1b6aa40957ff9`, FROZEN
-- **Freeze rule:** v1.0.0 frozen on 2026-12-24 in `GATE-0009` (hash `sha256:d964ecc8157af4bc6c3b238e13ade4c2c2500f7909463939fe1fe46abcfb35c7`). Amended and refrozen as v2.0.0 on 2026-12-24 in `GATE-0011`; the frozen content hash is recorded in `RESULT-0011`. Any further change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Governing parent:** `specs/SPEC-000.md` — `sha256:cbf9cb3c9526fd6bad4ea4d395325c404faf45a9ad029ac1bee798925b929a28`, FROZEN (v2.1.0)
+- **Implementation dependencies:** `specs/SPEC-001.md` — `sha256:c513e5894a4ea9b573a8630dcf106a9b546cd18b5975b30e38ddd499c1691773`, FROZEN; `specs/SPEC-002.md` — `sha256:87c0284767813a228571a6179f73faf80530acbe57dde76a1b9fc92ad827c2e5`, FROZEN (v2.1.0); `specs/SPEC-003.md` — `sha256:a6cd9b0ff8499698b461ed950350fda49cebfc11e7b4e22ffc73d7e0ebbfcb95`, FROZEN (v2.0.1); `specs/SPEC-004.md` — `sha256:770c967d017c5304cd22520bde0afcda6164dcfea8a3585ea1068382682e0e99`, FROZEN
+- **Freeze rule:** v1.0.0 frozen on 2026-12-24 in `GATE-0009` (hash `sha256:d964ecc8157af4bc6c3b238e13ade4c2c2500f7909463939fe1fe46abcfb35c7`). Amended and refrozen as v2.0.0 on 2026-12-24 in `GATE-0011`; the frozen content hash is recorded in `RESULT-0011`. Header dependency references were refreshed and refrozen on 2026-12-24 in `GATE-0012`; the frozen content hash is recorded in `RESULT-0012`. Any further change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN`, `MEASURED`, `PUBLISHED`, `UNVERIFIED` as defined in `SPEC-000`.
 - **Time unit:** one tick is one millisecond on authority, lease, and pipeline paths; network timeouts are Go `time.Duration` values and never feed deterministic decisions.

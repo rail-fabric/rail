@@ -2,10 +2,10 @@
 
 - **Spec ID:** SPEC-002
 - **Status:** FROZEN
-- **Version:** 2.0.0
+- **Version:** 2.1.0
 - **Date:** 2026-12-24
-- **Governing parent:** `specs/SPEC-000.md` — `sha256:e388747b0b1f079e2da9c5fe34d5586c896d75c505b640e17328f0bed7c07464`, FROZEN (v2.0.0)
-- **Freeze rule:** v1.0.0 frozen on 2026-12-23 in `GATE-0006` (hash `sha256:2455a48d3f425d4f0111fd198832299670995822d0eee01e712e28dc2893a901`). Amended and refrozen as v2.0.0 on 2026-12-24 in `GATE-0011`; the frozen content hash is recorded in `RESULT-0011`. Any further change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Governing parent:** `specs/SPEC-000.md` — `sha256:cbf9cb3c9526fd6bad4ea4d395325c404faf45a9ad029ac1bee798925b929a28`, FROZEN (v2.1.0)
+- **Freeze rule:** v1.0.0 frozen on 2026-12-23 in `GATE-0006` (hash `sha256:2455a48d3f425d4f0111fd198832299670995822d0eee01e712e28dc2893a901`). Amended and refrozen as v2.0.0 on 2026-12-24 in `GATE-0011`; amended and refrozen as v2.1.0 on 2026-12-24 in `GATE-0012`. The frozen content hash is recorded in `RESULT-0012`. Any further change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN`, `MEASURED`, `PUBLISHED`, `UNVERIFIED` as defined in `SPEC-000`.
 
@@ -142,7 +142,7 @@ The immutable state snapshot contains `policy_epoch`, `authority_epoch`, `min_po
 
 ### 3.7 Receipt entry
 
-A receipt entry is the deterministic CBOR array of exactly 10 items from SPEC-000 §6.4: `[1, prev_entry_hash:bstr32, sequence:uint(1..2^63-1), action_digest:bstr32, decision_digest:bstr32, policy_hash:bstr32, fencing_token:uint(0..2^64-1), idempotency_key:bstr16, authority_epoch:uint, outcome_code:uint(0..4)]`. The canonical encoding is ≤ 256 bytes. `prev_entry_hash` is the previous entry's leaf hash or zero32 for sequence 1. The leaf hash is `SHA-256(0x00 || entry_cbor)`. Decoding rejects non-preferred integers, wrong array length, wrong bstr lengths, out-of-range sequence/outcome, trailing bytes, and any non-canonical encoding.
+A receipt entry is the deterministic CBOR array of exactly 10 items from SPEC-000 §6.4: `[1, prev_entry_hash:bstr32, sequence:uint(1..2^63-1), action_digest:bstr32, decision_digest:bstr32, policy_hash:bstr32, fencing_token:uint(0..2^64-1), idempotency_key:bstr16, authority_epoch:uint, outcome_code:uint(0..5)]`. The canonical encoding is ≤ 256 bytes. `prev_entry_hash` is the previous entry's leaf hash or zero32 for sequence 1. The leaf hash is `SHA-256(0x00 || entry_cbor)`. Decoding rejects non-preferred integers, wrong array length, wrong bstr lengths, out-of-range sequence/outcome (> 5), trailing bytes, and any non-canonical encoding. Outcome code 5 (`EPOCH_CONFIG_CHANGE`) is reserved for in-log witness configuration entries (SPEC-000 §0B, SPEC-007 §3.8).
 
 ### 3.8 Merkle tree and proofs
 

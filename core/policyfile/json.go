@@ -441,8 +441,8 @@ func (p *jsonParser) convert(root jval) bool {
 				p.err(m.val.line, m.val.col, field, CodeField, "expected array")
 				return false
 			}
-			if len(m.val.arr) > 64 {
-				p.err(m.val.line, m.val.col, "rules", CodeTooManyRules, "policy exceeds 64 rules")
+			if len(m.val.arr) > maxPolicy2Rules {
+				p.err(m.val.line, m.val.col, "rules", CodeTooManyRules, "policy exceeds 100000 rules")
 				return false
 			}
 			for i, e := range m.val.arr {

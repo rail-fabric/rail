@@ -91,11 +91,11 @@ func TestReceiptEntryRejections(t *testing.T) {
 	if _, err := DecodeReceiptEntry(bad); err == nil {
 		t.Fatal("non-canonical array length accepted")
 	}
-	// Outcome out of range: last byte set to 5.
+	// Outcome out of range: last byte set to 6 (5 is EPOCH_CONFIG_CHANGE).
 	bad = append([]byte(nil), raw...)
-	bad[len(bad)-1] = 0x05
+	bad[len(bad)-1] = 0x06
 	if _, err := DecodeReceiptEntry(bad); err == nil {
-		t.Fatal("outcome 5 accepted")
+		t.Fatal("outcome 6 accepted")
 	}
 	// Field encode errors.
 	badEntry := *e
@@ -105,9 +105,9 @@ func TestReceiptEntryRejections(t *testing.T) {
 		t.Fatal("sequence zero encoded")
 	}
 	badEntry = *e
-	badEntry.OutcomeCode = 5
+	badEntry.OutcomeCode = 6
 	if _, err := EncodeReceiptEntry(&badEntry, buf[:]); err == nil {
-		t.Fatal("outcome 5 encoded")
+		t.Fatal("outcome 6 encoded")
 	}
 	// Buffer too small.
 	if _, err := EncodeReceiptEntry(e, make([]byte, 4)); err == nil {

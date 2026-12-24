@@ -47,6 +47,11 @@ type WALOptions struct {
 	// SyncDelayTicks is benchmark/test instrumentation before durable sync.
 	// Production callers MUST leave it zero.
 	SyncDelayTicks uint64
+	// RepairCorrupt enables mid-log corruption repair on OpenWAL: the valid
+	// prefix is preserved, the corrupt suffix is quarantined when
+	// QuarantinePath is set, and the WAL is truncated to the valid prefix.
+	RepairCorrupt  bool
+	QuarantinePath string
 }
 
 type RecoveryReport struct {
@@ -54,6 +59,9 @@ type RecoveryReport struct {
 	ValidBytes    int64
 	TornTailBytes int64
 	Truncated     bool
+	// CorruptOffset is the byte offset of the first invalid frame when the WAL
+	// has mid-log corruption (0 when no corruption was detected).
+	CorruptOffset int64
 }
 
 type WALRecord struct {
@@ -181,6 +189,10 @@ func parseWALBytes(data []byte, maxPayload int) ([]WALRecord, RecoveryReport, *E
 	offset := 0
 	expectedSeq := uint64(1)
 	var prev [32]byte
+	fail := func(code *Error) ([]WALRecord, RecoveryReport, *Error) {
+		report.Entries = uint64(len(records))
+		return records, report, code
+	}
 	for offset < len(data) {
 		remaining := len(data) - offset
 		if remaining < WALFrameHeaderSize {
@@ -189,10 +201,14 @@ func parseWALBytes(data []byte, maxPayload int) ([]WALRecord, RecoveryReport, *E
 		}
 		hdr := data[offset : offset+WALFrameHeaderSize]
 		if string(hdr[0:8]) != WALFrameMagic || hdr[8] != WALFrameVersion || hdr[9] != WALFrameKindReceipt {
-			return records, report, errCode(ErrWALCorrupt, "wal header invalid")
+			report.ValidBytes = int64(offset)
+			report.CorruptOffset = int64(offset)
+			return fail(errCode(ErrWALCorrupt, "wal header invalid"))
 		}
 		if binary.LittleEndian.Uint16(hdr[10:12]) != 0 || binary.LittleEndian.Uint32(hdr[60:64]) != 0 {
-			return records, report, errCode(ErrWALCorrupt, "wal header flags")
+			report.ValidBytes = int64(offset)
+			report.CorruptOffset = int64(offset)
+			return fail(errCode(ErrWALCorrupt, "wal header flags"))
 		}
 		frameLen := binary.LittleEndian.Uint32(hdr[12:16])
 		payloadLen := binary.LittleEndian.Uint32(hdr[56:60])
@@ -200,7 +216,9 @@ func parseWALBytes(data []byte, maxPayload int) ([]WALRecord, RecoveryReport, *E
 			maxPayload = WALMaxPayload
 		}
 		if payloadLen == 0 || payloadLen > uint32(maxPayload) || frameLen != uint32(WALFrameHeaderSize)+payloadLen+uint32(WALFrameTrailerSize) || frameLen > WALMaxFrame {
-			return records, report, errCode(ErrWALCorrupt, "wal header length")
+			report.ValidBytes = int64(offset)
+			report.CorruptOffset = int64(offset)
+			return fail(errCode(ErrWALCorrupt, "wal header length"))
 		}
 		if remaining < int(frameLen) {
 			report.TornTailBytes = int64(remaining)
@@ -208,10 +226,14 @@ func parseWALBytes(data []byte, maxPayload int) ([]WALRecord, RecoveryReport, *E
 		}
 		n, seq, payload, hash, err := DecodeWALFrame(data[offset:offset+int(frameLen)], expectedSeq, prev, maxPayload)
 		if err != nil {
-			return records, report, err
+			report.ValidBytes = int64(offset)
+			report.CorruptOffset = int64(offset)
+			return fail(err)
 		}
 		if n != int(frameLen) {
-			return records, report, errCode(ErrWALCorrupt, "wal frame size")
+			report.ValidBytes = int64(offset)
+			report.CorruptOffset = int64(offset)
+			return fail(errCode(ErrWALCorrupt, "wal frame size"))
 		}
 		records = append(records, WALRecord{Sequence: seq, Payload: payload, FrameHash: hash, Offset: int64(offset)})
 		offset += n
@@ -264,6 +286,16 @@ func OpenWAL(path string, opts WALOptions) (*WAL, RecoveryReport, *Error) {
 	records, report, perr := parseWALBytes(data, maxPayload)
 	if perr != nil {
 		f.Close()
+		if opts.RepairCorrupt && report.CorruptOffset >= 0 && int(report.CorruptOffset) <= len(data) {
+			if rerr := repairWALBytes(path, data, opts.QuarantinePath, maxPayload); rerr != nil {
+				return nil, report, rerr
+			}
+			return OpenWAL(path, WALOptions{
+				MaxPayload: opts.MaxPayload, TruncateTornTail: opts.TruncateTornTail,
+				KeepTornTail: opts.KeepTornTail, FaultHook: opts.FaultHook,
+				SyncDelayTicks: opts.SyncDelayTicks,
+			})
+		}
 		return nil, report, perr
 	}
 	truncate := !opts.KeepTornTail

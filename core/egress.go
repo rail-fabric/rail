@@ -580,6 +580,13 @@ func jitInject(headerName, prefix string, secret []byte, req *EgressRequest, sen
 			return out, errCode(ErrEgressFailed, "sender failed")
 		}
 	}
+	return finalizeEgressResponse(resp, cred, secret)
+}
+
+// finalizeEgressResponse enforces redirect/status/header/body bounds, redacts
+// any echoed credential, and encodes the canonical response.
+func finalizeEgressResponse(resp UpstreamResponse, cred, secret []byte) (EgressResult, *Error) {
+	var out EgressResult
 	if resp.Status >= 300 && resp.Status <= 399 {
 		return out, errCode(ErrEgressRedirectBlocked, "upstream redirect blocked")
 	}

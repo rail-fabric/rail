@@ -19,6 +19,19 @@ export interface SuitePolicy {
 
 export function defaultSuitePolicy(): Required<SuitePolicy>;
 
+export interface KeySet {
+  ed25519: Uint8Array;
+  mldsa65?: Uint8Array;
+}
+
+export const MLDSA65_PUBLIC_KEY_BYTES: number;
+export const MLDSA65_SIGNATURE_BYTES: number;
+export function mldsa65Verify(
+  publicKey: Uint8Array,
+  message: Uint8Array,
+  signature: Uint8Array,
+): boolean;
+
 export interface DecodedWalFrame {
   sequence: bigint;
   prevHash: Uint8Array;
@@ -126,14 +139,14 @@ export function verifyConsistency(
 export function verifyInclusionReceipt(
   receiptBytes: Uint8Array,
   entryCbor: Uint8Array,
-  publicKey: Uint8Array,
+  publicKey: Uint8Array | KeySet,
   policy?: SuitePolicy,
 ): Uint8Array;
 
 export function verifyInclusionBatch(
   entries: Uint8Array[],
   receipts: Uint8Array[],
-  publicKey: Uint8Array,
+  publicKey: Uint8Array | KeySet,
   policy?: SuitePolicy,
 ): Uint8Array[];
 
@@ -141,7 +154,7 @@ export function verifyConsistencyReceipt(
   receiptBytes: Uint8Array,
   oldRoot: Uint8Array,
   newRoot: Uint8Array,
-  publicKey: Uint8Array,
+  publicKey: Uint8Array | KeySet,
   policy?: SuitePolicy,
 ): void;
 
@@ -150,6 +163,7 @@ export interface CheckpointBody {
   rootHash: Uint8Array;
   logTimestamp: bigint;
   prevCheckpointHash: Uint8Array;
+  epoch: bigint;
 }
 
 export function decodeCheckpointBody(bytes: Uint8Array): CheckpointBody;

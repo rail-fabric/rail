@@ -2,10 +2,10 @@
 
 - **Spec ID:** SPEC-001
 - **Status:** FROZEN
-- **Version:** 1.0.0
+- **Version:** 1.0.1
 - **Date:** 2026-12-23
-- **Governing parent:** `specs/SPEC-000.md` — `sha256:fb891f68b72d9df11feb3cd82226cd539058010fa401ae5e47c34ee27c37d761`, FROZEN
-- **Freeze rule:** Frozen on 2026-12-23 in `GATE-0003`; the frozen content hash is recorded in `RESULT-0003`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Governing parent:** `specs/SPEC-000.md` — `sha256:cbf9cb3c9526fd6bad4ea4d395325c404faf45a9ad029ac1bee798925b929a28`, FROZEN
+- **Freeze rule:** Frozen on 2026-12-23 in `GATE-0003`; the frozen content hash is recorded in `RESULT-0003`. Header dependency references were refreshed and refrozen on 2026-12-24 in `GATE-0012`; the frozen content hash is recorded in `RESULT-0012`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN`, `MEASURED`, `PUBLISHED`, `UNVERIFIED` as defined in `SPEC-000`.
 

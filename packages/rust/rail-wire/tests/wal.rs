@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use rail_wire::{
-    decode_wal_frame, encode_wal_frame, WireError, WAL_FRAME_HEADER_SIZE, WAL_FRAME_TRAILER_SIZE,
-    WAL_MAX_PAYLOAD,
+    WAL_FRAME_HEADER_SIZE, WAL_FRAME_TRAILER_SIZE, WAL_MAX_PAYLOAD, WireError, decode_wal_frame,
+    encode_wal_frame,
 };
 
 fn prev(seed: u8) -> [u8; 32] {
@@ -16,8 +16,14 @@ fn round_trip_and_layout() {
     assert_eq!(&frame[0..8], b"RAILWAL1");
     assert_eq!(frame[8], 1);
     assert_eq!(frame[9], 1);
-    assert_eq!(frame.len(), WAL_FRAME_HEADER_SIZE + 9 + WAL_FRAME_TRAILER_SIZE);
-    assert_eq!(u32::from_le_bytes(frame[12..16].try_into().unwrap()) as usize, frame.len());
+    assert_eq!(
+        frame.len(),
+        WAL_FRAME_HEADER_SIZE + 9 + WAL_FRAME_TRAILER_SIZE
+    );
+    assert_eq!(
+        u32::from_le_bytes(frame[12..16].try_into().unwrap()) as usize,
+        frame.len()
+    );
     assert_eq!(u64::from_le_bytes(frame[16..24].try_into().unwrap()), 7);
     let decoded = decode_wal_frame(&frame, 7, &prev(0x11)).expect("decode");
     assert_eq!(decoded.sequence, 7);
@@ -33,17 +39,32 @@ fn rejects_every_tamper() {
     for pos in positions {
         let mut bad = base.clone();
         bad[pos] ^= 0x01;
-        assert!(decode_wal_frame(&bad, 1, &prev(0)).is_err(), "position {pos}");
+        assert!(
+            decode_wal_frame(&bad, 1, &prev(0)).is_err(),
+            "position {pos}"
+        );
     }
 }
 
 #[test]
 fn torn_and_chain_rules() {
     let base = encode_wal_frame(1, &prev(0), b"payload").expect("encode");
-    assert_eq!(decode_wal_frame(&base[..10], 1, &prev(0)), Err(WireError::TornTail));
-    assert_eq!(decode_wal_frame(&base[..base.len() - 1], 1, &prev(0)), Err(WireError::TornTail));
-    assert!(matches!(decode_wal_frame(&base, 2, &prev(0)), Err(WireError::Corrupt("sequence"))));
-    assert!(matches!(decode_wal_frame(&base, 1, &prev(1)), Err(WireError::Corrupt("previous hash"))));
+    assert_eq!(
+        decode_wal_frame(&base[..10], 1, &prev(0)),
+        Err(WireError::TornTail)
+    );
+    assert_eq!(
+        decode_wal_frame(&base[..base.len() - 1], 1, &prev(0)),
+        Err(WireError::TornTail)
+    );
+    assert!(matches!(
+        decode_wal_frame(&base, 2, &prev(0)),
+        Err(WireError::Corrupt("sequence"))
+    ));
+    assert!(matches!(
+        decode_wal_frame(&base, 1, &prev(1)),
+        Err(WireError::Corrupt("previous hash"))
+    ));
 }
 
 #[test]
@@ -53,8 +74,14 @@ fn bounds_and_reserved() {
     assert!(encode_wal_frame(1, &prev(0), &vec![0u8; WAL_MAX_PAYLOAD + 1]).is_err());
     let mut base = encode_wal_frame(1, &prev(0), b"x").expect("encode");
     base[10] = 1;
-    assert!(matches!(decode_wal_frame(&base, 1, &prev(0)), Err(WireError::Corrupt("flags"))));
+    assert!(matches!(
+        decode_wal_frame(&base, 1, &prev(0)),
+        Err(WireError::Corrupt("flags"))
+    ));
     let mut base = encode_wal_frame(1, &prev(0), b"x").expect("encode");
     base[60] = 1;
-    assert!(matches!(decode_wal_frame(&base, 1, &prev(0)), Err(WireError::Corrupt("reserved"))));
+    assert!(matches!(
+        decode_wal_frame(&base, 1, &prev(0)),
+        Err(WireError::Corrupt("reserved"))
+    ));
 }

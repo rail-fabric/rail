@@ -2,11 +2,11 @@
 
 - **Spec ID:** SPEC-006
 - **Status:** FROZEN
-- **Version:** 2.0.0
+- **Version:** 2.0.1
 - **Date:** 2026-12-24
-- **Governing parent:** `specs/SPEC-000.md` — `sha256:e388747b0b1f079e2da9c5fe34d5586c896d75c505b640e17328f0bed7c07464`, FROZEN (v2.0.0)
-- **Implementation dependencies:** `specs/SPEC-001.md` — `sha256:fea37af27aeac8410751ba479744a67146fa18664bfc777e006713f9fe7c83cb`, FROZEN; `specs/SPEC-005.md` — `sha256:b2f34b3a4e25c710081ed0654a94d370bdb2dc4e045b7ac69f80957dccde24ac`, FROZEN (v2.0.0)
-- **Freeze rule:** v1.0.0 frozen on 2026-12-24 in `GATE-0010` (hash `sha256:9c1f058a6e79fc74ca7450f48070b0f07bf68e17ecb2ffa24829160e6a96034b`). Amended and refrozen as v2.0.0 on 2026-12-24 in `GATE-0011`; the frozen content hash is recorded in `RESULT-0011`. Any further change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Governing parent:** `specs/SPEC-000.md` — `sha256:cbf9cb3c9526fd6bad4ea4d395325c404faf45a9ad029ac1bee798925b929a28`, FROZEN (v2.1.0)
+- **Implementation dependencies:** `specs/SPEC-001.md` — `sha256:c513e5894a4ea9b573a8630dcf106a9b546cd18b5975b30e38ddd499c1691773`, FROZEN; `specs/SPEC-005.md` — `sha256:30765c9153042dc99d36c77ea5b9ec5e096357110d39620a2f6007f569b3170e`, FROZEN (v2.0.1)
+- **Freeze rule:** v1.0.0 frozen on 2026-12-24 in `GATE-0010` (hash `sha256:9c1f058a6e79fc74ca7450f48070b0f07bf68e17ecb2ffa24829160e6a96034b`). Amended and refrozen as v2.0.0 on 2026-12-24 in `GATE-0011`; the frozen content hash is recorded in `RESULT-0011`. Header dependency references were refreshed and refrozen on 2026-12-24 in `GATE-0012`; the frozen content hash is recorded in `RESULT-0012`. Any further change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN`, `MEASURED`, `PUBLISHED`, `UNVERIFIED` as defined in `SPEC-000`.
 - **Time unit:** one tick is one millisecond on authority, lease, and pipeline paths; network timeouts are Go `time.Duration` values and never feed deterministic decisions.

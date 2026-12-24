@@ -29,6 +29,7 @@ type EgressPipelineConfig struct {
 	Admission      *AdmissionController
 	Injector       EgressInjector
 	Sender         EgressSender
+	StreamSender   StreamingSender
 	Coordinator    *CheckpointCoordinator
 	Tick           TickSource
 	MaxIdempotency int
@@ -63,6 +64,9 @@ type PipelineRequest struct {
 	Envelope   []byte
 	LeaseToken []byte
 	Egress     *EgressRequest
+	// Stream carries a content-addressed large payload (SPEC-007 §3.6). When
+	// set, Egress may be nil and the request is routed through UseLeaseStream.
+	Stream *StreamEgressRequest
 }
 
 type PipelineResponse struct {
@@ -152,6 +156,12 @@ func PipelineRequestBytes(req *PipelineRequest) int {
 			n += len(h.Name) + len(h.Value)
 		}
 	}
+	if req.Stream != nil {
+		n += len(req.Stream.Host) + len(req.Stream.Path) + len(req.Stream.Body)
+		for _, h := range req.Stream.Headers {
+			n += len(h.Name) + len(h.Value)
+		}
+	}
 	return n
 }
 
@@ -169,6 +179,22 @@ func validatePipelineRequest(req *PipelineRequest) *Error {
 	}
 	if len(req.LeaseToken) != SecretLeaseSize {
 		return errCode(ErrSecretLeaseInvalid, "pipeline lease token length")
+	}
+	if req.Stream != nil {
+		if err := validateStreamRequest(req.Stream); err != nil {
+			return err
+		}
+		if req.Stream.WorkloadID != req.WorkloadID || req.Stream.SecretID != req.SecretID ||
+			req.Stream.IdempotencyKey != req.IdempotencyKey || req.Stream.RequestDigest != req.RequestDigest ||
+			!streamDigestBinds(req.Stream.BodyDigest, req.RequestDigest) {
+			return errCode(ErrEgressRequestInvalid, "pipeline stream binding mismatch")
+		}
+		if req.Egress != nil {
+			if req.Egress.Host != req.Stream.Host || req.Egress.Path != req.Stream.Path || req.Egress.Method != req.Stream.Method {
+				return errCode(ErrEgressRequestInvalid, "pipeline stream/egress mismatch")
+			}
+		}
+		return nil
 	}
 	if req.Egress == nil {
 		return errCode(ErrEgressRequestInvalid, "pipeline egress request missing")
@@ -321,7 +347,7 @@ func (p *EgressPipeline) Submit(req *PipelineRequest) (PipelineResponse, *Error)
 					return resp, err
 				}
 			}
-			result, err := p.cfg.Injector.UseLease(req.LeaseToken, req.Egress, p.cfg.Sender, nowTick)
+			result, err := p.applyEgress(req, nowTick)
 			if err != nil {
 				return resp, err
 			}
@@ -409,6 +435,25 @@ func (p *EgressPipeline) Submit(req *PipelineRequest) (PipelineResponse, *Error)
 	return resp, nil
 }
 
+func (p *EgressPipeline) applyEgress(req *PipelineRequest, nowTick uint64) (EgressResult, *Error) {
+	if req.Stream != nil {
+		si, ok := p.cfg.Injector.(StreamingEgressInjector)
+		if !ok {
+			return EgressResult{}, errCode(ErrUnsupportedSubstrate, "injector does not support streaming payloads")
+		}
+		var sender StreamingSender
+		if p.cfg.StreamSender != nil {
+			sender = p.cfg.StreamSender
+		} else if ss, ok := p.cfg.Sender.(StreamingSender); ok {
+			sender = ss
+		} else {
+			return EgressResult{}, errCode(ErrUnsupportedSubstrate, "sender does not support streaming payloads")
+		}
+		return si.UseLeaseStream(req.LeaseToken, req.Stream, sender, nowTick)
+	}
+	return p.cfg.Injector.UseLease(req.LeaseToken, req.Egress, p.cfg.Sender, nowTick)
+}
+
 type pipelineSink struct {
 	p          *EgressPipeline
 	req        *PipelineRequest
@@ -444,7 +489,7 @@ func (s *pipelineSink) Append(entryCBOR []byte) error {
 		s.p.failLocked(err)
 		return err
 	}
-	result, uerr := s.p.cfg.Injector.UseLease(s.req.LeaseToken, s.req.Egress, s.p.cfg.Sender, s.nowTick)
+	result, uerr := s.p.applyEgress(s.req, s.nowTick)
 	if uerr != nil {
 		s.err = uerr
 		s.rec.state = recordFailedClosed

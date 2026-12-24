@@ -78,7 +78,7 @@ func usage() {
   rail verify checkpoint --body F --bundle F --log-pub HEX --witness-pubs HEX[,HEX] [--json|--pretty]
   rail verify entry --entry F [--json|--pretty]
   rail platforms [--json]
-  rail selftest [--substrate unix|vsock|namespace|ebpf] [--require-i1] [--external-isolation] [--json]`)
+  rail selftest [--substrate unix|vsock|namespace|ebpf] [--require-i1] [--external-isolation] [--multi-node] [--json]`)
 }
 
 func emitJSON(v any) {
@@ -448,6 +448,7 @@ type selftestOutput struct {
 	ExternalIsolation  bool                 `json:"external_isolation"`
 	RequireI1          bool                 `json:"require_i1"`
 	I1Enforced         bool                 `json:"i1_enforced"`
+	MultiNodeVerified  bool                 `json:"multi_node_verified"`
 	Checks             []core.SelfTestCheck `json:"checks"`
 }
 
@@ -458,6 +459,7 @@ func runSelftest(args []string) int {
 	requireI1 := fs.Bool("require-i1", false, "require I1 boundary and external isolation")
 	external := fs.Bool("external-isolation", false, "declare external isolation boundary")
 	forceMemFail := fs.Bool("force-memory-lock-failure", false, "test-only forced memory lock failure")
+	multiNode := fs.Bool("multi-node", false, "run in-memory multi-node replication self-test")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	if ok, code := parse(fs, args); !ok {
 		return code
@@ -481,6 +483,17 @@ func runSelftest(args []string) int {
 		I4Verified: report.I4Verified, MemoryLocked: report.MemoryLocked,
 		ExternalIsolation: *external, RequireI1: *requireI1, Checks: report.Checks,
 	}
+	if *multiNode {
+		mnChecks, mnOK := runMultiNodeSelftest()
+		out.Checks = append(out.Checks, mnChecks...)
+		out.MultiNodeVerified = mnOK
+		if !mnOK && out.Passed {
+			out.Passed = false
+			if out.Error == "" {
+				out.Error = "MULTI_NODE_SELFTEST_FAILED: multi-node replication check failed"
+			}
+		}
+	}
 	code := exitOK
 	if serr != nil {
 		out.Passed = false
@@ -503,12 +516,15 @@ func runSelftest(args []string) int {
 		out.Error = err.Code + ": " + err.Detail
 		code = exitVerify
 	}
+	if *multiNode && !out.MultiNodeVerified && code == exitOK {
+		code = exitVerify
+	}
 	if *jsonOut {
 		emitJSON(out)
 	} else {
-		fmt.Printf("substrate=%s passed=%v duration_ticks=%d i1_boundary_verified=%v i4_verified=%v memory_locked=%v external_isolation=%v i1_enforced=%v\n",
+		fmt.Printf("substrate=%s passed=%v duration_ticks=%d i1_boundary_verified=%v i4_verified=%v memory_locked=%v external_isolation=%v i1_enforced=%v multi_node_verified=%v\n",
 			out.Substrate, out.Passed, out.DurationTicks, out.I1BoundaryVerified, out.I4Verified,
-			out.MemoryLocked, out.ExternalIsolation, out.I1Enforced)
+			out.MemoryLocked, out.ExternalIsolation, out.I1Enforced, out.MultiNodeVerified)
 		for _, c := range out.Checks {
 			fmt.Printf("  %-24s passed=%v %s\n", sanitizeTerminal(c.Name), c.Passed, sanitizeTerminal(c.Detail))
 		}

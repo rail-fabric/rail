@@ -1,0 +1,496 @@
+// SPDX-FileCopyrightText: 2026 Rail Contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package core
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// MCP 2026-07-28 stateless Streamable HTTP gateway (SPEC-007 §3.10).
+//
+// The gateway accepts JSON-RPC 2.0 `tools/call` requests with the required
+// `Mcp-Method: tools/call` and `Mcp-Name: <tool>` headers, maps each call to a
+// canonical ActionEnvelope plus a capability-pinned single-use secret lease,
+// and executes it through the EgressPipeline. No session state is kept.
+
+// MCPProtocolVersion is the stateless MCP specification revision implemented
+// by the gateway.
+const MCPProtocolVersion = "2026-07-28"
+
+// MCPMaxRequestBytes bounds inbound JSON-RPC bodies. It accommodates a
+// maximum-size streaming tool payload plus JSON-RPC framing.
+const MCPMaxRequestBytes = MaxStreamBodyBytes + (1 << 20)
+
+// AgentEgressConfig carries the identity and custody binding shared by the
+// MCP gateway and the HTTP(S) proxy.
+type AgentEgressConfig struct {
+	Pipeline       *EgressPipeline
+	Custodian      *Custodian
+	Attestation    *AttestationResult
+	WorkloadID     [16]byte
+	FencingToken   uint64
+	PolicyEpoch    uint64
+	AuthorityEpoch uint64
+	Tick           TickSource
+	// Policy optionally binds RAILPOL2 destination constraints
+	// (method/path/body limits) to every agent egress call.
+	Policy *Snapshot
+}
+
+func (c *AgentEgressConfig) validate() *Error {
+	if c == nil || c.Pipeline == nil || c.Custodian == nil || c.Attestation == nil || c.Tick == nil {
+		return errCode(ErrInvalidArgument, "agent egress config")
+	}
+	if isZero16(c.WorkloadID) || c.FencingToken == 0 || c.PolicyEpoch == 0 || c.AuthorityEpoch == 0 {
+		return errCode(ErrInvalidArgument, "agent egress identity")
+	}
+	return nil
+}
+
+// envelopePayloadForBody returns the envelope payload (bounded to 3952 bytes)
+// and the RequestDigest binding it. Large bodies are represented by their
+// SHA-256 digest inside the envelope while the full body travels in the
+// content-addressed egress/stream frame.
+func envelopePayloadForBody(body []byte) ([]byte, [32]byte) {
+	if len(body) <= MaxPayloadSize {
+		return body, sha256.Sum256(body)
+	}
+	d := sha256.Sum256(body)
+	payload := make([]byte, 32)
+	copy(payload, d[:])
+	return payload, sha256.Sum256(payload)
+}
+
+func egressHeadersCanonical(h []EgressHeader) []EgressHeader {
+	out := append([]EgressHeader(nil), h...)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Value < out[j].Value
+	})
+	return out
+}
+
+// executeEgress runs one tool/proxy call through lease issuance, envelope
+// binding, policy-independent capability enforcement, WAL durability, and
+// JIT egress injection.
+func (c *AgentEgressConfig) executeEgress(secretID [16]byte, resourceID uint64, method uint8, host string, port uint16, path string, headers []EgressHeader, body []byte, idemKey [16]byte, class IdempotencyClass) (EgressResult, *Error) {
+	var out EgressResult
+	if err := c.validate(); err != nil {
+		return out, err
+	}
+	if isZero16(secretID) || isZero16(idemKey) || host == "" || path == "" {
+		return out, errCode(ErrInvalidArgument, "egress call arguments")
+	}
+	if len(body) > MaxStreamBodyBytes {
+		return out, errCode(ErrEgressRequestInvalid, "agent egress body too large")
+	}
+	if c.Policy != nil {
+		if code := CheckRuleConstraints(c.Policy, resourceID, method, path, len(body)); code != ReasonOK {
+			if code == ReasonResourceNotAllowed {
+				return out, errCode(ErrCapabilityDenied, "policy resource not allowed")
+			}
+			return out, errCode(ErrCapabilityDenied, "policy rule constraint")
+		}
+	}
+	if port == 0 {
+		port = 443
+	}
+	nowTick := c.Tick.NowTick()
+	canonHeaders := egressHeadersCanonical(headers)
+	payload, digest := envelopePayloadForBody(body)
+	env, berr := BuildEnvelope(OpcodeAuthorizeRead, 0, c.PolicyEpoch, 0, 1, 0, c.WorkloadID, resourceID, idemKey, payload)
+	if berr != nil {
+		return out, berr
+	}
+	actionDigest := ActionDigest(env)
+	bodyDigest := sha256.Sum256(body)
+	req := &EgressRequest{
+		Method:         method,
+		Scheme:         1,
+		Host:           host,
+		Port:           port,
+		Path:           path,
+		Headers:        canonHeaders,
+		Body:           body,
+		WorkloadID:     c.WorkloadID,
+		SecretID:       secretID,
+		IdempotencyKey: idemKey,
+		RequestDigest:  digest,
+	}
+	leaseReq := LeaseRequest{
+		WorkloadID: c.WorkloadID, SecretID: secretID, RequestDigest: digest,
+		IdempotencyKey: idemKey, FencingToken: c.FencingToken,
+		PolicyEpoch: c.PolicyEpoch, AuthorityEpoch: c.AuthorityEpoch,
+	}
+	token, lerr := c.Custodian.IssueLease(c.Attestation, leaseReq, nowTick)
+	if lerr != nil {
+		return out, lerr
+	}
+	decisionDigest := sha256.Sum256(append(append([]byte("RAIL-AGENT-DECISION-V1"), actionDigest[:]...), digest[:]...))
+	policyHash := sha256.Sum256([]byte("RAIL-AGENT-POLICY-V1" + strconv.FormatUint(resourceID, 10)))
+	preq := &PipelineRequest{
+		WorkloadID:       c.WorkloadID,
+		SecretID:         secretID,
+		IdempotencyKey:   idemKey,
+		RequestDigest:    digest,
+		ActionDigest:     actionDigest,
+		DecisionDigest:   decisionDigest,
+		PolicyHash:       policyHash,
+		FencingToken:     c.FencingToken,
+		PolicyEpoch:      c.PolicyEpoch,
+		AuthorityEpoch:   c.AuthorityEpoch,
+		IdempotencyClass: class,
+		Envelope:         env,
+		LeaseToken:       token,
+	}
+	if len(body) > EgressMaxBodyLen {
+		// Bodies above the 64 KiB egress frame ceiling travel through the
+		// content-addressed streaming path; the envelope carries only the
+		// 32-byte body digest.
+		sreq := &StreamEgressRequest{EgressRequest: *req, BodyDigest: bodyDigest}
+		sreq.Body = body
+		sreq.RequestDigest = digest
+		if serr := validateStreamRequest(sreq); serr != nil {
+			return out, serr
+		}
+		preq.Stream = sreq
+	} else {
+		preq.Egress = req
+	}
+	resp, perr := c.Pipeline.Submit(preq)
+	if perr != nil {
+		return out, perr
+	}
+	return resp.Egress, nil
+}
+
+// MCPToolBinding maps one MCP tool name to a policy resource and egress
+// target. Arguments are canonical JSON encoded as the request body and pinned
+// by the tool's optional ArgumentsSchema.
+type MCPToolBinding struct {
+	Name             string
+	ResourceID       uint64
+	Host             string
+	Port             uint16
+	Method           uint8
+	Path             string
+	SecretID         [16]byte
+	IdempotencyClass IdempotencyClass
+	ArgumentsSchema  *CapabilitySchema
+}
+
+// MCPGatewayConfig configures the stateless MCP gateway.
+type MCPGatewayConfig struct {
+	Agent        AgentEgressConfig
+	Tools        []MCPToolBinding
+	MaxRequest   int
+	AllowAnyTool bool
+}
+
+// MCPGateway serves stateless MCP tools/call requests.
+type MCPGateway struct {
+	cfg   MCPGatewayConfig
+	tools map[string]MCPToolBinding
+}
+
+// NewMCPGateway validates configuration.
+func NewMCPGateway(cfg MCPGatewayConfig) (*MCPGateway, *Error) {
+	if err := cfg.Agent.validate(); err != nil {
+		return nil, err
+	}
+	if len(cfg.Tools) == 0 {
+		return nil, errCode(ErrInvalidArgument, "mcp gateway requires tools")
+	}
+	if cfg.MaxRequest == 0 {
+		cfg.MaxRequest = MCPMaxRequestBytes
+	}
+	if cfg.MaxRequest < 256 || cfg.MaxRequest > MCPMaxRequestBytes {
+		return nil, errCode(ErrInvalidArgument, "mcp gateway request bound")
+	}
+	g := &MCPGateway{cfg: cfg, tools: map[string]MCPToolBinding{}}
+	for _, t := range cfg.Tools {
+		if t.Name == "" || len(t.Name) > 128 || strings.ContainsAny(t.Name, " \t\r\n") {
+			return nil, errCode(ErrInvalidArgument, "mcp tool name")
+		}
+		if _, dup := g.tools[t.Name]; dup {
+			return nil, errCode(ErrInvalidArgument, "duplicate mcp tool")
+		}
+		if t.ResourceID == 0 || t.Host == "" || t.Path == "" || t.Method < EgressMethodGET || t.Method > EgressMethodDELETE || isZero16(t.SecretID) {
+			return nil, errCode(ErrInvalidArgument, "mcp tool binding")
+		}
+		g.tools[t.Name] = t
+	}
+	return g, nil
+}
+
+// MCPRequest is the parsed JSON-RPC request after header validation.
+type MCPRequest struct {
+	ID      json.RawMessage
+	Method  string
+	Tool    string
+	Args    []byte
+	IdemKey [16]byte
+	HasIdem bool
+}
+
+// MCPResponse is a JSON-RPC response.
+type MCPResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *MCPError       `json:"error,omitempty"`
+}
+
+// MCPError is a JSON-RPC error object.
+type MCPError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    string `json:"data,omitempty"`
+}
+
+// canonicalJSON encodes a parsed JSON value with sorted object keys and no
+// insignificant whitespace.
+func canonicalJSON(v any) []byte {
+	var b bytes.Buffer
+	writeCanonicalJSON(&b, v)
+	return b.Bytes()
+}
+
+func writeCanonicalJSON(b *bytes.Buffer, v any) {
+	switch tv := v.(type) {
+	case nil:
+		b.WriteString("null")
+	case bool:
+		if tv {
+			b.WriteString("true")
+		} else {
+			b.WriteString("false")
+		}
+	case string:
+		enc, _ := json.Marshal(tv)
+		b.Write(enc)
+	case json.Number:
+		b.WriteString(string(tv))
+	case []any:
+		b.WriteByte('[')
+		for i, item := range tv {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeCanonicalJSON(b, item)
+		}
+		b.WriteByte(']')
+	case map[string]any:
+		keys := make([]string, 0, len(tv))
+		for k := range tv {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		b.WriteByte('{')
+		for i, k := range keys {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeCanonicalJSON(b, k)
+			b.WriteByte(':')
+			writeCanonicalJSON(b, tv[k])
+		}
+		b.WriteByte('}')
+	default:
+		b.WriteString("null")
+	}
+}
+
+func mcpHeader(r *http.Request, name string) string {
+	return strings.TrimSpace(r.Header.Get(name))
+}
+
+// ServeHTTP implements the stateless Streamable HTTP endpoint. All requests
+// are POST /mcp (any path is accepted for compatibility with mount points).
+func (g *MCPGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if r.Header.Get("Mcp-Session-Id") != "" {
+		g.writeError(w, nil, -32600, "MCP sessions are not supported (stateless 2026-07-28)")
+		return
+	}
+	if pv := strings.TrimSpace(r.Header.Get("MCP-Protocol-Version")); pv != "" && pv != MCPProtocolVersion {
+		g.writeError(w, nil, -32600, "unsupported MCP protocol version")
+		return
+	}
+	limited := io.LimitReader(r.Body, int64(g.cfg.MaxRequest)+1)
+	body, err := io.ReadAll(limited)
+	if err != nil || len(body) > g.cfg.MaxRequest {
+		g.writeError(w, nil, -32600, "request body too large")
+		return
+	}
+	req, perr := g.ParseRequest(r.Header, body)
+	if perr != nil {
+		g.writeError(w, nil, -32600, perr.Detail)
+		return
+	}
+	resp := g.ExecuteRequest(req, g.cfg.Agent.Tick.NowTick())
+	g.writeJSON(w, resp)
+}
+
+// ParseRequest validates the MCP headers and JSON-RPC body.
+func (g *MCPGateway) ParseRequest(h http.Header, body []byte) (*MCPRequest, *Error) {
+	if len(body) == 0 || len(body) > g.cfg.MaxRequest {
+		return nil, errCode(ErrMalformed, "mcp request length")
+	}
+	methodHeader := strings.TrimSpace(h.Get("Mcp-Method"))
+	nameHeader := strings.TrimSpace(h.Get("Mcp-Name"))
+	if methodHeader != "tools/call" {
+		return nil, errCode(ErrMalformed, "Mcp-Method header must be tools/call")
+	}
+	if nameHeader == "" || len(nameHeader) > 128 {
+		return nil, errCode(ErrMalformed, "Mcp-Name header required")
+	}
+	val, jerr := parseStrictJSON(body)
+	if jerr != nil {
+		return nil, errCode(ErrMalformed, "mcp request is not strict json")
+	}
+	obj, ok := val.(map[string]any)
+	if !ok {
+		return nil, errCode(ErrMalformed, "mcp request must be an object")
+	}
+	if jv, ok := obj["jsonrpc"].(string); !ok || jv != "2.0" {
+		return nil, errCode(ErrMalformed, "mcp jsonrpc version")
+	}
+	mv, ok := obj["method"].(string)
+	if !ok || mv != "tools/call" || mv != methodHeader {
+		return nil, errCode(ErrMalformed, "mcp method mismatch")
+	}
+	idRaw, hasID := obj["id"]
+	if !hasID {
+		return nil, errCode(ErrMalformed, "mcp request id required")
+	}
+	var id json.RawMessage
+	switch idRaw.(type) {
+	case string, json.Number, nil:
+		b, _ := json.Marshal(idRaw)
+		id = json.RawMessage(b)
+	default:
+		return nil, errCode(ErrMalformed, "mcp request id type")
+	}
+	params, ok := obj["params"].(map[string]any)
+	if !ok {
+		return nil, errCode(ErrMalformed, "mcp params must be an object")
+	}
+	name, ok := params["name"].(string)
+	if !ok || name == "" || name != nameHeader {
+		return nil, errCode(ErrMalformed, "Mcp-Name header mismatch")
+	}
+	if _, ok := g.tools[name]; !ok {
+		return nil, errCode(ErrMalformed, "unknown mcp tool")
+	}
+	argsVal, hasArgs := params["arguments"]
+	if !hasArgs || argsVal == nil {
+		argsVal = map[string]any{}
+	}
+	if _, ok := argsVal.(map[string]any); !ok {
+		return nil, errCode(ErrMalformed, "mcp arguments must be an object")
+	}
+	out := &MCPRequest{ID: id, Method: mv, Tool: name, Args: canonicalJSON(argsVal)}
+	if k, ok := decodeIdempotencyHeader(h.Get("Idempotency-Key")); ok {
+		out.IdemKey = k
+		out.HasIdem = true
+	}
+	return out, nil
+}
+
+// ExecuteRequest dispatches a validated tools/call request through Rail.
+func (g *MCPGateway) ExecuteRequest(req *MCPRequest, nowTick uint64) MCPResponse {
+	resp := MCPResponse{JSONRPC: "2.0"}
+	if req == nil {
+		resp.ID = json.RawMessage("null")
+		resp.Error = &MCPError{Code: -32600, Message: "invalid request"}
+		return resp
+	}
+	resp.ID = req.ID
+	t, ok := g.tools[req.Tool]
+	if !ok {
+		resp.Error = &MCPError{Code: -32602, Message: "unknown tool"}
+		return resp
+	}
+	if t.ArgumentsSchema != nil {
+		if serr := t.ArgumentsSchema.ValidateBody(req.Args); serr != nil {
+			resp.Error = &MCPError{Code: -32003, Message: "arguments rejected", Data: serr.Code}
+			return resp
+		}
+	}
+	idemKey := req.IdemKey
+	if !req.HasIdem {
+		idemInput := append([]byte("RAIL-MCP-IDEM-V1"+req.Tool), req.Args...)
+		idemInput = append(idemInput, req.ID...)
+		idemSum := sha256.Sum256(idemInput)
+		copy(idemKey[:], idemSum[0:16])
+		if idemKey == ([16]byte{}) {
+			idemKey[0] = 1
+		}
+	}
+	result, eerr := g.cfg.Agent.executeEgress(t.SecretID, t.ResourceID, t.Method, t.Host, t.Port, t.Path,
+		[]EgressHeader{{Name: "content-type", Value: "application/json"}}, req.Args, idemKey, t.IdempotencyClass)
+	if eerr != nil {
+		resp.Error = &MCPError{Code: -32000, Message: "rail denied request", Data: eerr.Code}
+		return resp
+	}
+	resp.Result = map[string]any{
+		"content": []any{map[string]any{
+			"type": "text",
+			"text": string(result.Body),
+		}},
+		"isError": false,
+	}
+	return resp
+}
+
+func (g *MCPGateway) writeJSON(w http.ResponseWriter, resp MCPResponse) {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(resp)
+}
+
+func (g *MCPGateway) writeError(w http.ResponseWriter, id json.RawMessage, code int, msg string) {
+	if len(id) == 0 {
+		id = json.RawMessage("null")
+	}
+	g.writeJSON(w, MCPResponse{JSONRPC: "2.0", ID: id, Error: &MCPError{Code: code, Message: msg}})
+}
+
+// decodeIdempotencyHeader parses an optional Idempotency-Key header (hex or
+// arbitrary token) into a 16-byte key.
+func decodeIdempotencyHeader(v string) ([16]byte, bool) {
+	var out [16]byte
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return out, false
+	}
+	if len(v) == 32 {
+		if b, err := hex.DecodeString(v); err == nil && len(b) == 16 {
+			copy(out[:], b)
+			return out, true
+		}
+	}
+	sum := sha256.Sum256([]byte("RAIL-IDEM-HEADER-V1" + v))
+	copy(out[:], sum[0:16])
+	if out == ([16]byte{}) {
+		out[0] = 1
+	}
+	return out, true
+}

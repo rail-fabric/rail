@@ -95,7 +95,7 @@ pub fn encode_receipt_entry(e: &ReceiptEntry) -> Result<Vec<u8>, SdkError> {
     if e.sequence == 0 || e.sequence > i64::MAX as u64 {
         return Err(SdkError::new("MALFORMED", "receipt sequence out of range"));
     }
-    if e.outcome_code > 4 {
+    if e.outcome_code > 5 {
         return Err(SdkError::new("MALFORMED", "receipt outcome out of range"));
     }
     let mut out = Vec::with_capacity(RECEIPT_ENTRY_MAX_BYTES);
@@ -147,7 +147,7 @@ pub fn decode_receipt_entry(b: &[u8]) -> Result<ReceiptEntry, SdkError> {
     let idempotency_key = fixed::<16>(d.bstr(16).map_err(|_| receipt_err("idempotency key"))?)?;
     let authority_epoch = d.uint().map_err(|_| receipt_err("authority epoch"))?;
     let outcome = d.uint().map_err(|_| receipt_err("outcome"))?;
-    if outcome > 4 {
+    if outcome > 5 {
         return Err(receipt_err("outcome range"));
     }
     d.finish().map_err(|_| receipt_err("trailing bytes"))?;

@@ -45,12 +45,12 @@ func Decide(env []byte, snap *Snapshot, out *DecisionResponse) ReasonCode {
 		out.SetReason(ReasonSequenceReplay)
 		return ReasonSequenceReplay
 	}
-	ri := snap.findRule(req.ResourceID)
-	if ri < 0 {
+	ruleVal, spentMinor, rateUsed, found := snap.lookupRule(req.ResourceID)
+	if !found {
 		out.SetReason(ReasonResourceNotAllowed)
 		return ReasonResourceNotAllowed
 	}
-	rule := &snap.Rules[ri]
+	rule := &ruleVal
 	bit := uint16(1) << (req.Opcode - 1)
 	if rule.AllowedOps&bit == 0 || snap.DefaultAllowedOps&bit == 0 {
 		out.SetReason(ReasonResourceNotAllowed)
@@ -66,11 +66,11 @@ func Decide(env []byte, snap *Snapshot, out *DecisionResponse) ReasonCode {
 		out.SetReason(ReasonAmountInvalid)
 		return ReasonAmountInvalid
 	}
-	if rule.SpentMinor > rule.SpendLimitMinor || req.AmountMinor > rule.SpendLimitMinor-rule.SpentMinor {
+	if spentMinor > rule.SpendLimitMinor || req.AmountMinor > rule.SpendLimitMinor-spentMinor {
 		out.SetReason(ReasonSpendLimit)
 		return ReasonSpendLimit
 	}
-	if rule.RateLimit != 0 && rule.RateUsed >= rule.RateLimit {
+	if rule.RateLimit != 0 && rateUsed >= rule.RateLimit {
 		out.SetReason(ReasonRateLimit)
 		return ReasonRateLimit
 	}

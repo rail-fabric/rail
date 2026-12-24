@@ -2,11 +2,11 @@
 
 - **Spec ID:** SPEC-003
 - **Status:** FROZEN
-- **Version:** 2.0.0
+- **Version:** 2.0.1
 - **Date:** 2026-12-24
-- **Governing parent:** `specs/SPEC-000.md` — `sha256:e388747b0b1f079e2da9c5fe34d5586c896d75c505b640e17328f0bed7c07464`, FROZEN (v2.0.0)
-- **Implementation dependency:** `specs/SPEC-002.md` — `sha256:fa6006929c5e922c056b0c78f0d32ef35862bfb2dbd8ffa578a8905009e693a1`, FROZEN (v2.0.0)
-- **Freeze rule:** v1.0.0 frozen on 2026-12-24 in `GATE-0007` (hash `sha256:430a0b9e85dedb994c13fe0995fd0bba32a3d3f4452a50eee4afe4c870abe3f5`). Amended and refrozen as v2.0.0 on 2026-12-24 in `GATE-0011`; the frozen content hash is recorded in `RESULT-0011`. Any further change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Governing parent:** `specs/SPEC-000.md` — `sha256:cbf9cb3c9526fd6bad4ea4d395325c404faf45a9ad029ac1bee798925b929a28`, FROZEN (v2.1.0)
+- **Implementation dependency:** `specs/SPEC-002.md` — `sha256:87c0284767813a228571a6179f73faf80530acbe57dde76a1b9fc92ad827c2e5`, FROZEN (v2.1.0)
+- **Freeze rule:** v1.0.0 frozen on 2026-12-24 in `GATE-0007` (hash `sha256:430a0b9e85dedb994c13fe0995fd0bba32a3d3f4452a50eee4afe4c870abe3f5`). Amended and refrozen as v2.0.0 on 2026-12-24 in `GATE-0011`; the frozen content hash is recorded in `RESULT-0011`. Header dependency references were refreshed and refrozen on 2026-12-24 in `GATE-0012`; the frozen content hash is recorded in `RESULT-0012`. Any further change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN`, `MEASURED`, `PUBLISHED`, `UNVERIFIED` as defined in `SPEC-000`.
 - **Time unit:** one tick is one millisecond. Ticks are supplied by an injected `TickSource` and are never read from wall-clock APIs on decision or authorization paths.

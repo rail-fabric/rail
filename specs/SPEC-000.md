@@ -2,12 +2,33 @@
 
 - **Spec ID:** SPEC-000
 - **Status:** FROZEN
-- **Version:** 2.0.0
+- **Version:** 2.1.0
 - **Date:** 2026-12-24
 - **Governing parent:** NONE (initial specification)
-- **Freeze rule:** v1.0.0 frozen on 2026-12-23 under GATE-0002 (hash `sha256:fb891f68b72d9df11feb3cd82226cd539058010fa401ae5e47c34ee27c37d761`). Amended and refrozen as v2.0.0 on 2026-12-24 under GATE-0011; the frozen content hash is recorded in RESULT-0011. Any further change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Freeze rule:** v1.0.0 frozen on 2026-12-23 under GATE-0002 (hash `sha256:fb891f68b72d9df11feb3cd82226cd539058010fa401ae5e47c34ee27c37d761`). Amended and refrozen as v2.0.0 on 2026-12-24 under GATE-0011; amended and refrozen as v2.1.0 on 2026-12-24 under GATE-0012. The frozen content hash is recorded in RESULT-0012. Any further change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN` (machine-checked with assumptions listed), `MEASURED` (reproduced with command and environment), `PUBLISHED` (cited source, not reproduced), `UNVERIFIED` (reasoning or design target, not yet demonstrated). Budgets in §3 and scores in Appendix A are `UNVERIFIED` until Gate 4 evidence exists.
+
+## 0B. Version 2.1.0 amendment (2026-12-24)
+
+This section is normative and supersedes earlier sections on conflict. It
+extends the v2.0.0 amendment for the GATE-0012 whole-repo completion:
+
+- **Outcome code 5 (`EPOCH_CONFIG_CHANGE`).** Receipt entries accept
+  `outcome_code` in `0..5`. Code `5` marks an in-log witness-set / quorum
+  configuration entry emitted by `ReceiptLog.RotateWitnesses` (SPEC-007 §3.8).
+  Its `action_digest` is `SHA-256("RAIL-EPOCH-CONFIG-CHANGE-V1" || new_witness_keys_hash)`
+  and its `fencing_token` is the new witness epoch. It is not produced by
+  egress requests. All decoders MUST accept `0..5` and reject values > 5.
+- **Content-addressed streaming payloads.** `ActionEnvelope` v1 remains
+  ≤4,096 bytes; bodies above the 65,536-byte egress frame ceiling are bound by
+  `BodyDigest = SHA-256(body)` in a `RAILSTR1` frame (SPEC-007 §3.6). The
+  decision kernel never reads the body. The envelope payload for a streamed
+  body is the 32-byte `BodyDigest`, so `RequestDigest = SHA-256(BodyDigest)`;
+  small bodies keep `RequestDigest = SHA-256(body)`.
+- **Checkpoint bodies.** A checkpoint body is a deterministic CBOR array of
+  5 elements (epoch 1) or 6 elements where the sixth element is the witness
+  epoch (`uint >= 2`) added by witness rotation; both forms verify offline.
 
 ## 0A. Version 2.0.0 amendment (2026-12-24)
 
@@ -426,10 +447,10 @@ A receipt entry is a deterministic CBOR array of exactly 10 items:
   fencing_token: uint(0..2^64-1),
   idempotency_key: bstr(16),
   authority_epoch: uint,
-  outcome_code: uint(0..4) ]
+  outcome_code: uint(0..5) ]
 ```
 
-`outcome_code`: 0 = COMMITTED, 1 = APPLIED, 2 = FAILED, 3 = EXPIRED, 4 = ABORTED. The leaf hash is SHA-256(0x00 || CBOR bytes). The tree root, inclusion proofs, and consistency proofs follow RFC 9162 §2.1. The receipt is a COSE_Sign1 (RFC 9052) with protected `alg` and `vds = 1` (`RFC9162_SHA256`), inclusion proof under `vdp` key `-1`, and detached root payload, matching RFC 9942. The v1 signature algorithm is Ed25519 (`alg = -8`); ML-DSA-65 may be added only with its IANA-registered COSE identifier and a dual-signature transition period.
+`outcome_code`: 0 = COMMITTED, 1 = APPLIED, 2 = FAILED, 3 = EXPIRED, 4 = ABORTED, 5 = EPOCH_CONFIG_CHANGE (witness configuration entry, §0B). The leaf hash is SHA-256(0x00 || CBOR bytes). The tree root, inclusion proofs, and consistency proofs follow RFC 9162 §2.1. The receipt is a COSE_Sign1 (RFC 9052) with protected `alg` and `vds = 1` (`RFC9162_SHA256`), inclusion proof under `vdp` key `-1`, and detached root payload, matching RFC 9942. The v1 signature algorithm is Ed25519 (`alg = -8`); ML-DSA-65 may be added only with its IANA-registered COSE identifier and a dual-signature transition period.
 
 A checkpoint is a COSE_Sign1 over deterministic CBOR:
 

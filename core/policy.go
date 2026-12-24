@@ -52,11 +52,18 @@ type CompiledPolicy struct {
 	DefaultAllowedOps uint16
 	RuleCount         int
 	Rules             [MaxPolicyRules]PolicyRule
-	Hash              [32]byte
+	// V2 is non-nil when the policy was parsed from a RAILPOL2 arena
+	// (SPEC-007 §3.5). Rules2 holds up to MaxPolicy2Rules entries.
+	V2   *CompiledPolicy2
+	Hash [32]byte
 }
 
-// PolicyHash returns SHA-256("RAIL-POLICY-V1" || policy bytes).
+// PolicyHash returns SHA-256("RAIL-POLICY-V1" || policy bytes), or the
+// RAILPOL2 domain-separated hash for RAILPOL2 arenas.
 func PolicyHash(b []byte) [32]byte {
+	if len(b) >= 8 && string(b[0:8]) == "RAILPOL2" {
+		return Policy2Hash(b)
+	}
 	var buf [len(policyPrefixStr) + MaxPolicyBytes]byte
 	if len(b) <= MaxPolicyBytes {
 		n := copy(buf[:], policyPrefix)
@@ -73,6 +80,23 @@ func PolicyHash(b []byte) [32]byte {
 
 // ParsePolicy strictly validates canonical compiled policy bytes.
 func ParsePolicy(b []byte) (*CompiledPolicy, *Error) {
+	if len(b) >= 8 && string(b[0:8]) == "RAILPOL2" {
+		p2, err := ParsePolicy2(b)
+		if err != nil {
+			return nil, err
+		}
+		return &CompiledPolicy{
+			PolicyEpoch:       p2.PolicyEpoch,
+			AuthorityEpoch:    p2.AuthorityEpoch,
+			MinPolicyEpoch:    p2.MinPolicyEpoch,
+			LeaseTTL:          p2.LeaseTTL,
+			MaxEscrowTicks:    p2.MaxEscrowTicks,
+			DefaultAllowedOps: p2.DefaultAllowedOps,
+			RuleCount:         p2.RuleCount,
+			V2:                p2,
+			Hash:              p2.Hash,
+		}, nil
+	}
 	if len(b) > PolicyHardCapBytes {
 		return nil, errCode(ErrResourceExhausted, "policy exceeds 64 KiB cap")
 	}
@@ -231,9 +255,12 @@ type Snapshot struct {
 	DefaultAllowedOps uint16
 	RuleCount         int
 	Rules             [MaxPolicyRules]SnapshotRule
-	WorkloadCount     int
-	Workloads         [MaxWorkloads]WorkloadState
-	PolicyHash        [32]byte
+	// Rules2 is the immutable RAILPOL2 table when the snapshot was built from
+	// a RAILPOL2 policy; Rules is then unused (SPEC-007 §3.5).
+	Rules2        *Policy2Table
+	WorkloadCount int
+	Workloads     [MaxWorkloads]WorkloadState
+	PolicyHash    [32]byte
 }
 
 // NewSnapshot builds the initial immutable snapshot for a compiled policy.
@@ -249,6 +276,10 @@ func NewSnapshot(p *CompiledPolicy, currentTick uint64) *Snapshot {
 		DefaultAllowedOps: p.DefaultAllowedOps,
 		RuleCount:         p.RuleCount,
 		PolicyHash:        p.Hash,
+	}
+	if p.V2 != nil {
+		s.Rules2 = &Policy2Table{Rules: p.V2.Rules, Usage: map[uint64]Policy2Usage{}, Hash: p.V2.Hash}
+		return s
 	}
 	for i := 0; i < p.RuleCount; i++ {
 		s.Rules[i].PolicyRule = p.Rules[i]
@@ -272,6 +303,24 @@ func (s *Snapshot) findRule(resourceID uint64) int {
 		}
 	}
 	return -1
+}
+
+// lookupRule returns the effective rule and accounting state for resourceID
+// without allocating.
+func (s *Snapshot) lookupRule(resourceID uint64) (rule PolicyRule, spent int64, rateUsed uint64, ok bool) {
+	if s.Rules2 != nil {
+		idx := lookupRule2(s.Rules2.Rules, resourceID)
+		if idx < 0 {
+			return PolicyRule{}, 0, 0, false
+		}
+		u := s.Rules2.Usage[resourceID]
+		return s.Rules2.Rules[idx].PolicyRule, u.SpentMinor, u.RateUsed, true
+	}
+	idx := s.findRule(resourceID)
+	if idx < 0 {
+		return PolicyRule{}, 0, 0, false
+	}
+	return s.Rules[idx].PolicyRule, s.Rules[idx].SpentMinor, s.Rules[idx].RateUsed, true
 }
 
 func (s *Snapshot) findWorkload(workloadID [16]byte) int {

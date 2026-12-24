@@ -2,11 +2,11 @@
 
 - **Spec ID:** SPEC-004
 - **Status:** FROZEN
-- **Version:** 1.0.0
+- **Version:** 1.0.1
 - **Date:** 2026-12-24
-- **Governing parent:** `specs/SPEC-000.md` — `sha256:fb891f68b72d9df11feb3cd82226cd539058010fa401ae5e47c34ee27c37d761`, FROZEN
-- **Implementation dependencies:** `specs/SPEC-001.md` — `sha256:fea37af27aeac8410751ba479744a67146fa18664bfc777e006713f9fe7c83cb`, FROZEN; `specs/SPEC-003.md` — `sha256:430a0b9e85dedb994c13fe0995fd0bba32a3d3f4452a50eee4afe4c870abe3f5`, FROZEN
-- **Freeze rule:** Frozen on 2026-12-24 in `GATE-0008`; the frozen content hash is recorded in `RESULT-0008`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Governing parent:** `specs/SPEC-000.md` — `sha256:cbf9cb3c9526fd6bad4ea4d395325c404faf45a9ad029ac1bee798925b929a28`, FROZEN
+- **Implementation dependencies:** `specs/SPEC-001.md` — `sha256:c513e5894a4ea9b573a8630dcf106a9b546cd18b5975b30e38ddd499c1691773`, FROZEN; `specs/SPEC-003.md` — `sha256:a6cd9b0ff8499698b461ed950350fda49cebfc11e7b4e22ffc73d7e0ebbfcb95`, FROZEN
+- **Freeze rule:** Frozen on 2026-12-24 in `GATE-0008`; the frozen content hash is recorded in `RESULT-0008`. Header dependency references were refreshed and refrozen on 2026-12-24 in `GATE-0012`; the frozen content hash is recorded in `RESULT-0012`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Legal review notice:** The license matrix, `CLA.md`, `DCO.txt`, `NOTICE`, and contribution terms in this specification are engineering-enforced policy, not legal advice. A qualified open-source counsel MUST review the legal texts before any public release, repository publication, or commercial licensing offer. No live registry publication or external push is performed by this change.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN`, `MEASURED`, `PUBLISHED`, `UNVERIFIED` as defined in `SPEC-000`.

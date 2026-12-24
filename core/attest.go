@@ -165,6 +165,11 @@ type AttestationVerifierConfig struct {
 	// verifiers MUST leave it zero (SoftwareDev); hardware providers set
 	// AttestationLevelHardware.
 	Level AttestationLevel
+	// Providers registers concrete hardware attestation providers
+	// (SPEC-007 §3.2). When non-empty, TrustedKeys and
+	// ReferenceMeasurements may be empty; provider results are still
+	// checked against ReferenceMeasurements when provided.
+	Providers []AttestationProvider
 }
 
 type challengeRecord struct {
@@ -182,10 +187,11 @@ type AttestationVerifier struct {
 	maxFreshness  uint64
 	maxChallenges int
 	level         AttestationLevel
+	providers     map[string]AttestationProvider
 }
 
 func NewAttestationVerifier(cfg AttestationVerifierConfig) (*AttestationVerifier, *Error) {
-	if len(cfg.TrustedKeys) == 0 || len(cfg.ReferenceMeasurements) == 0 {
+	if len(cfg.Providers) == 0 && (len(cfg.TrustedKeys) == 0 || len(cfg.ReferenceMeasurements) == 0) {
 		return nil, errCode(ErrInvalidArgument, "attestation verifier requires keys and measurements")
 	}
 	if cfg.ChallengeTTL == 0 {
@@ -211,6 +217,16 @@ func NewAttestationVerifier(cfg AttestationVerifierConfig) (*AttestationVerifier
 		maxFreshness:  cfg.MaxFreshness,
 		maxChallenges: cfg.MaxChallenges,
 		level:         cfg.Level,
+		providers:     make(map[string]AttestationProvider, len(cfg.Providers)),
+	}
+	for _, p := range cfg.Providers {
+		if p == nil || p.Name() == "" || len(p.Name()) > 64 {
+			return nil, errCode(ErrInvalidArgument, "attestation provider name")
+		}
+		if _, dup := v.providers[p.Name()]; dup {
+			return nil, errCode(ErrInvalidArgument, "duplicate attestation provider")
+		}
+		v.providers[p.Name()] = p
 	}
 	for _, k := range cfg.TrustedKeys {
 		if len(k) != ed25519.PublicKeySize {
@@ -342,4 +358,72 @@ func ValidateAttestationResult(r *AttestationResult, nowTick uint64) *Error {
 		return errCode(ErrAttestationExpired, "attestation result expired")
 	}
 	return nil
+}
+
+// Providers returns the registered hardware provider names in registration
+// order.
+func (v *AttestationVerifier) Providers() []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	out := make([]string, 0, len(v.providers))
+	for name := range v.providers {
+		out = append(out, name)
+	}
+	return out
+}
+
+// VerifyProvider appraises hardware-rooted evidence with a registered
+// provider and consumes the bound single-use challenge. The provider MUST
+// return AttestationLevelHardware; a software provider registered here is
+// rejected with ATTESTATION_INVALID. When ReferenceMeasurements were
+// configured the provider measurement MUST be in the allowlist.
+func (v *AttestationVerifier) VerifyProvider(name string, evidence []byte, expectedWorkload [16]byte, nonce [16]byte, nowTick uint64) (*AttestationResult, *Error) {
+	if isZero16(expectedWorkload) || isZero16(nonce) {
+		return nil, errCode(ErrAttestationInvalid, "attestation provider binding")
+	}
+	v.mu.Lock()
+	prov, ok := v.providers[name]
+	v.mu.Unlock()
+	if !ok {
+		return nil, errCode(ErrUnsupportedSubstrate, "attestation provider not registered")
+	}
+	res, err := prov.Verify(evidence, expectedWorkload, nonce, nowTick)
+	if err != nil {
+		return nil, err
+	}
+	if res == nil || res.Level < AttestationLevelHardware {
+		return nil, errCode(ErrAttestationInvalid, "provider did not return hardware attestation")
+	}
+	if res.WorkloadID != expectedWorkload || res.Nonce != nonce {
+		return nil, errCode(ErrAttestationInvalid, "provider result binding")
+	}
+	if len(v.measurements) > 0 {
+		if _, ok := v.measurements[res.Measurement]; !ok {
+			return nil, errCode(ErrAttestationInvalid, "attestation measurement")
+		}
+	}
+	v.mu.Lock()
+	c, ok := v.challenges[nonce]
+	if !ok {
+		v.mu.Unlock()
+		return nil, errCode(ErrAttestationInvalid, "attestation challenge unknown")
+	}
+	if c.workloadID != expectedWorkload {
+		v.mu.Unlock()
+		return nil, errCode(ErrAttestationInvalid, "attestation workload mismatch")
+	}
+	if c.used {
+		v.mu.Unlock()
+		return nil, errCode(ErrAttestationReplayed, "attestation nonce replayed")
+	}
+	if nowTick >= c.expiresTick {
+		v.mu.Unlock()
+		return nil, errCode(ErrAttestationExpired, "attestation challenge expired")
+	}
+	c.used = true
+	v.mu.Unlock()
+	if verr := ValidateAttestationResult(res, nowTick); verr != nil {
+		return nil, verr
+	}
+	return res, nil
 }

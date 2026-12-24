@@ -101,8 +101,8 @@ func (p *tomlParser) parseHeader(line []byte, i, lineNo int) bool {
 		p.err(lineNo, i+1, "", CodeSyntax, "trailing characters after header")
 		return false
 	}
-	if len(p.raw.rules) >= 64 {
-		p.err(lineNo, 1, "rules", CodeTooManyRules, "policy exceeds 64 rules")
+	if len(p.raw.rules) >= maxPolicy2Rules {
+		p.err(lineNo, 1, "rules", CodeTooManyRules, "policy exceeds 100000 rules")
 		return false
 	}
 	p.raw.rules = append(p.raw.rules, rawRule{line: lineNo, col: col})

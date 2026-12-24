@@ -291,6 +291,7 @@ func (c *CheckpointCoordinator) MaybeCheckpoint(nowTick uint64) ([]byte, *Error)
 		RootHash:           root,
 		LogTimestamp:       nowTick,
 		PrevCheckpointHash: prev,
+		Epoch:              c.log.CurrentEpoch(),
 	})
 	if err != nil {
 		c.failBlocked()
@@ -371,7 +372,7 @@ func (c *CheckpointCoordinator) MaybeCheckpoint(nowTick uint64) ([]byte, *Error)
 		c.failBlocked()
 		return nil, err
 	}
-	if err := VerifyCheckpointBundle(bundle, body, logPub, pubs, suite); err != nil {
+	if err := VerifyCheckpointBundleQuorum(bundle, body, logPub, pubs, quorum, suite); err != nil {
 		c.failBlocked()
 		return nil, err
 	}
@@ -400,6 +401,40 @@ func (c *CheckpointCoordinator) MaybeCheckpoint(nowTick uint64) ([]byte, *Error)
 	out := make([]byte, len(bundle))
 	copy(out, bundle)
 	return out, nil
+}
+
+// UpdateWitnesses activates a rotated witness set and quorum after the
+// receipt log has committed the corresponding EPOCH_CONFIG_CHANGE entry.
+// Historical checkpoints remain verifiable through the log's epoch table.
+func (c *CheckpointCoordinator) UpdateWitnesses(witnesses []CheckpointWitness, pubs []ed25519.PublicKey, quorum int) *Error {
+	if len(witnesses) != len(pubs) || len(witnesses) < 2 || len(witnesses) > CheckpointMaxWitnesses {
+		return errCode(ErrInvalidArgument, "coordinator witness configuration")
+	}
+	if quorum < 2 || quorum > len(witnesses) {
+		return errCode(ErrInvalidArgument, "coordinator quorum bound")
+	}
+	c.cpMu.Lock()
+	defer c.cpMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entriesSince != 0 {
+		return errCode(ErrCheckpointNoQuorum, "checkpoint required before witness rotation")
+	}
+	nextPubs := make([]ed25519.PublicKey, len(pubs))
+	for i, p := range pubs {
+		if len(p) != ed25519.PublicKeySize {
+			return errCode(ErrInvalidArgument, "coordinator witness key size")
+		}
+		cp := make(ed25519.PublicKey, ed25519.PublicKeySize)
+		copy(cp, p)
+		nextPubs[i] = cp
+	}
+	nextWitnesses := make([]CheckpointWitness, len(witnesses))
+	copy(nextWitnesses, witnesses)
+	c.witnesses = nextWitnesses
+	c.pubs = nextPubs
+	c.quorum = quorum
+	return nil
 }
 
 func (c *CheckpointCoordinator) failBlocked() {
