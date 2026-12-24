@@ -220,6 +220,50 @@ Exit codes: `0` success; `1` usage/I/O/config error (including `--json` with
 passes through `sanitizeTerminal` so untrusted file paths, labels, and
 diagnostics cannot inject ANSI or terminal control sequences.
 
+### GATE-0013 hardening (SPEC-008)
+
+Adversarial audit fixes shipped after GATE-0012:
+
+- **Replication safety:** candidates count only current-term votes (stale
+  `matchIndex` can no longer elect a leader without a majority); committed
+  index is persisted (`RAILREP2`) so restarts never apply uncommitted entries;
+  rate limits fail closed when lowered below current usage; `Propose` returns
+  the recorded apply error in O(1) without log replay.
+- **Proxy:** all upstream response headers (HTTP and CONNECT TLS paths) pass
+  the hop-by-hop/credential filter; error bodies are JSON-marshaled.
+- **Capability schema:** exact rational numeric equality for `const`/`enum`
+  (no float64 collision above 53 bits), exact integer membership, Unicode
+  code-point length bounds.
+- **MCP gateway:** tool bindings validate host and path at construction;
+  unknown tools always rejected.
+- **Adapters:** Python and Node.js validate endpoints, headers, arguments, and
+  response ids, and bound response reads to 20 MiB.
+- **Policy builder:** `BuildPolicy2` rejects the same unsafe path bytes as
+  `ParsePolicy2`.
+
+### Protect an existing agent (5-minute recipe)
+
+The MCP gateway (`core.NewMCPGateway`) and forward proxy
+(`core.NewProxyHandler`) are Go `net/http` handlers mounted in your service;
+the Python and Node.js clients are drop-in adapters with zero dependencies.
+
+```python
+# Python (packages/python/rail_agent.py) — existing tool loop, two lines:
+from rail_agent import RailMCPClient, rail_proxy
+client = RailMCPClient("http://127.0.0.1:8787/mcp")
+result = client.call_tool("search", {"query": "hello"}, idempotency_key="req-1")
+with rail_proxy("http://127.0.0.1:8888"):   # route raw HTTP clients through Rail
+    ...  # unmodified SDK calls now receive JIT credentials and receipts
+```
+
+```ts
+// TypeScript/Node.js (@rail-fabric/sdk/agent):
+import { RailMCPClient, railProxyEnv } from '@rail-fabric/sdk/agent';
+const client = new RailMCPClient({ endpoint: 'http://127.0.0.1:8787/mcp' });
+const result = await client.callTool('search', { query: 'hello' }, { idempotencyKey: 'req-1' });
+const env = railProxyEnv('http://127.0.0.1:8888');
+```
+
 ## SDK helpers (three lines to a verified call)
 
 Both SDKs are zero-dependency and mirror the Go wire formats
@@ -269,8 +313,8 @@ codes 0–156. `@rail-fabric/sdk/agent` adds `RailMCPClient` and `railProxyEnv`;
 - `cmd/rail/` — unified `rail` CLI (`init`, `exec`, `approve`, `verify`,
   `policy`, `platforms`, `selftest`); Apache-2.0 source, distributed as an
   AGPL-3.0-only combined binary.
-- `specs/` — frozen specifications and the hash-chained gate ledger
-  (Apache-2.0).
+- `specs/` — frozen specifications (`SPEC-000`–`SPEC-008`) and the
+  hash-chained gate ledger (Apache-2.0).
 - `tools/rail-gate/` — deterministic offline commit gatekeeper (Apache-2.0).
 - `tools/release-check/` — license, workflow, ruleset, DCO/CLA, benchmark-diff,
   and five-package registry dry-run verifier (Apache-2.0).
@@ -313,6 +357,7 @@ and batch metrics carry the latency signal. Linux CI numbers are `UNVERIFIED`.
 | SPEC-006 | `rail platforms --json` | 6 targets, 4 substrates per target, `linux-ebpf-egress` available only on linux |
 | SPEC-007 | `go test -run '^$' -bench 'Policy2' -benchmem ./core` | `RAILPOL2` 100k-rule lookup 553.4 ns/op, 0 B/op, 0 allocs/op; large-payload streaming and MCP gateway tests pass (200 KB tool args, 10 MiB direct payload, replay/conflict/oversize refusals) |
 | SPEC-007 | cross-language PQ + agent suites | Go, Rust (incl. 11 shared hybrid vectors), Node 33/33 (pure-JS ML-DSA-65), Python 4/4; `rail selftest --multi-node` 3/3 checks pass |
+| SPEC-008 | `go test ./core -run 'Replication|Frontier|Proxy|Capability|MCPGateway|Attestation|BuildPolicy2'` | GATE-0013 adversarial fixes pass; Node 35/35 and Python 6/6 adapter hardening tests pass |
 
 Fuzz targets (`go test -fuzz`): 14 core targets, 2 transport targets
 (`FuzzValidateHost`, `FuzzPinnedControl`), and 3 SPEC-006 targets

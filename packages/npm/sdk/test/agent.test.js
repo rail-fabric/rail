@@ -95,6 +95,39 @@ test('RailMCPClient validates arguments and transport failures', async () => {
   );
 });
 
+test('RailMCPClient rejects response id mismatch', async () => {
+  const { server, url } = await startMock(() => ({
+    payload: { jsonrpc: '2.0', id: 'other', result: { content: [], isError: false } },
+  }));
+  try {
+    const client = new RailMCPClient({ endpoint: url });
+    await assert.rejects(
+      () => client.callTool('search', {}, { id: 'r1' }),
+      (e) => e instanceof RailMCPError && e.code === 'MALFORMED_RESPONSE',
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test('RailMCPClient validates endpoints, headers, and arguments', async () => {
+  for (const bad of ['ftp://127.0.0.1:1/mcp', 'not a url', '']) {
+    assert.throws(() => new RailMCPClient({ endpoint: bad }), TypeError);
+  }
+  assert.throws(() => new RailMCPClient({ endpoint: 'http://127.0.0.1:1/mcp', timeoutMs: 0 }), TypeError);
+  assert.throws(
+    () => new RailMCPClient({ endpoint: 'http://127.0.0.1:1/mcp', headers: { 'x-bad': 'a\r\nInjected: 1' } }),
+    TypeError,
+  );
+  const client = new RailMCPClient({ endpoint: 'http://127.0.0.1:1/mcp', timeoutMs: 500 });
+  await assert.rejects(() => client.callTool('bad\r\nname', {}), TypeError);
+  await assert.rejects(() => client.callTool('search', {}, { idempotencyKey: 'k\r\n' }), TypeError);
+  const cyclic = {};
+  cyclic.self = cyclic;
+  await assert.rejects(() => client.callTool('search', cyclic), TypeError);
+  assert.throws(() => railProxyEnv('ftp://127.0.0.1:1'), TypeError);
+});
+
 test('railProxyEnv sets upper and lower case proxy variables', () => {
   const env = railProxyEnv('http://127.0.0.1:8888', {});
   assert.equal(env.HTTP_PROXY, 'http://127.0.0.1:8888');

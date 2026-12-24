@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"path/filepath"
 )
 
 // WALRepairReport describes an automated mid-log corruption repair
@@ -103,6 +104,12 @@ func repairWALData(path string, data []byte, quarantinePath string, validBytes i
 	}
 	if err := f.Sync(); err != nil {
 		return rep, errCode(ErrWALIOError, "wal repair sync failed")
+	}
+	// Best-effort directory fsync so the truncation is durable on POSIX
+	// filesystems; Windows does not support opening directories for sync.
+	if dir, derr := os.Open(filepath.Dir(path)); derr == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
 	}
 	rep.Repaired = true
 	return rep, nil

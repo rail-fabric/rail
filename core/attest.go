@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
+	"sort"
 	"sync"
 )
 
@@ -360,8 +361,8 @@ func ValidateAttestationResult(r *AttestationResult, nowTick uint64) *Error {
 	return nil
 }
 
-// Providers returns the registered hardware provider names in registration
-// order.
+// Providers returns the registered hardware provider names in deterministic
+// sorted order.
 func (v *AttestationVerifier) Providers() []string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -369,6 +370,7 @@ func (v *AttestationVerifier) Providers() []string {
 	for name := range v.providers {
 		out = append(out, name)
 	}
+	sort.Strings(out)
 	return out
 }
 

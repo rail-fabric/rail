@@ -5,6 +5,7 @@ package core
 
 import (
 	"encoding/binary"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -217,7 +218,8 @@ func (s *FrontierState) Apply(op FrontierOp) *Error {
 			return errCode(ErrInvalidArgument, "rate op fields")
 		}
 		cur := s.Rate[op.ResourceID]
-		if uint64(op.Amount) > uint64(op.Limit)-cur {
+		limit := uint64(op.Limit)
+		if cur >= limit || uint64(op.Amount) > limit-cur {
 			return errCode(ErrResourceExhausted, "rate limit exceeded")
 		}
 		s.Rate[op.ResourceID] = cur + uint64(op.Amount)
@@ -229,8 +231,9 @@ func (s *FrontierState) Apply(op FrontierOp) *Error {
 
 // ReplicaHardState is persisted before replying to RPCs.
 type ReplicaHardState struct {
-	Term     uint64
-	VotedFor ReplicaID
+	Term        uint64
+	VotedFor    ReplicaID
+	CommitIndex uint64
 }
 
 // ReplicaStorage persists Raft hard state and the replicated log.
@@ -267,7 +270,7 @@ func (m *MemoryReplicaStorage) Load() (ReplicaHardState, []ReplicaEntry, *Error)
 	return m.hs, append([]ReplicaEntry(nil), m.entries...), nil
 }
 
-const replicaFileMagic = "RAILREP1"
+const replicaFileMagic = "RAILREP2"
 
 // FileReplicaStorage stores hard state and the log in a single file replaced
 // atomically (write temp, fsync, rename).
@@ -283,6 +286,8 @@ func (f *FileReplicaStorage) save(hs ReplicaHardState, entries []ReplicaEntry) *
 	binary.LittleEndian.PutUint64(tmp[:], hs.Term)
 	buf = append(buf, tmp[:]...)
 	binary.LittleEndian.PutUint64(tmp[:], uint64(hs.VotedFor))
+	buf = append(buf, tmp[:]...)
+	binary.LittleEndian.PutUint64(tmp[:], hs.CommitIndex)
 	buf = append(buf, tmp[:]...)
 	binary.LittleEndian.PutUint32(tmp[:4], uint32(len(entries)))
 	buf = append(buf, tmp[:4]...)
@@ -364,7 +369,7 @@ func (f *FileReplicaStorage) Load() (ReplicaHardState, []ReplicaEntry, *Error) {
 		}
 		return hs, nil, errCode(ErrWALIOError, "replica storage read")
 	}
-	if len(raw) < 8+8+8+4 || string(raw[0:8]) != replicaFileMagic {
+	if len(raw) < 8+8+8+8+4 || string(raw[0:8]) != replicaFileMagic {
 		return hs, nil, errCode(ErrWALCorrupt, "replica storage magic")
 	}
 	off := 8
@@ -372,11 +377,16 @@ func (f *FileReplicaStorage) Load() (ReplicaHardState, []ReplicaEntry, *Error) {
 	off += 8
 	hs.VotedFor = ReplicaID(binary.LittleEndian.Uint64(raw[off : off+8]))
 	off += 8
+	hs.CommitIndex = binary.LittleEndian.Uint64(raw[off : off+8])
+	off += 8
 	count := binary.LittleEndian.Uint32(raw[off : off+4])
 	off += 4
 	const entrySize = 8 + 8 + 1 + 8 + 16 + 32 + 8 + 8 + 8 + 8 + 8 + 1
 	if count > 1<<20 || uint64(len(raw)-off) != uint64(count)*entrySize {
 		return hs, nil, errCode(ErrWALCorrupt, "replica storage length")
+	}
+	if hs.CommitIndex > uint64(count) {
+		return hs, nil, errCode(ErrWALCorrupt, "replica storage commit index")
 	}
 	entries := make([]ReplicaEntry, 0, count)
 	for i := uint32(0); i < count; i++ {
@@ -480,6 +490,8 @@ type Replica struct {
 	matchIndex  map[ReplicaID]uint64
 	state       *FrontierState
 	persistErr  *Error
+	votes       map[ReplicaID]bool
+	applyErrs   []*Error
 }
 
 // NewReplica constructs a replica and restores persisted state.
@@ -527,18 +539,27 @@ func NewReplica(cfg ReplicaConfig) (*Replica, *Error) {
 		nextIndex:         map[ReplicaID]uint64{},
 		matchIndex:        map[ReplicaID]uint64{},
 		state:             newFrontierState(),
+		votes:             map[ReplicaID]bool{},
+		applyErrs:         make([]*Error, 0, len(entries)),
 	}
 	for i, e := range r.log {
 		if e.Index != uint64(i+1) {
 			return nil, errCode(ErrWALCorrupt, "replica log index")
 		}
-		if aerr := r.state.Apply(e.Op); aerr != nil {
-			// Applied errors do not mutate state; they are deterministic and
-			// recorded in the log for all replicas.
-			_ = aerr
-		}
 	}
-	r.lastApplied = uint64(len(r.log))
+	if hs.CommitIndex > uint64(len(entries)) {
+		return nil, errCode(ErrWALCorrupt, "replica hard state commit index")
+	}
+	// Only committed entries are applied on restart. Uncommitted suffix
+	// entries remain in the log and are applied only after a leader commits
+	// them in a later term, so a crashed or partitioned node never exposes
+	// speculative state.
+	r.commitIndex = hs.CommitIndex
+	for i := uint64(0); i < hs.CommitIndex; i++ {
+		aerr := r.state.Apply(r.log[i].Op)
+		r.applyErrs = append(r.applyErrs, aerr)
+	}
+	r.lastApplied = hs.CommitIndex
 	return r, nil
 }
 
@@ -563,7 +584,7 @@ func (r *Replica) termAt(idx uint64) uint64 {
 }
 
 func (r *Replica) persistHardLocked() *Error {
-	return r.storage.SaveHardState(ReplicaHardState{Term: r.term, VotedFor: r.votedFor})
+	return r.storage.SaveHardState(ReplicaHardState{Term: r.term, VotedFor: r.votedFor, CommitIndex: r.commitIndex})
 }
 
 func (r *Replica) persistLogLocked() *Error {
@@ -608,12 +629,25 @@ func (r *Replica) FrontierStateSnapshot() *FrontierState {
 	return r.state.Clone()
 }
 
-// applyCommittedLocked applies entries up to commitIndex.
+// applyCommittedLocked applies entries up to commitIndex and persists the
+// advanced commit index so restarts never expose uncommitted entries.
 func (r *Replica) applyCommittedLocked() {
+	applied := false
 	for r.lastApplied < r.commitIndex && r.lastApplied < uint64(len(r.log)) {
 		e := r.log[r.lastApplied]
-		_ = r.state.Apply(e.Op)
+		aerr := r.state.Apply(e.Op)
+		if uint64(len(r.applyErrs)) == r.lastApplied {
+			r.applyErrs = append(r.applyErrs, aerr)
+		} else if uint64(len(r.applyErrs)) > r.lastApplied {
+			r.applyErrs[r.lastApplied] = aerr
+		}
 		r.lastApplied++
+		applied = true
+	}
+	if applied {
+		if perr := r.persistHardLocked(); perr != nil {
+			r.persistErr = perr
+		}
 	}
 }
 
@@ -641,6 +675,7 @@ func (r *Replica) Tick(nowTick uint64) {
 		r.votedFor = r.id
 		r.role = RoleCandidate
 		r.leader = 0
+		r.votes = map[ReplicaID]bool{r.id: true}
 		if perr := r.persistHardLocked(); perr != nil {
 			r.persistErr = perr
 		}
@@ -670,6 +705,7 @@ func (r *Replica) becomeLeaderLocked() {
 	r.leader = r.id
 	r.nextIndex = map[ReplicaID]uint64{}
 	r.matchIndex = map[ReplicaID]uint64{}
+	r.votes = map[ReplicaID]bool{}
 	next := r.lastIndex() + 1
 	for _, p := range r.peers {
 		r.nextIndex[p] = next
@@ -761,18 +797,12 @@ func (r *Replica) Receive(from ReplicaID, msg ReplicaMessage, nowTick uint64) {
 			r.leader = 0
 			_ = r.persistHardLocked()
 		} else if r.role == RoleCandidate && msg.Term == r.term && msg.VoteGranted {
-			votes := 1
-			// Track vote grants in matchIndex as a marker (value 1); reset
-			// when becoming leader.
-			if r.matchIndex[from] == 0 {
-				r.matchIndex[from] = 1
+			if r.votes == nil {
+				r.votes = map[ReplicaID]bool{}
 			}
-			for _, p := range r.peers {
-				if r.matchIndex[p] >= 1 {
-					votes++
-				}
-			}
-			if votes >= r.quorum() {
+			r.votes[r.id] = true
+			r.votes[from] = true
+			if len(r.votes) >= r.quorum() {
 				r.becomeLeaderLocked()
 				msgs = append(msgs, r.appendEntriesLocked()...)
 			}
@@ -807,6 +837,12 @@ func (r *Replica) Receive(from ReplicaID, msg ReplicaMessage, nowTick uint64) {
 					if idx <= r.lastIndex() {
 						if r.termAt(idx) != e.Term || r.log[idx-1].Op != e.Op {
 							r.log = r.log[:idx-1]
+							if uint64(len(r.applyErrs)) > idx-1 {
+								r.applyErrs = r.applyErrs[:idx-1]
+							}
+							if r.lastApplied > idx-1 {
+								r.lastApplied = idx - 1
+							}
 							changed = true
 						} else {
 							continue
@@ -906,18 +942,10 @@ func (r *Replica) Propose(op FrontierOp, nowTick uint64) *Error {
 	if r.commitIndex < idx {
 		return errCode(ErrCheckpointNoQuorum, "replication quorum unavailable")
 	}
-	// Re-apply deterministically on a scratch copy of the pre-apply state to
-	// return the exact error for this entry. The committed state already
-	// includes the entry.
-	pre := newFrontierState()
-	// Rebuild state up to idx-1 from the log (bounded by log size; this path
-	// is only used for operator-facing results, not the hot path).
-	for i := uint64(0); i < idx-1; i++ {
-		if i < uint64(len(r.log)) {
-			_ = pre.Apply(r.log[i].Op)
-		}
+	if idx <= uint64(len(r.applyErrs)) {
+		return r.applyErrs[idx-1]
 	}
-	return pre.Apply(op)
+	return nil
 }
 
 // FrontierGate is a worker-side handle bound to (shard, node, fencing token).
@@ -991,6 +1019,9 @@ func (g *FrontierGate) Spend(resourceID uint64, amount, limit int64, nowTick uin
 func (g *FrontierGate) Rate(resourceID uint64, amount int64, limit uint64, nowTick uint64) *Error {
 	if g == nil || g.Replica == nil {
 		return errCode(ErrInvalidArgument, "frontier gate")
+	}
+	if limit > uint64(math.MaxInt64) {
+		return errCode(ErrInvalidArgument, "rate limit bound")
 	}
 	if err := g.CheckFencing(); err != nil {
 		return err

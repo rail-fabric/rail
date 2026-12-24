@@ -25,10 +25,28 @@ import json
 import os
 import secrets
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, Iterator, Mapping, Optional
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
+MAX_RESPONSE_BYTES = 20 * 1024 * 1024
+
+
+def _validate_header(name: str, value: str) -> None:
+    if not isinstance(name, str) or not name or any(c in name for c in "\r\n\x00:"):
+        raise ValueError("invalid header name")
+    if not isinstance(value, str) or any(c in value for c in "\r\n\x00"):
+        raise ValueError("invalid header value")
+
+
+def _validate_endpoint(endpoint: str) -> str:
+    if not isinstance(endpoint, str) or not endpoint:
+        raise ValueError("endpoint is required")
+    parsed = urllib.parse.urlsplit(endpoint)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("endpoint must be an http(s) URL")
+    return endpoint
 
 
 class RailError(RuntimeError):
@@ -58,12 +76,15 @@ class RailMCPClient:
         timeout: float = 30.0,
         headers: Optional[Mapping[str, str]] = None,
     ) -> None:
-        if not endpoint:
-            raise ValueError("endpoint is required")
-        self.endpoint = endpoint
+        self.endpoint = _validate_endpoint(endpoint)
+        if not isinstance(protocol_version, str) or not protocol_version or any(c in protocol_version for c in "\r\n\x00"):
+            raise ValueError("invalid protocol version")
         self.protocol_version = protocol_version
         self.timeout = timeout
-        self.headers = dict(headers or {})
+        self.headers = {}
+        for k, v in dict(headers or {}).items():
+            _validate_header(str(k), str(v))
+            self.headers[str(k)] = str(v)
 
     def call_tool(
         self,
@@ -76,17 +97,24 @@ class RailMCPClient:
         """Invoke one Rail-bound tool and return the MCP ``result`` object."""
         if not name:
             raise ValueError("tool name is required")
+        _validate_header("Mcp-Name", name)
+        if arguments is not None and not isinstance(arguments, Mapping):
+            raise ValueError("arguments must be a mapping")
         rid = request_id if request_id is not None else secrets.token_hex(8)
-        body = json.dumps(
-            {
-                "jsonrpc": "2.0",
-                "id": rid,
-                "method": "tools/call",
-                "params": {"name": name, "arguments": dict(arguments or {})},
-            },
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode("utf-8")
+        try:
+            body = json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": dict(arguments or {})},
+                },
+                separators=(",", ":"),
+                sort_keys=True,
+                allow_nan=False,
+            ).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise ValueError("arguments must be JSON-serializable") from exc
         hdrs = {
             "Content-Type": "application/json",
             "Accept": "application/json",
@@ -96,12 +124,18 @@ class RailMCPClient:
         }
         hdrs.update(self.headers)
         if idempotency_key is not None:
-            hdrs["Idempotency-Key"] = idempotency_key
+            _validate_header("Idempotency-Key", str(idempotency_key))
+            hdrs["Idempotency-Key"] = str(idempotency_key)
+        for k, v in hdrs.items():
+            _validate_header(k, v)
         req = urllib.request.Request(self.endpoint, data=body, headers=hdrs, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                raw = resp.read()
+                raw = resp.read(MAX_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    raise RailError("gateway response too large", code="MALFORMED_RESPONSE")
         except urllib.error.HTTPError as exc:  # pragma: no cover - transport level
+            exc.close()
             raise RailError(f"gateway HTTP {exc.code}", code="HTTP_ERROR", rpc_code=exc.code) from exc
         except urllib.error.URLError as exc:
             raise RailError(f"gateway unreachable: {exc.reason}", code="TRANSPORT_ERROR") from exc
@@ -111,6 +145,8 @@ class RailMCPClient:
             raise RailError("gateway returned malformed JSON", code="MALFORMED_RESPONSE") from exc
         if not isinstance(payload, dict) or payload.get("jsonrpc") != "2.0":
             raise RailError("gateway response is not JSON-RPC 2.0", code="MALFORMED_RESPONSE")
+        if payload.get("id") != rid:
+            raise RailError("gateway response id mismatch", code="MALFORMED_RESPONSE")
         err = payload.get("error")
         if err:
             raise RailError(
@@ -124,6 +160,7 @@ class RailMCPClient:
 
 def proxy_environment(proxy_url: str, base: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
     """Return an environment mapping that routes HTTP(S) through Rail."""
+    _validate_endpoint(proxy_url)
     env = dict(base if base is not None else os.environ)
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         env[key] = proxy_url

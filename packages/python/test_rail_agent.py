@@ -33,6 +33,12 @@ class _Handler(BaseHTTPRequestHandler):
                 "id": req["id"],
                 "error": {"code": -32000, "message": "rail denied request", "data": "CAPABILITY_DENIED"},
             }
+        elif type(self).mode == "badid":
+            payload = {
+                "jsonrpc": "2.0",
+                "id": "someone-else",
+                "result": {"content": [{"type": "text", "text": "ok"}], "isError": False},
+            }
         else:
             payload = {
                 "jsonrpc": "2.0",
@@ -95,6 +101,29 @@ class RailAgentTest(unittest.TestCase):
             RailMCPClient("")
         with self.assertRaises(ValueError):
             client.call_tool("", {})
+
+    def test_response_id_mismatch_rejected(self):
+        _Handler.mode = "badid"
+        client = RailMCPClient(self.endpoint)
+        with self.assertRaises(RailError) as ctx:
+            client.call_tool("search", {"query": "x"}, request_id="r9")
+        self.assertEqual(ctx.exception.code, "MALFORMED_RESPONSE")
+
+    def test_transport_validation_and_header_injection(self):
+        for bad in ("ftp://127.0.0.1:1/mcp", "not a url", ""):
+            with self.assertRaises(ValueError):
+                RailMCPClient(bad)
+        with self.assertRaises(ValueError):
+            RailMCPClient(self.endpoint, headers={"X-Bad": "a\r\nInjected: 1"})
+        client = RailMCPClient(self.endpoint)
+        with self.assertRaises(ValueError):
+            client.call_tool("bad\r\nname", {})
+        with self.assertRaises(ValueError):
+            client.call_tool("search", {"query": "x"}, idempotency_key="k\r\n")
+        with self.assertRaises(ValueError):
+            client.call_tool("search", {"n": float("nan")})
+        with self.assertRaises(ValueError):
+            proxy_environment("not-a-proxy-url")
 
     def test_proxy_environment_and_context(self):
         env = proxy_environment("http://127.0.0.1:8888", base={})

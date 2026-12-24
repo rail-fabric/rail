@@ -256,6 +256,15 @@ func BuildPolicy2(policyEpoch, authorityEpoch, minPolicyEpoch, leaseTTL, maxEscr
 		if len(r.PathPrefix) > Policy2MaxPathBytes || (len(r.PathPrefix) > 0 && r.PathPrefix[0] != '/') {
 			return nil, errCode(ErrMalformed, "RAILPOL2 rule path")
 		}
+		for j := 0; j < len(r.PathPrefix); j++ {
+			c := r.PathPrefix[j]
+			if c < 0x21 || c > 0x7e || c == '#' || c == '\\' || c == '%' {
+				return nil, errCode(ErrMalformed, "RAILPOL2 rule path byte")
+			}
+		}
+		if strings.Contains(r.PathPrefix, "..") {
+			return nil, errCode(ErrMalformed, "RAILPOL2 rule path segment")
+		}
 	}
 	total := Policy2HeaderSize + len(rules)*(Policy2IndexSize+Policy2RuleSize)
 	out := make([]byte, total)

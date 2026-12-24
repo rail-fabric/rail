@@ -192,10 +192,9 @@ type MCPToolBinding struct {
 
 // MCPGatewayConfig configures the stateless MCP gateway.
 type MCPGatewayConfig struct {
-	Agent        AgentEgressConfig
-	Tools        []MCPToolBinding
-	MaxRequest   int
-	AllowAnyTool bool
+	Agent      AgentEgressConfig
+	Tools      []MCPToolBinding
+	MaxRequest int
 }
 
 // MCPGateway serves stateless MCP tools/call requests.
@@ -228,6 +227,12 @@ func NewMCPGateway(cfg MCPGatewayConfig) (*MCPGateway, *Error) {
 		}
 		if t.ResourceID == 0 || t.Host == "" || t.Path == "" || t.Method < EgressMethodGET || t.Method > EgressMethodDELETE || isZero16(t.SecretID) {
 			return nil, errCode(ErrInvalidArgument, "mcp tool binding")
+		}
+		if verr := validateEgressHost(t.Host); verr != nil {
+			return nil, errCode(ErrInvalidArgument, "mcp tool host")
+		}
+		if !validPath(t.Path) {
+			return nil, errCode(ErrInvalidArgument, "mcp tool path")
 		}
 		g.tools[t.Name] = t
 	}

@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -166,6 +167,16 @@ func proxyRequestHeaders(h http.Header) []EgressHeader {
 	return out
 }
 
+// egressHeaderMap converts upstream EgressHeaders to an http.Header so every
+// response passes through the same hop-by-hop and credential-leak filter.
+func egressHeaderMap(hs []EgressHeader) http.Header {
+	tmp := http.Header{}
+	for _, h := range hs {
+		tmp.Add(h.Name, h.Value)
+	}
+	return tmp
+}
+
 func proxyResponseHeaders(h http.Header) http.Header {
 	out := http.Header{}
 	for k, vals := range h {
@@ -257,15 +268,12 @@ func (p *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.writeProxyError(w, cerr)
 		return
 	}
-	hdr := proxyResponseHeaders(http.Header{})
 	if res.Encoded != nil {
 		if decoded, derr := DecodeEgressResponse(res.Encoded); derr == nil {
 			res = *decoded
 		}
 	}
-	for _, h := range res.Headers {
-		hdr.Add(h.Name, h.Value)
-	}
+	hdr := proxyResponseHeaders(egressHeaderMap(res.Headers))
 	for k, vals := range hdr {
 		for _, v := range vals {
 			w.Header().Add(k, v)
@@ -290,9 +298,13 @@ func (p *ProxyHandler) writeProxyError(w http.ResponseWriter, err *Error) {
 	case ErrCustodianDenied, ErrSecretNotFound, ErrSecretLeaseExpired, ErrSecretLeaseInvalid, ErrSecretLeaseReplayed, ErrAttestationRequired, ErrAttestationInvalid, ErrAttestationExpired:
 		status = http.StatusBadGateway
 	}
+	body, merr := json.Marshal(map[string]string{"error": err.Code, "detail": err.Detail})
+	if merr != nil {
+		body = []byte(`{"error":"INTERNAL_ERROR"}`)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_, _ = w.Write([]byte(`{"error":"` + err.Code + `","detail":"` + strings.ReplaceAll(err.Detail, `"`, `'`) + `"}`))
+	_, _ = w.Write(body)
 }
 
 func (p *ProxyHandler) handleConnect(w http.ResponseWriter, r *http.Request) {
@@ -367,12 +379,9 @@ func (p *ProxyHandler) handleConnect(w http.ResponseWriter, r *http.Request) {
 			Proto:         "HTTP/1.1",
 			ProtoMajor:    1,
 			ProtoMinor:    1,
-			Header:        proxyResponseHeaders(http.Header{}),
+			Header:        proxyResponseHeaders(egressHeaderMap(res.Headers)),
 			Body:          io.NopCloser(strings.NewReader(string(res.Body))),
 			ContentLength: int64(len(res.Body)),
-		}
-		for _, h := range res.Headers {
-			resp.Header.Add(h.Name, h.Value)
 		}
 		if werr := resp.Write(tlsConn); werr != nil {
 			return

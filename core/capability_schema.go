@@ -9,10 +9,11 @@ import (
 	"encoding/json"
 	"io"
 	"math"
+	"math/big"
 	"regexp"
 	"sort"
 	"strconv"
-	"strings"
+	"unicode/utf8"
 )
 
 // CapabilitySchema is a compiled, deterministic JSON-schema subset used to
@@ -386,11 +387,14 @@ func validateSchemaNode(n *schemaNode, val any) bool {
 			}
 		}
 	case string:
-		if n.hasMinLen && len(tv) < n.minLength {
-			return false
-		}
-		if n.hasMaxLen && len(tv) > n.maxLength {
-			return false
+		if n.hasMinLen || n.hasMaxLen {
+			runes := utf8.RuneCountInString(tv)
+			if n.hasMinLen && runes < n.minLength {
+				return false
+			}
+			if n.hasMaxLen && runes > n.maxLength {
+				return false
+			}
 		}
 		if n.pattern != nil && !n.pattern.MatchString(tv) {
 			return false
@@ -431,12 +435,7 @@ func matchesAnyType(types []string, val any) bool {
 			}
 		case "integer":
 			if num, ok := val.(json.Number); ok {
-				s := string(num)
-				if !strings.ContainsAny(s, ".eE") {
-					if _, err := strconv.ParseInt(s, 10, 64); err == nil {
-						return true
-					}
-				} else if f, err := strconv.ParseFloat(s, 64); err == nil && f == math.Trunc(f) && !math.IsInf(f, 0) {
+				if r, ok := new(big.Rat).SetString(string(num)); ok && r.IsInt() {
 					return true
 				}
 			}
@@ -483,15 +482,22 @@ func jsonEqual(a, b any) bool {
 		if !ok {
 			return false
 		}
-		af, aerr := strconv.ParseFloat(string(av), 64)
-		bf, berr := strconv.ParseFloat(string(bv), 64)
-		if aerr != nil || berr != nil {
-			return string(av) == string(bv)
-		}
-		return af == bf
+		return jsonNumberEqual(av, bv)
 	default:
 		return a == b
 	}
+}
+
+// jsonNumberEqual compares JSON numbers exactly using rational arithmetic so
+// large integers (beyond float64's 53-bit mantissa) cannot collide and bypass
+// const/enum constraints.
+func jsonNumberEqual(a, b json.Number) bool {
+	ar, aok := new(big.Rat).SetString(string(a))
+	br, bok := new(big.Rat).SetString(string(b))
+	if aok && bok {
+		return ar.Cmp(br) == 0
+	}
+	return string(a) == string(b)
 }
 
 // parseStrictJSON decodes one JSON value with duplicate-key rejection, a
