@@ -166,10 +166,23 @@ func (l *ReceiptLog) Entry(seq uint64) ([]byte, *Error) {
 
 // AppendDurable validates, durably appends, and commits an entry to the log.
 func (l *ReceiptLog) AppendDurable(e *ReceiptEntry) (uint64, *Error) {
+	return l.AppendDurableWithSink(e, nil)
+}
+
+// AppendDurableWithSink behaves like AppendDurable but persists the canonical
+// entry bytes through sink when non-nil. The log mutex is held across the sink
+// call, preserving the durable-before-commit ordering contract.
+func (l *ReceiptLog) AppendDurableWithSink(e *ReceiptEntry, sink DurableSink) (uint64, *Error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if e == nil {
 		return 0, errCode(ErrInvalidArgument, "nil receipt entry")
+	}
+	if sink == nil {
+		sink = l.cfg.Sink
+	}
+	if sink == nil {
+		return 0, errCode(ErrInvalidArgument, "nil durable sink")
 	}
 	if l.treeSize-lastCheckpointSizeOf(l) >= l.cfg.CheckpointEntries {
 		return 0, errCode(ErrCheckpointNoQuorum, "checkpoint due before next append")
@@ -197,7 +210,7 @@ func (l *ReceiptLog) AppendDurable(e *ReceiptEntry) (uint64, *Error) {
 	} else if e.PrevEntryHash != l.lastLeaf {
 		return 0, errCode(ErrInvalidArgument, "prev entry hash mismatch")
 	}
-	if err := l.cfg.Sink.Append(buf[:n]); err != nil {
+	if err := sink.Append(buf[:n]); err != nil {
 		return 0, errCode(ErrReceiptUnavailable, "durable sink append failed")
 	}
 	cp := make([]byte, n)
@@ -313,6 +326,46 @@ func (l *ReceiptLog) Checkpoint(nowTick uint64) ([]byte, *Error) {
 	out := make([]byte, len(bundle))
 	copy(out, bundle)
 	return out, nil
+}
+
+// InstallCheckpoint verifies a witness bundle and checkpoint body against the
+// log's current tree, advances the checkpoint chain, and records the
+// checkpoint. It rejects fork/rollback, wrong roots, and mismatched sizes.
+func (l *ReceiptLog) InstallCheckpoint(body, bundle []byte) *Error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.treeSize == 0 {
+		return errCode(ErrCheckpointInvalid, "cannot install checkpoint on empty log")
+	}
+	if len(l.cfg.WitnessPubs) == 0 {
+		return errCode(ErrCheckpointInvalid, "no witness keys configured")
+	}
+	if err := VerifyCheckpointBundle(bundle, body, l.cfg.LogPub, l.cfg.WitnessPubs, l.cfg.Suite); err != nil {
+		return err
+	}
+	decoded, err := DecodeCheckpointBody(body)
+	if err != nil {
+		return err
+	}
+	if decoded.TreeSize != l.treeSize {
+		return errCode(ErrCheckpointInvalid, "checkpoint tree size does not match log")
+	}
+	if decoded.RootHash != l.tree.Root() {
+		return errCode(ErrCheckpointInvalid, "checkpoint root does not match log")
+	}
+	if err := l.checkpointState.VerifyAndAdvance(bundle, body, l.cfg.LogPub, l.cfg.WitnessPubs, l.cfg.Suite); err != nil {
+		return err
+	}
+	bodyCopy := make([]byte, len(body))
+	copy(bodyCopy, body)
+	bundleCopy := make([]byte, len(bundle))
+	copy(bundleCopy, bundle)
+	l.lastBody = bodyCopy
+	l.lastBundle = bundleCopy
+	l.lastCheckpointSize = decoded.TreeSize
+	l.lastCheckpointTick = decoded.LogTimestamp
+	l.checkpointCount++
+	return nil
 }
 
 // VerifyCheckpoint verifies a bundle against the log's latest checkpoint body.

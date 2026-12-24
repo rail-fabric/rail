@@ -33,6 +33,10 @@ type Declaration struct {
 	Enforced    []Capability
 	Inherited   []InheritedCapability
 	Unavailable []Capability
+	// ExternalIsolation declares that the substrate provides an isolation
+	// boundary outside the workload address space (TEE, confidential VM, or
+	// microVM+IOMMU) capable of hosting the out-of-band custodian for I1.
+	ExternalIsolation bool
 }
 
 // Validate rejects contradictory declarations (a capability in more than one set
@@ -74,6 +78,27 @@ func (d *Declaration) Validate() *Error {
 			return errCode(ErrInvalidArgument, "capability in multiple sets "+string(c))
 		}
 		seen[c] = true
+	}
+	if d.ExternalIsolation {
+		i1Available := false
+		for _, c := range d.Enforced {
+			if c == CapI1Isolation {
+				i1Available = true
+			}
+		}
+		for _, ic := range d.Inherited {
+			if ic.Capability == CapI1Isolation {
+				i1Available = true
+			}
+		}
+		for _, c := range d.Unavailable {
+			if c == CapI1Isolation {
+				i1Available = false
+			}
+		}
+		if !i1Available {
+			return errCode(ErrInvalidArgument, "external isolation declaration without I1")
+		}
 	}
 	return nil
 }
@@ -126,17 +151,19 @@ func DeclarationFor(class string) (Declaration, *Error) {
 	switch class {
 	case SubstrateTEE:
 		return Declaration{
-			Name:        class,
-			Enforced:    []Capability{CapDeterministicHotPath, CapMonotonicFencing, CapDurableReceiptLog, CapOfflineVerification},
-			Inherited:   []InheritedCapability{{Capability: CapI1Isolation, Provider: "TEE or confidential VM isolation boundary"}},
-			Unavailable: []Capability{CapWasmPortable, CapNativeJS, CapNativeRust},
+			Name:              class,
+			Enforced:          []Capability{CapDeterministicHotPath, CapMonotonicFencing, CapDurableReceiptLog, CapOfflineVerification},
+			Inherited:         []InheritedCapability{{Capability: CapI1Isolation, Provider: "TEE or confidential VM isolation boundary"}},
+			Unavailable:       []Capability{CapWasmPortable, CapNativeJS, CapNativeRust},
+			ExternalIsolation: true,
 		}, nil
 	case SubstrateMicroVM:
 		return Declaration{
-			Name:        class,
-			Enforced:    []Capability{CapDeterministicHotPath, CapMonotonicFencing, CapDurableReceiptLog, CapOfflineVerification},
-			Inherited:   []InheritedCapability{{Capability: CapI1Isolation, Provider: "custodian in a separate microVM with IOMMU; host remains in TCB"}},
-			Unavailable: []Capability{CapWasmPortable, CapNativeJS, CapNativeRust},
+			Name:              class,
+			Enforced:          []Capability{CapDeterministicHotPath, CapMonotonicFencing, CapDurableReceiptLog, CapOfflineVerification},
+			Inherited:         []InheritedCapability{{Capability: CapI1Isolation, Provider: "custodian in a separate microVM with IOMMU; host remains in TCB"}},
+			Unavailable:       []Capability{CapWasmPortable, CapNativeJS, CapNativeRust},
+			ExternalIsolation: true,
 		}, nil
 	case SubstrateNativeHost:
 		return Declaration{

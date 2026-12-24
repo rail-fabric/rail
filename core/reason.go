@@ -41,6 +41,26 @@ const (
 	ReasonQueueFull             ReasonCode = 131
 	ReasonResourceExhausted     ReasonCode = 132
 	ReasonUnsupportedSubstrate  ReasonCode = 133
+	// SPEC-003 custodian, egress, WAL, witness, and self-test reason codes.
+	ReasonCustodianDenied       ReasonCode = 134
+	ReasonSecretNotFound        ReasonCode = 135
+	ReasonSecretLeaseExpired    ReasonCode = 136
+	ReasonSecretLeaseInvalid    ReasonCode = 137
+	ReasonSecretLeaseReplayed   ReasonCode = 138
+	ReasonAttestationInvalid    ReasonCode = 139
+	ReasonAttestationExpired    ReasonCode = 140
+	ReasonAttestationReplayed   ReasonCode = 141
+	ReasonSecretRotationOverdue ReasonCode = 142
+	ReasonEgressRedirectBlocked ReasonCode = 143
+	ReasonEgressHostDenied      ReasonCode = 144
+	ReasonEgressRequestInvalid  ReasonCode = 145
+	ReasonEgressFailed          ReasonCode = 146
+	ReasonWALCorrupt            ReasonCode = 147
+	ReasonWALTornTail           ReasonCode = 148
+	ReasonWALIOError            ReasonCode = 149
+	ReasonWitnessTimeout        ReasonCode = 150
+	ReasonSelfTestFailed        ReasonCode = 151
+	ReasonSecretLeakDetected    ReasonCode = 152
 )
 
 var reasonNames = [...]string{
@@ -80,6 +100,25 @@ var reasonNames = [...]string{
 	ReasonQueueFull:             "QUEUE_FULL",
 	ReasonResourceExhausted:     "RESOURCE_EXHAUSTED",
 	ReasonUnsupportedSubstrate:  "UNSUPPORTED_SUBSTRATE",
+	ReasonCustodianDenied:       "CUSTODIAN_DENIED",
+	ReasonSecretNotFound:        "SECRET_NOT_FOUND",
+	ReasonSecretLeaseExpired:    "SECRET_LEASE_EXPIRED",
+	ReasonSecretLeaseInvalid:    "SECRET_LEASE_INVALID",
+	ReasonSecretLeaseReplayed:   "SECRET_LEASE_REPLAYED",
+	ReasonAttestationInvalid:    "ATTESTATION_INVALID",
+	ReasonAttestationExpired:    "ATTESTATION_EXPIRED",
+	ReasonAttestationReplayed:   "ATTESTATION_REPLAYED",
+	ReasonSecretRotationOverdue: "SECRET_ROTATION_OVERDUE",
+	ReasonEgressRedirectBlocked: "EGRESS_REDIRECT_BLOCKED",
+	ReasonEgressHostDenied:      "EGRESS_HOST_DENIED",
+	ReasonEgressRequestInvalid:  "EGRESS_REQUEST_INVALID",
+	ReasonEgressFailed:          "EGRESS_FAILED",
+	ReasonWALCorrupt:            "WAL_CORRUPT",
+	ReasonWALTornTail:           "WAL_TORN_TAIL",
+	ReasonWALIOError:            "WAL_IO_ERROR",
+	ReasonWitnessTimeout:        "WITNESS_TIMEOUT",
+	ReasonSelfTestFailed:        "SELFTEST_FAILED",
+	ReasonSecretLeakDetected:    "SECRET_LEAK_DETECTED",
 }
 
 // ReasonName returns the stable ASCII name for a reason code.
@@ -119,6 +158,20 @@ func errCode(code, detail string) *Error {
 	return &Error{Code: code, Detail: detail}
 }
 
+// ReasonCodeOf maps a stable error string code to its numeric reason code.
+// Unknown codes map to CUSTODIAN_DENIED (fail closed).
+func ReasonCodeOf(err *Error) ReasonCode {
+	if err == nil {
+		return ReasonOK
+	}
+	for i, n := range reasonNames {
+		if n != "" && n == err.Code {
+			return ReasonCode(i)
+		}
+	}
+	return ReasonCustodianDenied
+}
+
 // Stable off-path error codes (SPEC-002 §5).
 const (
 	ErrInvalidArgument      = "INVALID_ARGUMENT"
@@ -154,4 +207,24 @@ const (
 	ErrAuthorityEpoch       = "AUTHORITY_EPOCH_MISMATCH"
 	ErrPolicyUnavailable    = "POLICY_UNAVAILABLE"
 	ErrPolicyHashMismatch   = "POLICY_HASH_MISMATCH"
+	// SPEC-003 stable error codes.
+	ErrCustodianDenied       = "CUSTODIAN_DENIED"
+	ErrSecretNotFound        = "SECRET_NOT_FOUND"
+	ErrSecretLeaseExpired    = "SECRET_LEASE_EXPIRED"
+	ErrSecretLeaseInvalid    = "SECRET_LEASE_INVALID"
+	ErrSecretLeaseReplayed   = "SECRET_LEASE_REPLAYED"
+	ErrAttestationInvalid    = "ATTESTATION_INVALID"
+	ErrAttestationExpired    = "ATTESTATION_EXPIRED"
+	ErrAttestationReplayed   = "ATTESTATION_REPLAYED"
+	ErrSecretRotationOverdue = "SECRET_ROTATION_OVERDUE"
+	ErrEgressRedirectBlocked = "EGRESS_REDIRECT_BLOCKED"
+	ErrEgressHostDenied      = "EGRESS_HOST_DENIED"
+	ErrEgressRequestInvalid  = "EGRESS_REQUEST_INVALID"
+	ErrEgressFailed          = "EGRESS_FAILED"
+	ErrWALCorrupt            = "WAL_CORRUPT"
+	ErrWALTornTail           = "WAL_TORN_TAIL"
+	ErrWALIOError            = "WAL_IO_ERROR"
+	ErrWitnessTimeout        = "WITNESS_TIMEOUT"
+	ErrSelfTestFailed        = "SELFTEST_FAILED"
+	ErrSecretLeakDetected    = "SECRET_LEAK_DETECTED"
 )
