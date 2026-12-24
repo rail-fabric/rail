@@ -23,29 +23,46 @@ const launchTick uint64 = 1000
 // superset of the SPEC-005 exec config; when Policy is empty the legacy
 // behavior is preserved.
 type workspaceConfig struct {
-	Version                    int      `json:"version,omitempty"`
-	WorkloadID                 string   `json:"workload_id,omitempty"`
-	Policy                     string   `json:"policy,omitempty"`
-	SecretFile                 string   `json:"secret_file"`
-	HeaderName                 string   `json:"header_name"`
-	Prefix                     string   `json:"prefix"`
-	Hosts                      []string `json:"hosts"`
-	TLSCAFile                  string   `json:"tls_ca_file"`
-	SocketPath                 string   `json:"socket_path"`
-	VerifierPubHex             string   `json:"verifier_pub_hex,omitempty"`
-	ReferenceMeasurementHex    string   `json:"reference_measurement_hex,omitempty"`
-	AttestKeyFile              string   `json:"attest_key_file,omitempty"`
-	RequireHardwareAttestation bool     `json:"require_hardware_attestation,omitempty"`
-	AllowedMethods             []string `json:"allowed_methods,omitempty"`
-	PathPrefix                 string   `json:"path_prefix,omitempty"`
-	MaxBodyBytes               int      `json:"max_body_bytes,omitempty"`
-	ReceiptsDir                string   `json:"receipts_dir,omitempty"`
-	PendingDir                 string   `json:"pending_dir,omitempty"`
-	ApproverKeyFile            string   `json:"approver_key_file,omitempty"`
-	ApproverPubFile            string   `json:"approver_pub_file,omitempty"`
-	ApproverID                 string   `json:"approver_id,omitempty"`
-	ResourceID                 uint64   `json:"resource_id,omitempty"`
-	AmountMinor                int64    `json:"amount_minor,omitempty"`
+	Version                    int               `json:"version,omitempty"`
+	WorkloadID                 string            `json:"workload_id,omitempty"`
+	Policy                     string            `json:"policy,omitempty"`
+	SecretFile                 string            `json:"secret_file"`
+	HeaderName                 string            `json:"header_name"`
+	Prefix                     string            `json:"prefix"`
+	Hosts                      []string          `json:"hosts"`
+	TLSCAFile                  string            `json:"tls_ca_file"`
+	SocketPath                 string            `json:"socket_path"`
+	VerifierPubHex             string            `json:"verifier_pub_hex,omitempty"`
+	ReferenceMeasurementHex    string            `json:"reference_measurement_hex,omitempty"`
+	AttestKeyFile              string            `json:"attest_key_file,omitempty"`
+	RequireHardwareAttestation bool              `json:"require_hardware_attestation,omitempty"`
+	AllowedMethods             []string          `json:"allowed_methods,omitempty"`
+	PathPrefix                 string            `json:"path_prefix,omitempty"`
+	MaxBodyBytes               int               `json:"max_body_bytes,omitempty"`
+	ReceiptsDir                string            `json:"receipts_dir,omitempty"`
+	PendingDir                 string            `json:"pending_dir,omitempty"`
+	ApproverKeyFile            string            `json:"approver_key_file,omitempty"`
+	ApproverPubFile            string            `json:"approver_pub_file,omitempty"`
+	ApproverID                 string            `json:"approver_id,omitempty"`
+	ResourceID                 uint64            `json:"resource_id,omitempty"`
+	AmountMinor                int64             `json:"amount_minor,omitempty"`
+	ServeAddr                  string            `json:"serve_addr,omitempty"`
+	ServeTools                 []serveToolConfig `json:"serve_tools,omitempty"`
+	ServeTLSCertFile           string            `json:"serve_tls_cert_file,omitempty"`
+	ServeTLSKeyFile            string            `json:"serve_tls_key_file,omitempty"`
+}
+
+// serveToolConfig binds one MCP tool name to a policy resource and a pinned
+// upstream egress destination (SPEC-007 §3.10, SPEC-008 §11).
+type serveToolConfig struct {
+	Name             string `json:"name"`
+	ResourceID       uint64 `json:"resource_id"`
+	Host             string `json:"host"`
+	Port             uint16 `json:"port,omitempty"`
+	Method           string `json:"method"`
+	Path             string `json:"path"`
+	ArgumentsSchema  string `json:"arguments_schema,omitempty"`
+	IdempotencyClass string `json:"idempotency_class,omitempty"`
 }
 
 func errOf(code, detail string) *core.Error {

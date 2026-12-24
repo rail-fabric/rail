@@ -54,6 +54,8 @@ func run(args []string) int {
 		return runApprove(args[1:])
 	case "platforms":
 		return runPlatforms(args[1:])
+	case "serve":
+		return runServe(args[1:])
 	case "help", "-h", "--help":
 		usage()
 		return exitOK
@@ -78,6 +80,7 @@ func usage() {
   rail verify checkpoint --body F --bundle F --log-pub HEX --witness-pubs HEX[,HEX] [--json|--pretty]
   rail verify entry --entry F [--json|--pretty]
   rail platforms [--json]
+  rail serve [--config F] [--listen ADDR] [--json]
   rail selftest [--substrate unix|vsock|namespace|ebpf] [--require-i1] [--external-isolation] [--multi-node] [--json]`)
 }
 

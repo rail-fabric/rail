@@ -33,21 +33,26 @@ const MCPMaxRequestBytes = MaxStreamBodyBytes + (1 << 20)
 // AgentEgressConfig carries the identity and custody binding shared by the
 // MCP gateway and the HTTP(S) proxy.
 type AgentEgressConfig struct {
-	Pipeline       *EgressPipeline
-	Custodian      *Custodian
-	Attestation    *AttestationResult
-	WorkloadID     [16]byte
-	FencingToken   uint64
-	PolicyEpoch    uint64
-	AuthorityEpoch uint64
-	Tick           TickSource
+	Pipeline    *EgressPipeline
+	Custodian   *Custodian
+	Attestation *AttestationResult
+	// AttestationSource, when non-nil, produces a fresh attestation result
+	// for each egress call so long-lived servers never reuse stale
+	// attestations (SPEC-007 §3.10, SPEC-008 §11). Attestation may be nil in
+	// that case.
+	AttestationSource func(nowTick uint64) (*AttestationResult, *Error)
+	WorkloadID        [16]byte
+	FencingToken      uint64
+	PolicyEpoch       uint64
+	AuthorityEpoch    uint64
+	Tick              TickSource
 	// Policy optionally binds RAILPOL2 destination constraints
 	// (method/path/body limits) to every agent egress call.
 	Policy *Snapshot
 }
 
 func (c *AgentEgressConfig) validate() *Error {
-	if c == nil || c.Pipeline == nil || c.Custodian == nil || c.Attestation == nil || c.Tick == nil {
+	if c == nil || c.Pipeline == nil || c.Custodian == nil || (c.Attestation == nil && c.AttestationSource == nil) || c.Tick == nil {
 		return errCode(ErrInvalidArgument, "agent egress config")
 	}
 	if isZero16(c.WorkloadID) || c.FencingToken == 0 || c.PolicyEpoch == 0 || c.AuthorityEpoch == 0 {
@@ -107,6 +112,17 @@ func (c *AgentEgressConfig) executeEgress(secretID [16]byte, resourceID uint64, 
 		port = 443
 	}
 	nowTick := c.Tick.NowTick()
+	attestation := c.Attestation
+	if c.AttestationSource != nil {
+		var aerr *Error
+		attestation, aerr = c.AttestationSource(nowTick)
+		if aerr != nil {
+			return out, aerr
+		}
+		if attestation == nil {
+			return out, errCode(ErrAttestationInvalid, "agent attestation source")
+		}
+	}
 	canonHeaders := egressHeadersCanonical(headers)
 	payload, digest := envelopePayloadForBody(body)
 	env, berr := BuildEnvelope(OpcodeAuthorizeRead, 0, c.PolicyEpoch, 0, 1, 0, c.WorkloadID, resourceID, idemKey, payload)
@@ -133,7 +149,7 @@ func (c *AgentEgressConfig) executeEgress(secretID [16]byte, resourceID uint64, 
 		IdempotencyKey: idemKey, FencingToken: c.FencingToken,
 		PolicyEpoch: c.PolicyEpoch, AuthorityEpoch: c.AuthorityEpoch,
 	}
-	token, lerr := c.Custodian.IssueLease(c.Attestation, leaseReq, nowTick)
+	token, lerr := c.Custodian.IssueLease(attestation, leaseReq, nowTick)
 	if lerr != nil {
 		return out, lerr
 	}

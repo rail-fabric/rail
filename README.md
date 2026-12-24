@@ -3,8 +3,9 @@
 Rail is a deterministic execution and cryptographic clearing fabric: an
 out-of-band secret custodian, just-in-time egress injector, crash-safe durable
 receipt WAL, witness checkpoint coordinator, DNS/TLS-pinned egress adapter,
-host isolation substrates, a zero-friction `rail` CLI, an MCP tool gateway and
-HTTP CONNECT proxy, multi-node fencing replication, hardware/TPM/SPIFFE
+host isolation substrates, a zero-friction `rail` CLI with a standalone
+`rail serve` gateway/proxy server, an MCP tool gateway and HTTP CONNECT proxy,
+multi-node fencing replication, Nitro/TPM/SPIFFE/Intel TDX/AMD SEV-SNP
 attestation adapters, and offline verification SDKs for Rust, Node.js, and
 Python.
 
@@ -168,6 +169,7 @@ rail exec               [--config F] [--workload-id HEX32] [--amount N] [--resou
                         -- <command...>
 rail approve            [--workspace D] [--escrow-id HEX32] [--json]
 rail platforms          [--json]
+rail serve              [--config F] [--listen ADDR] [--json]
 rail verify receipt     --receipt F --entry F --pub HEX [--alg 8|19] [--json] [--pretty]
 rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX [--json] [--pretty]
 rail verify checkpoint  --body F --bundle F --log-pub HEX --witness-pubs HEX,HEX[,HEX] [--json] [--pretty]
@@ -191,10 +193,10 @@ self-test (`multi_node_election`, `multi_node_replication`,
   lifts the 4 KiB payload ceiling to 16 MiB (`MaxStreamBodyBytes`), with
   body-digest binding, escrow, idempotency, and receipt verification intact.
 - **Attestation adapters (I1+I5):** `aws-nitro-nsm` (COSE_Sign1 ES384),
-  `tpm2-quote`, and `spiffe-x509-svid` (`RAILSPF1`) make
+  `tpm2-quote`, `spiffe-x509-svid` (`RAILSPF1`), `intel-tdx` (DCAP Quote v4),
+  and `amd-sev-snp` (1184-byte attestation report) make
   `SecretClass.Production` verifiable without operator trust; replay is
-  rejected (`ATTESTATION_REPLAYED`). Intel TDX and AMD SEV-SNP remain
-  `DEFERRED-REFUSED` with reserved constants.
+  rejected (`ATTESTATION_REPLAYED`).
 - **Live witness rotation and repair (I3+I4):** `RotateWitnesses` changes
   witness keys and quorum thresholds live while historical receipts remain
   verifiable offline (`RAIL-WITNESS-EPOCH-V1` epoch binding); `RepairWAL`
@@ -241,11 +243,40 @@ Adversarial audit fixes shipped after GATE-0012:
 - **Policy builder:** `BuildPolicy2` rejects the same unsafe path bytes as
   `ParsePolicy2`.
 
+### GATE-0014 completion (zero deferred features)
+
+- **`rail serve` standalone server:** one CLI command exposes the MCP
+  2026-07-28 gateway (`/mcp`), transparent HTTP/CONNECT proxy, `/healthz`, and
+  Agent Plugins 1.0 discovery (`/.well-known/agent-plugin.json`) configured
+  from `rail.toml` / RAILPOL2 and `rail.workspace.json`; strict timeouts,
+  per-request fresh attestation (`AttestationSource`), and graceful
+  `SIGINT`/`SIGTERM` shutdown.
+- **Intel TDX and AMD SEV-SNP attestation verifiers:** strict vendor binary
+  parsers, signature/QE/PCK and report-data bindings, deterministic
+  measurements, and tampered-fixture rejection. No `DEFERRED-REFUSED`
+  capabilities remain.
+- **Linux CI runtime proof:** `.github/workflows/ci.yml` runs `go test -race`
+  across all Go modules, `rail selftest` / `--multi-node`, Rust, Node.js, and
+  Python suites on `ubuntu-24.04`.
+- **Extended fuzzing:** `FuzzTDXQuote`, `FuzzSNPReport`, `FuzzPolicy2`,
+  `FuzzStreamRequest`, and `FuzzServeRequest` each exercised for ≥50,000
+  executions.
+
 ### Protect an existing agent (5-minute recipe)
 
-The MCP gateway (`core.NewMCPGateway`) and forward proxy
-(`core.NewProxyHandler`) are Go `net/http` handlers mounted in your service;
-the Python and Node.js clients are drop-in adapters with zero dependencies.
+Start the standalone gateway/proxy with one command:
+
+```sh
+rail init --dir demo && cd demo
+rail serve --config rail.workspace.json --json
+# POST http://127.0.0.1:8787/mcp (MCP 2026-07-28 tools/call)
+# proxy: http://127.0.0.1:8787 (HTTP_PROXY / HTTPS_PROXY)
+# discovery: http://127.0.0.1:8787/.well-known/agent-plugin.json
+```
+
+The Python and Node.js clients are drop-in adapters with zero dependencies;
+the same handlers can also be mounted in a Go service via `core.NewMCPGateway`
+and `core.NewProxyHandler`.
 
 ```python
 # Python (packages/python/rail_agent.py) — existing tool loop, two lines:
@@ -310,9 +341,9 @@ codes 0–156. `@rail-fabric/sdk/agent` adds `RailMCPClient` and `railProxyEnv`;
   `policyfile/` (strict TOML/JSON policy compiler), `transport/` (DNS-pinned
   TLS 1.3 sender), `localipc/` (Unix-socket IPC server/client with peer-UID
   checks), `hostiso/` (isolation adapters and cross-OS matrix).
-- `cmd/rail/` — unified `rail` CLI (`init`, `exec`, `approve`, `verify`,
-  `policy`, `platforms`, `selftest`); Apache-2.0 source, distributed as an
-  AGPL-3.0-only combined binary.
+- `cmd/rail/` — unified `rail` CLI (`init`, `serve`, `exec`, `approve`,
+  `verify`, `policy`, `platforms`, `selftest`); Apache-2.0 source, distributed
+  as an AGPL-3.0-only combined binary.
 - `specs/` — frozen specifications (`SPEC-000`–`SPEC-008`) and the
   hash-chained gate ledger (Apache-2.0).
 - `tools/rail-gate/` — deterministic offline commit gatekeeper (Apache-2.0).
@@ -358,6 +389,7 @@ and batch metrics carry the latency signal. Linux CI numbers are `UNVERIFIED`.
 | SPEC-007 | `go test -run '^$' -bench 'Policy2' -benchmem ./core` | `RAILPOL2` 100k-rule lookup 553.4 ns/op, 0 B/op, 0 allocs/op; large-payload streaming and MCP gateway tests pass (200 KB tool args, 10 MiB direct payload, replay/conflict/oversize refusals) |
 | SPEC-007 | cross-language PQ + agent suites | Go, Rust (incl. 11 shared hybrid vectors), Node 33/33 (pure-JS ML-DSA-65), Python 4/4; `rail selftest --multi-node` 3/3 checks pass |
 | SPEC-008 | `go test ./core -run 'Replication|Frontier|Proxy|Capability|MCPGateway|Attestation|BuildPolicy2'` | GATE-0013 adversarial fixes pass; Node 35/35 and Python 6/6 adapter hardening tests pass |
+| SPEC-007/008 | `go test ./cmd/rail -run TestServe` + `go test ./core -run 'TDX|SNP'` | GATE-0014 `rail serve` end-to-end MCP/proxy/discovery/graceful-shutdown tests and Intel TDX / AMD SEV-SNP valid/tampered fixture tests pass; extended fuzz targets ≥50,000 execs each |
 
 Fuzz targets (`go test -fuzz`): 14 core targets, 2 transport targets
 (`FuzzValidateHost`, `FuzzPinnedControl`), and 3 SPEC-006 targets

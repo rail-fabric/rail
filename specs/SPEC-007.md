@@ -2,11 +2,11 @@
 
 - **Spec ID:** SPEC-007
 - **Status:** FROZEN
-- **Version:** 2.0.0
+- **Version:** 2.1.0
 - **Date:** 2026-12-24
 - **Governing parent:** `specs/SPEC-000.md` — `sha256:cbf9cb3c9526fd6bad4ea4d395325c404faf45a9ad029ac1bee798925b929a28`, FROZEN (v2.1.0)
 - **Implementation dependencies:** `specs/SPEC-002.md` — `sha256:87c0284767813a228571a6179f73faf80530acbe57dde76a1b9fc92ad827c2e5`, FROZEN (v2.1.0); `specs/SPEC-003.md` — `sha256:a6cd9b0ff8499698b461ed950350fda49cebfc11e7b4e22ffc73d7e0ebbfcb95`, FROZEN (v2.0.1); `specs/SPEC-005.md` — `sha256:30765c9153042dc99d36c77ea5b9ec5e096357110d39620a2f6007f569b3170e`, FROZEN (v2.0.1); `specs/SPEC-006.md` — `sha256:4a42a468ff4f19738f8534b7db4deb0db3640af77ccf0d40f46bd68a56735b31`, FROZEN (v2.0.1)
-- **Freeze rule:** Frozen on 2026-12-24 in `GATE-0011` (v1.0.1, `sha256:6cec0cf7ec022c4c1e912d97fcee8b58e44579f91834198f18557346d513b0af`). Amended and refrozen as v2.0.0 on 2026-12-24 in `GATE-0012`; the frozen content hash is recorded in `RESULT-0012`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Freeze rule:** Frozen on 2026-12-24 in `GATE-0011` (v1.0.1, `sha256:6cec0cf7ec022c4c1e912d97fcee8b58e44579f91834198f18557346d513b0af`). Amended and refrozen as v2.0.0 on 2026-12-24 in `GATE-0012`; amended and refrozen as v2.1.0 on 2026-12-24 in `GATE-0014`; the frozen content hash is recorded in `RESULT-0014`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN`, `MEASURED`, `PUBLISHED`, `UNVERIFIED` as defined in `SPEC-000`.
 - **Implementation status vocabulary:** `ACTIVE` (implemented and tested in this change), `DEFERRED-REFUSED` (contract fixed; the running system MUST refuse the feature with a stable error rather than silently degrade).
@@ -16,16 +16,14 @@
 ### 1.1 Scope
 
 This specification closes the 2027 production gaps identified by the Phase 1
-audit (`F1`–`F17`, `N1`–`N8`) of `SPEC-000`–`SPEC-006`. Version 2.0.0 marks
-every capability from the v1.0.1 `DEFERRED-REFUSED` set as `ACTIVE` except the
-Intel TDX and AMD SEV-SNP attestation providers, which remain explicitly
-refused:
+audit (`F1`–`F17`, `N1`–`N8`) of `SPEC-000`–`SPEC-006`. Version 2.1.0 marks
+every capability from the v1.0.1 `DEFERRED-REFUSED` set as `ACTIVE`; no feature
+remains refused:
 
 1. A single boot-time monotonic tick domain (`§3.1`, `ACTIVE`).
 2. Hardware-rooted attestation levels and production secret classes (`§3.2`,
    `ACTIVE`; concrete providers: AWS Nitro NSM, TPM 2.0 quote, SPIFFE
-   X.509-SVID; Intel TDX and AMD SEV-SNP remain `DEFERRED-REFUSED` and refuse
-   with `UNSUPPORTED_SUBSTRATE`).
+   X.509-SVID, Intel TDX DCAP Quote v4, and AMD SEV-SNP attestation report).
 3. Locked-arena secret lifecycle (`§3.3`, `ACTIVE`).
 4. Hybrid Ed25519 + ML-DSA-65 clearing receipts and batch verification (`§3.4`,
    `ACTIVE` in Go, Rust, and Node.js, including pure-JS FIPS 204 verification).
@@ -38,8 +36,9 @@ refused:
 8. Non-blocking witness coordination, live witness rotation, epoch
    checkpoints, quorum changes, and WAL corruption repair (`§3.8`, `ACTIVE`).
 9. Multi-node fencing/idempotency/spend/rate replication (`§3.9`, `ACTIVE`).
-10. Stateless MCP 2026-07-28 gateway and transparent HTTP(S) proxy (`§3.10`,
-    `ACTIVE`).
+10. Stateless MCP 2026-07-28 gateway, transparent HTTP(S) proxy, and the
+    standalone `rail serve` server with `.well-known/agent-plugin.json`
+    discovery (`§3.10`, `ACTIVE`).
 11. Capability-bound secret leases including JSON-schema body pinning
     (`§3.11`, `ACTIVE`).
 12. Python and TypeScript/Node.js agent adapters for zero-friction adoption
@@ -52,9 +51,10 @@ refused:
   `ml-dsa =0.1.3` in Rust) and a pure-JavaScript FIPS 204 verifier in Node.js;
   all are pinned by version and integrity hash.
 - No availability promise under partition or resource exhaustion; fail closed.
-- Intel TDX and AMD SEV-SNP attestation providers are not shipped; their
-  provider names remain reserved and MUST refuse with `UNSUPPORTED_SUBSTRATE`
-  until a reviewed implementation is pinned.
+- Attestation providers verify hardware evidence and bind it to workload and
+  nonce; they do not fetch or validate live platform collateral (Intel PCS
+  TCB Info/QE Identity/CRLs, AMD KDS CRLs) in the offline verifier. Operators
+  pin roots or keys; collateral freshness is an out-of-band operational step.
 - No live registry publication, no remote push, no deployment.
 
 ### 1.3 Invariants served
@@ -173,10 +173,60 @@ refused:
   `spiffe://<trust_domain>/...`, derives the workload identifier from the
   first 16 bytes of `SHA-256(uri)`, and requires it to match the expected
   workload and nonce.
-- **Intel TDX** (`ProviderIntelTDX = "intel-tdx"`) and **AMD SEV-SNP**
-  (`ProviderAMDSEVSNP = "amd-sev-snp"`) remain `DEFERRED-REFUSED`: the names
-  are reserved constants, no provider is registered for them, and
-  `VerifyProvider` MUST return `UNSUPPORTED_SUBSTRATE`.
+- **Intel TDX** (`ProviderIntelTDX = "intel-tdx"`): `NewIntelTDXProvider(IntelTDXConfig{AttestationKeys []*ecdsa.PublicKey, TrustAnchors *x509.CertPool, Now func() time.Time})`
+  requires at least one pinned P-256 attestation key or a PCK trust anchor
+  pool. Evidence is a raw Intel TDX DCAP Quote v4 (bounded by
+  `MaxHardwareEvidenceBytes = 65536`): 48-byte header (little-endian
+  `version = 4`, `att_key_type = 2`, `tee_type = 0x00000081`, `pce_svn`,
+  `qe_svn`, `qe_vendor_id = 939a7233f79c4ca9940a0db3957f0607`, 20-byte
+  `user_data`), 584-byte TD10 report body (`tee_tcb_svn[16]`, `mr_seam[48]`,
+  `mrsigner_seam[48]`, `seam_attributes[8]`, `td_attributes[8]`, `xfam[8]`,
+  `mr_td[48]` at body offset 0x88, `mr_config_id[48]`, `mr_owner[48]`,
+  `mr_owner_config[48]`, `rtmr0..rtmr3[48]` at body offset 0x148,
+  `report_data[64]` at body offset 0x208), `signed_data_size` u32, and ECDSA
+  auth data: `signature[64]` (r||s), `ecdsa_attestation_key[64]` (x||y),
+  certification data type `0x6` + u32 size + QE certification data
+  (`qe_report[384]`, `qe_report_signature[64]`, u16 `qe_auth_data_size` +
+  bytes, PCK cert chain type `0x5` + u32 size + three PEM certificates
+  `Intel SGX PCK Certificate` → `Intel SGX PCK Platform CA` or `Processor CA`
+  → `Intel SGX Root CA`). The verifier MUST reject any length other than
+  `636 + signed_data_size`, non-canonical sizes, trailing bytes, non-P-256
+  keys, and off-curve points. It verifies the quote signature (ECDSA P-256
+  over SHA-256 of header||body), verifies `qe_report.report_data[0:32] =
+  SHA-256(attestation_key || qe_auth_data)` with bytes 32..63 zero, verifies
+  the QE report signature (ECDSA P-256 over SHA-256(qe_report) with the PCK
+  leaf key), verifies the PCK chain signatures and, when `TrustAnchors` is
+  set, X.509 chain verification to the configured roots (or requires the
+  attestation key to equal a pinned key when `AttestationKeys` is used).
+  `report_data[0:32] = workload_id || nonce` and
+  `report_data[32:64] = SHA-256("RAIL-TDX-BIND-V1" || report_data[0:32])`;
+  `Measurement = SHA-256("RAIL-TDX-MR-V1" || mr_td || rtmr0 || rtmr1 || rtmr2 || rtmr3)`.
+  Any mismatch fails with `ATTESTATION_INVALID`.
+- **AMD SEV-SNP** (`ProviderAMDSEVSNP = "amd-sev-snp"`):
+  `NewAMDSEVSNPProvider(AMDSEVSNPConfig{AttestationKeys []*ecdsa.PublicKey, EndorsementCerts [][]byte, TrustAnchors *x509.CertPool, Intermediates *x509.CertPool, Now func() time.Time})`
+  requires at least one pinned P-384 key or DER endorsement certificate;
+  `TrustAnchors` requires `EndorsementCerts`. Evidence is a raw 1184-byte
+  (`0x4A0`) SEV-SNP attestation report: 672-byte (`0x2A0`) body and 512-byte
+  signature. Body (little-endian): `version` u32 (2..5), `guest_svn` u32,
+  `policy` u64, `family_id[16]`, `image_id[16]`, `vmpl` u32,
+  `signature_algo` u32 (must be `1` = ECDSA P-384/SHA-384), `current_tcb` u64,
+  `platform_info` u64, `signer_info` u32 (reserved bits 5..31 zero; signing
+  key bits 2..4 MUST NOT be 7 = none), reserved `[0x4C:0x50]`,
+  `report_data[64]` at 0x50, `measurement[48]` at 0x90, `host_data[32]`,
+  `id_key_digest[48]`, `author_key_digest[48]`, `report_id[32]`,
+  `report_id_ma[32]`, `reported_tcb` u64, CPUID bytes at 0x188, reserved
+  region zeroed per version, `chip_id[64]`, `committed_tcb` u64,
+  build/minor/major bytes, `launch_tcb` u64, mitigation vectors, reserved
+  zero bytes through 0x2A0. Signature: `R` and `S` are 72-byte little-endian
+  integers at 0x2A0 and 0x2E8; bytes `[0x330:0x4A0]` MUST be zero. The
+  verifier rejects wrong length, version outside 2..5, nonzero reserved
+  bytes, and invalid signature algorithm; verifies ECDSA P-384/SHA-384 over
+  `report[0:0x2A0]` with a configured key (or certificate key, additionally
+  chain-verified to `TrustAnchors` when set); requires
+  `report_data[0:32] = workload_id || nonce` and
+  `report_data[32:64] = SHA-256("RAIL-SNP-BIND-V1" || report_data[0:32])`;
+  `Measurement = SHA-256("RAIL-SNP-MEASUREMENT-V1" || measurement[48])`.
+  Any mismatch fails with `ATTESTATION_INVALID`.
 
 ### 3.3 Locked secret lifecycle — ACTIVE
 
@@ -497,6 +547,51 @@ tag(399) [ bstr(EdCOSE_Sign1), bstr(MLDSACOSE_Sign1) ]
   400; resource exhausted → 429; unsupported substrate → 501; custodian/lease/
   attestation failures → 502.
 
+**Long-lived attestation (`AgentEgressConfig.AttestationSource`):**
+
+- `AgentEgressConfig` MUST accept an optional
+  `AttestationSource func(nowTick uint64) (*AttestationResult, *Error)`. When
+  non-nil it is called for every egress call and its result is used for lease
+  issuance; `Attestation` may be nil in that case. A nil result or error fails
+  the call before any lease is issued. Validation requires at least one of
+  `Attestation` or `AttestationSource`.
+
+**Standalone server (`rail serve`, `cmd/rail/serve.go`):**
+
+- `rail serve [--config F] [--listen ADDR] [--json]` loads the workspace
+  config (default `rail.workspace.json`), the policy (`rail.toml` or a
+  compiled `RAILPOL1`/`RAILPOL2` file), the secret, the local attest key, the
+  receipt WAL at `<receipts_dir>/serve.wal` (opened with mid-log repair and
+  quarantine), and starts one HTTP listener (default `127.0.0.1:8787`,
+  overridable by `--listen` or `serve_addr`).
+- Workspace config extensions: `serve_addr`, `serve_tools` (list of
+  `{name, resource_id, host, port, method, path, arguments_schema,
+  idempotency_class}`), `serve_tls_cert_file`, `serve_tls_key_file`. Every
+  tool binding MUST pass `NewMCPGateway` validation and
+  `CheckRuleConstraints` against the policy at startup; `arguments_schema`
+  may be inline JSON or a path to a schema file (≤64 KiB). A tool binding for
+  a missing/denied policy resource fails startup with `CAPABILITY_DENIED`.
+- Routing on the single listener: `CONNECT` and absolute-form requests go to
+  the forward proxy; `POST /mcp` goes to the MCP gateway; `GET`/`HEAD
+  /.well-known/agent-plugin.json` returns deterministic Agent Plugins 1.0
+  discovery metadata (`$schema =
+  https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`, `name =
+  rail-gateway`, `version`, `description`, `license`, `author`, and
+  `extensions["org.rail"]` containing `mcp_endpoint`, `protocol_version`,
+  `proxy_url`, and the bound `tools` list); `GET`/`HEAD /healthz` returns
+  `{"status":"ok"}`; other paths return JSON 404. Non-GET discovery/health
+  returns 405 with `Allow: GET`.
+- Server limits: `ReadHeaderTimeout = 5s`, `ReadTimeout = 60s`,
+  `WriteTimeout = 120s`, `IdleTimeout = 60s`, `MaxHeaderBytes = 64 KiB`.
+  `SIGINT`/`SIGTERM` triggers graceful `http.Server.Shutdown` (10 s bound),
+  pipeline close, WAL sync/close, and custodian secret zeroization. Startup
+  emits structured JSON diagnostics (`listening`, `mcp_endpoint`,
+  `discovery_url`, `proxy_url`, `protocol_version`, `tools`, `policy_hash`)
+  with `--json`, or sanitized human-readable lines otherwise. `serve` refuses
+  `require_hardware_attestation=true` unless a hardware provider is
+  configured, and refreshes software attestation per request via
+  `AttestationSource` (never reusing a stale 300-second attestation).
+
 ### 3.11 Capability-bound secret leases — ACTIVE
 
 - `SecretCapability{Methods []uint8, PathPrefix string, MaxBodyBytes int, BodySchema *CapabilitySchema}`
@@ -639,7 +734,7 @@ RESULT entry.
 | `IDEMPOTENCY_CONFLICT` | Reused idempotency key with different request digest | Deny |
 | `CHECKPOINT_NO_QUORUM` | Leader cannot reach majority / witness quorum | Deny mutation |
 | `TICK_REGRESSION` (existing) | Boot tick decreased | Deny |
-| `UNSUPPORTED_SUBSTRATE` | Reserved provider (TDX/SEV-SNP), CONNECT without TLS config, or unsupported runtime feature | Refuse at startup/parse/request |
+| `UNSUPPORTED_SUBSTRATE` | CONNECT without TLS config or unsupported runtime feature | Refuse at startup/parse/request |
 
 ## 7. Concurrency model
 
@@ -665,8 +760,9 @@ RESULT entry.
 - Production secret classes require `ExternalIsolation=true`, a hardware
   `AttestationProvider`, and `BootTimeClock=true`; otherwise
   `UNSUPPORTED_SUBSTRATE`.
-- Intel TDX and AMD SEV-SNP attestation providers MUST refuse with
-  `UNSUPPORTED_SUBSTRATE` until implemented.
+- All five hardware attestation providers (Nitro NSM, TPM 2.0, SPIFFE,
+  Intel TDX, AMD SEV-SNP) are `ACTIVE` and fail closed with
+  `ATTESTATION_INVALID` on malformed, tampered, or unbound evidence.
 
 ## 9. Budgets, acceptance, and compatibility
 
@@ -715,6 +811,24 @@ RESULT entry.
   root.
 - `PUBLISHED`: SPIFFE X.509-SVID specification — a SPIFFE ID is a URI SAN of
   the form `spiffe://<trust_domain>/<path>`; SVIDs chain to a trust bundle.
+- `PUBLISHED`: Intel TDX DCAP Quote v4 ABI (Intel TDX DCAP Quote Generation
+  and Verification Library; google/go-tdx-guest `abi/abi.go`, 2026-12-24) —
+  48-byte header (`version=4`, `att_key_type=2`, `tee_type=0x00000081`),
+  584-byte TD10 report body (`mr_td` at 0x88, RTMR0..3 at 0x148, `report_data`
+  at 0x208), `signed_data_size`, ECDSA P-256 auth data with QE report and PCK
+  certificate chain; quote signature covers header||body (SHA-256); QE report
+  `report_data = SHA-256(attestation_key || qe_auth_data) || zeros`.
+- `PUBLISHED`: AMD SEV-SNP ABI attestation report (AMD SEV-SNP ABI
+  specification; google/go-sev-guest `abi/abi.go` and `verify/verify.go`,
+  2026-12-24) — 1184-byte report (`0x4A0`), 672-byte body, 512-byte signature
+  at 0x2A0 with 72-byte little-endian R and S, ECDSA P-384/SHA-384 over
+  body[0:0x2A0], `report_data` at 0x50, `measurement` at 0x90.
+- `PUBLISHED`: Agent Plugins 1.0 (GitHub Copilot CLI plugin documentation,
+  2026-12-24; agent-plugins.org schema 1.0.0) — plugin manifest schema
+  `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json` allows
+  `$schema`, `name`, `version`, `description`, `author`, `homepage`,
+  `repository`, `license`, `keywords`, `extensions`; MCP servers use
+  `streamable-http` transport.
 - `PUBLISHED`: FIPS 204 ML-DSA — pure ML-DSA signing/verification with empty
   context uses `M' = 0x00 || 0x00 || M`; `c~` is 48 bytes for ML-DSA-65.
 - `PUBLISHED`: SLSA v1.2 is RC1, not a final standard.
@@ -747,13 +861,17 @@ RESULT entry.
 | A14 | Witness rotation invalidates historical receipts | Epoch checkpoints verify under old keys; rotation recorded in-log | `TestWitnessRotationAndHistoricalVerification` |
 | A15 | Oversized tool payload bypasses envelope or exhausts memory | Streaming path enforces 16 MiB cap and SHA-256 binding before lease; envelope stays ≤4,096 bytes | `TestStreamEgressRequestRoundtripAndTamper`, `TestMCPGatewayLargePayloadStreaming` |
 | A16 | Unbounded JSON / schema / header input causes panic or exhaustion | Strict JSON depth/node/duplicate-key bounds; schema compile bounds; request size caps | `TestCapabilitySchemaCompileRejections`, `TestMCPGatewayHeaderAndBodyRejections` |
+| A17 | Forge/tamper Intel TDX quote or QE/PCK binding | Quote, QE report, PCK chain signatures and report_data binding verified; malformed/trailing bytes rejected | `TestIntelTDXProvider`, `FuzzTDXQuote` |
+| A18 | Forge/tamper AMD SEV-SNP report or reuse reserved bytes | ECDSA P-384/SHA-384 over body, MBZ constraints, little-endian R/S parsing, report_data binding | `TestAMDSEVSNPProvider`, `FuzzSNPReport` |
+| A19 | Reuse stale attestation on a long-lived `rail serve` process | Per-request `AttestationSource` refreshes nonce-bound attestation within 300 s | `TestServeHandlerMCPProxyAndDiscovery`, `TestServeCommandGracefulShutdown` |
+| A20 | Unauthenticated/oversized/malformed requests to the standalone server | Strict HTTP timeouts/header limits, JSON 404/405, MCP/Proxy validation before leases, fuzzed dispatch | `TestServeConfigRejections`, `FuzzServeRequest` |
 | C1 | Tick-domain mixing (`1000` vs wall clock) | Unified `BootTick`; regression test | `TestExecBootTickDomain` |
 | C2 | Log holds witness keys and forges quorum | `AllowLocalWitnesses` false by default | `TestCheckpointRequiresExternalWitnesses` |
 
 ## Appendix C — Deferred features and refusal codes
 
-Only the Intel TDX and AMD SEV-SNP attestation providers remain
-`DEFERRED-REFUSED` and refuse with `UNSUPPORTED_SUBSTRATE`. All other features
-from v1.0.1 (`RAILPOL2`, streaming payloads, witness rotation, WAL repair,
-multi-node replication, MCP gateway, HTTP(S) proxy, JSON-schema pinning, Node
-ML-DSA-65 verification) are `ACTIVE` as specified above.
+No feature remains `DEFERRED-REFUSED`. Every capability from v1.0.1 and v2.0.0
+(`RAILPOL2`, streaming payloads, witness rotation, WAL repair, multi-node
+replication, MCP gateway, HTTP(S) proxy, JSON-schema pinning, Node ML-DSA-65
+verification, Intel TDX and AMD SEV-SNP attestation providers, and the
+standalone `rail serve` server) is `ACTIVE` as specified above.

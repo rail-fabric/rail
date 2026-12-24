@@ -2,11 +2,11 @@
 
 - **Spec ID:** SPEC-008
 - **Status:** FROZEN
-- **Version:** 1.0.0
+- **Version:** 1.1.0
 - **Date:** 2026-12-24
 - **Governing parent:** `specs/SPEC-000.md` — `sha256:cbf9cb3c9526fd6bad4ea4d395325c404faf45a9ad029ac1bee798925b929a28`, FROZEN (v2.1.0)
-- **Implementation dependencies:** `specs/SPEC-007.md` — `sha256:72913404febe39808902c3cebf7e327ebe097a47e21c7d05f4be92f1c7eda134`, FROZEN (v2.0.0)
-- **Freeze rule:** Frozen on 2026-12-24 in `GATE-0013`; the frozen content hash is recorded in `RESULT-0013`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Implementation dependencies:** `specs/SPEC-007.md` — `sha256:9b670a008ae9a395c365f94f6c15b2cbe580ad4ca6f755e10c66885777c3e317`, FROZEN (v2.0.0)
+- **Freeze rule:** Frozen on 2026-12-24 in `GATE-0013`; amended and refrozen as v1.1.0 on 2026-12-24 in `GATE-0014`; the frozen content hash is recorded in `RESULT-0014`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN`, `MEASURED`, `PUBLISHED`, `UNVERIFIED` as defined in `SPEC-000`.
 
@@ -151,7 +151,64 @@ ASCII, `%`, `\`, `#`, or `..`, matching `ParsePolicy2` exactly.
 Receipts, policies, egress frames, MCP requests, and SDK APIs are backward
 compatible. Replica persistence files written with `RAILREP1` are rejected as
 `WAL_CORRUPT`; no production cluster state predates `GATE-0012`. Remaining
-risks are tracked in `RESULT-0013`: Linux-only runtime probes remain
-`UNVERIFIED` on Windows hosts, TDX/SEV-SNP attestation remains
-`DEFERRED-REFUSED`, and the MCP gateway and proxy remain Go library handlers
-rather than a standalone CLI server.
+risks are tracked in `RESULT-0014`: Linux-only runtime probes are executed by
+the Ubuntu CI workflow but were `UNVERIFIED` on the local Windows host;
+offline TDX/SNP verifiers do not fetch live platform collateral (Intel PCS
+TCB/QE/CRL, AMD KDS CRL) and rely on operator-pinned roots/keys; Rust
+`ml-dsa 0.1.3` is not independently audited; bounded model/fuzz checks are
+not universal proofs.
+
+## 11. GATE-0014 amendments (2026-12-24)
+
+### 11.1 Hardware attestation completion (I1, I5)
+
+Intel TDX (`ProviderIntelTDX = "intel-tdx"`) and AMD SEV-SNP
+(`ProviderAMDSEVSNP = "amd-sev-snp"`) are `ACTIVE` providers per SPEC-007
+§3.2. `NewIntelTDXProvider` accepts raw DCAP Quote v4 evidence with pinned
+P-256 attestation keys and/or Intel PCK root anchors; `NewAMDSEVSNPProvider`
+accepts raw 1184-byte reports with pinned P-384 keys and/or DER endorsement
+certificates plus optional AMD trust anchors. Both parse strictly, reject
+nonzero reserved/trailing bytes, verify vendor signatures and workload/nonce
+bindings, and derive deterministic 32-byte measurements. No feature remains
+`DEFERRED-REFUSED`; `UNSUPPORTED_SUBSTRATE` is reserved for unsupported
+runtime substrates and CONNECT without TLS termination.
+
+### 11.2 Standalone server (`rail serve`) and discovery (I2, I3, I4, I5)
+
+`cmd/rail/serve.go` implements `rail serve [--config F] [--listen ADDR]
+[--json]` per SPEC-007 §3.10. One listener multiplexes the MCP 2026-07-28
+gateway (`/mcp`), the transparent forward proxy (CONNECT and absolute-form
+requests), Agent Plugins 1.0 discovery
+(`/.well-known/agent-plugin.json`), and `/healthz`. Workspace config gains
+`serve_addr`, `serve_tools`, `serve_tls_cert_file`, and `serve_tls_key_file`;
+tool bindings are validated against the policy (`rail.toml` compiled to
+RAILPOL1 converted to RAILPOL2, or a native RAILPOL2 arena) at startup.
+Long-lived servers MUST use `AgentEgressConfig.AttestationSource` to mint a
+fresh nonce-bound attestation per request rather than reusing a static
+result. The server enforces strict read/header/write/idle timeouts and
+graceful shutdown on `SIGINT`/`SIGTERM` (10-second shutdown bound), closing
+the pipeline, syncing/closing the WAL, and zeroizing custodian secrets.
+
+### 11.3 Linux CI runtime proof automation
+
+`.github/workflows/ci.yml` MUST run on `ubuntu-24.04` with read-only
+permissions and SHA-pinned actions:
+
+- `go test -race ./... -count=1` in `core`, `cmd/rail`, `tools/rail-gate`,
+  and `tools/release-check`, exercising Linux `CLOCK_BOOTTIME`, `mlock`,
+  `MADV_DONTDUMP`, `PR_SET_DUMPABLE`, `SO_PEERCRED`, namespace/eBPF probes;
+- `rail selftest --json` and `rail selftest --multi-node --json`;
+- `cargo fmt --check && cargo test --locked` for `rail-wire`, `rail-verify`,
+  `rail-sdk`; `npm test` for both npm packages; `python3 -m unittest` for the
+  Python adapter; and the existing license/workflow/ruleset/DCO checks.
+
+### 11.4 Fuzzing and evidence
+
+New fuzz targets: `FuzzTDXQuote`, `FuzzSNPReport`, `FuzzPolicy2`,
+`FuzzStreamRequest` (core) and `FuzzServeRequest` (cmd/rail), plus the
+deterministic mutation harnesses `TestGate0014MutationHarness` (50,000
+mutations each for TDX, SNP, RAILPOL2, and RAILSTR1) and
+`TestServeMutationHarness` (50,000 mutated HTTP requests through the real
+serve handler). Gate 4 MUST run bounded Go fuzz passes and both harnesses so
+each target reaches at least 50,000 total executions, and record the observed
+counts in `RESULT-0014`.

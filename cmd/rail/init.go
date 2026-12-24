@@ -143,6 +143,10 @@ func runInit(args []string) int {
 		ApproverID:              hex.EncodeToString(approverID[:]),
 		ResourceID:              1,
 		AmountMinor:             0,
+		ServeAddr:               "127.0.0.1:8787",
+		ServeTools: []serveToolConfig{{
+			Name: "echo", ResourceID: 1, Host: "api.example.com", Port: 443, Method: "POST", Path: "/v1/echo",
+		}},
 	}
 	cfgBytes, jerr := json.MarshalIndent(cfg, "", "  ")
 	if jerr != nil {
@@ -212,6 +216,7 @@ func runInit(args []string) int {
 	}
 	next := []string{
 		"rail policy check --file rail.toml",
+		"rail serve --config rail.workspace.json --json",
 		"rail exec -- echo hello",
 		"rail verify receipt --receipt .rail/receipts/receipt.bin --entry .rail/receipts/entry.bin --pub $(cat .rail/receipts/log.pub) --pretty",
 		"rail exec --amount 600 -- echo escrow-demo",
