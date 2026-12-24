@@ -112,8 +112,6 @@ func hasMetadataWarning(out string) bool {
 
 func checkPackage(repo string, allowDirty bool) *result {
 	res := newResult("package")
-	rustDir := filepath.Join(repo, "packages", "rust", "rail-wire")
-	npmDir := filepath.Join(repo, "packages", "npm", "rail-wire")
 	checks := map[string]bool{}
 	details := map[string]any{}
 
@@ -127,109 +125,17 @@ func checkPackage(repo string, allowDirty bool) *result {
 		return res
 	}
 
-	// 1. Cargo file list.
-	stdout, stderr, err := runCmdSplit(rustDir, "cargo", "package", "--list", "--locked")
-	out := stdout + stderr
-	if err != nil {
-		res.reject("DRY_RUN_FAILED cargo package --list: " + tail(out, 400))
-	} else {
-		crateFiles := []string{}
-		for _, line := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
-			line = strings.TrimSpace(strings.ReplaceAll(line, "\\", "/"))
-			if line != "" {
-				crateFiles = append(crateFiles, line)
-			}
-		}
-		sort.Strings(crateFiles)
-		details["crate_files"] = crateFiles
-		for _, reason := range validateCrateFileList(crateFiles) {
-			res.reject(reason)
-		}
-		checks["cargo_package_list"] = len(res.Reasons) == 0
+	// Rust crates: rail-wire (existing) and rail-verify (SPEC-005).
+	type rustPkg struct{ prefix, dir, filesKey string }
+	for _, p := range []rustPkg{
+		{"", filepath.Join(repo, "packages", "rust", "rail-wire"), "crate_files"},
+		{"rail_verify_", filepath.Join(repo, "packages", "rust", "rail-verify"), "rail_verify_crate_files"},
+	} {
+		checkCargoPackage(res, p.dir, p.prefix, p.filesKey, checks, details, allowDirty)
 	}
 
-	// 2. Cargo publish dry-run.
-	dryArgs := []string{"publish", "--dry-run", "--locked"}
-	if allowDirty {
-		dryArgs = append(dryArgs, "--allow-dirty")
-	}
-	out, err = runCmd(rustDir, "cargo", dryArgs...)
-	if err != nil {
-		res.reject("DRY_RUN_FAILED cargo publish --dry-run: " + tail(out, 400))
-	} else if hasMetadataWarning(out) {
-		res.reject("DRY_RUN_FAILED cargo publish metadata warning")
-	} else {
-		checks["cargo_publish_dry_run"] = true
-	}
-	if crates, _ := filepath.Glob(filepath.Join(rustDir, "target", "package", "*.crate")); len(crates) > 0 {
-		fi, serr := os.Stat(crates[0])
-		if serr == nil && fi.Size() > 10*1024*1024 {
-			res.reject("PACKAGE_CONTENT_INVALID crate exceeds 10 MiB")
-		}
-	}
-
-	// 3. Cargo tests.
-	if out, err = runCmd(rustDir, "cargo", "test", "--locked"); err != nil {
-		res.reject("DRY_RUN_FAILED cargo test: " + tail(out, 400))
-	} else {
-		checks["cargo_test"] = true
-	}
-
-	// 4. npm pack dry-run JSON.
-	stdout, stderr, err = runCmdSplit(npmDir, "npm", "pack", "--dry-run", "--json")
-	out = stdout + stderr
-	if err != nil {
-		res.reject("DRY_RUN_FAILED npm pack --dry-run: " + tail(out, 400))
-	} else {
-		var packs []npmPackEntry
-		if jerr := json.Unmarshal([]byte(stdout), &packs); jerr != nil || len(packs) != 1 {
-			res.reject("DRY_RUN_FAILED npm pack JSON invalid")
-		} else {
-			pack := packs[0]
-			names := []string{}
-			for _, f := range pack.Files {
-				names = append(names, strings.ReplaceAll(f.Path, "\\", "/"))
-			}
-			sort.Strings(names)
-			details["npm_files"] = names
-			for _, reason := range validateNpmFileList(names) {
-				res.reject(reason)
-			}
-			if pack.Size > 1024*1024 {
-				res.reject("PACKAGE_CONTENT_INVALID npm tarball exceeds 1 MiB")
-			}
-			checks["npm_pack_dry_run"] = len(res.Reasons) == 0
-		}
-	}
-
-	// 5. npm tests.
-	if out, err = runCmd(npmDir, "npm", "test"); err != nil {
-		res.reject("DRY_RUN_FAILED npm test: " + tail(out, 400))
-	} else {
-		checks["npm_test"] = true
-	}
-
-	// 6. Packed tarball consumer smoke test.
-	if len(res.Reasons) == 0 {
-		tmp, terr := os.MkdirTemp("", "rail-npm-smoke-")
-		if terr != nil {
-			res.reject("DRY_RUN_FAILED temp dir")
-		} else {
-			defer os.RemoveAll(tmp)
-			stdout, stderr, err = runCmdSplit(npmDir, "npm", "pack", "--pack-destination", tmp)
-			out = stdout + stderr
-			if err != nil {
-				res.reject("DRY_RUN_FAILED npm pack: " + tail(out, 400))
-			} else {
-				tgzName := strings.TrimSpace(strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n")[0])
-				tgz := filepath.Join(tmp, tgzName)
-				consumer := filepath.Join(tmp, "consumer")
-				if merr := os.MkdirAll(consumer, 0o755); merr != nil {
-					res.reject("DRY_RUN_FAILED consumer dir")
-				} else {
-					pkgJSON := fmt.Sprintf(`{"name":"rail-consumer","private":true,"type":"module","dependencies":{"@rail-fabric/rail-wire":"file:%s"}}`, filepath.ToSlash(tgz))
-					_ = os.WriteFile(filepath.Join(consumer, "package.json"), []byte(pkgJSON), 0o644)
-					smoke := `import { encodeWalFrame, decodeWalFrame } from '@rail-fabric/rail-wire';
+	// npm packages: @rail-fabric/rail-wire (existing) and @rail-fabric/sdk (SPEC-005).
+	railWireSmoke := `import { encodeWalFrame, decodeWalFrame } from '@rail-fabric/rail-wire';
 const prev = new Uint8Array(32);
 const payload = new TextEncoder().encode('rail-smoke');
 const frame = encodeWalFrame(1, prev, payload);
@@ -241,17 +147,24 @@ let rejected = false;
 try { decodeWalFrame(bad, 1, prev); } catch { rejected = true; }
 if (!rejected) throw new Error('tamper accepted');
 `
-					_ = os.WriteFile(filepath.Join(consumer, "smoke.mjs"), []byte(smoke), 0o644)
-					if out, err = runCmd(consumer, "npm", "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"); err != nil {
-						res.reject("DRY_RUN_FAILED consumer install: " + tail(out, 400))
-					} else if out, err = runCmd(consumer, "node", "smoke.mjs"); err != nil {
-						res.reject("DRY_RUN_FAILED consumer smoke: " + tail(out, 400))
-					} else {
-						checks["npm_consumer_smoke"] = true
-					}
-				}
-			}
-		}
+	sdkSmoke := `import { buildEnvelope, parseEnvelope, encodeCustodianFrame, decodeCustodianFrame } from '@rail-fabric/sdk';
+const env = buildEnvelope(1, 0, 1n, 0n, 2n, 600n, new Uint8Array(16).fill(0x11), 7n, new Uint8Array(16).fill(0x22), new TextEncoder().encode('effect'));
+const parsed = parseEnvelope(env);
+if (parsed.sequence !== 2n || parsed.payload.length !== 6) throw new Error('envelope');
+const bad = Uint8Array.from(env);
+bad[bad.length - 1] ^= 1;
+let rejected = false;
+try { parseEnvelope(bad); } catch { rejected = true; }
+if (!rejected) throw new Error('tamper accepted');
+const frame = encodeCustodianFrame({ kind: 1, op: 5, requestId: 7n });
+if (decodeCustodianFrame(frame).requestId !== 7n) throw new Error('custodian frame');
+`
+	type npmPkg struct{ prefix, dir, filesKey, name, smoke string }
+	for _, p := range []npmPkg{
+		{"", filepath.Join(repo, "packages", "npm", "rail-wire"), "npm_files", "@rail-fabric/rail-wire", railWireSmoke},
+		{"sdk_", filepath.Join(repo, "packages", "npm", "sdk"), "sdk_npm_files", "@rail-fabric/sdk", sdkSmoke},
+	} {
+		checkNpmPackage(res, p.dir, p.prefix, p.filesKey, p.name, p.smoke, checks, details)
 	}
 
 	details["checks"] = checks
@@ -261,6 +174,131 @@ if (!rejected) throw new Error('tamper accepted');
 	}
 	sort.Strings(res.Reasons)
 	return res
+}
+
+func checkCargoPackage(res *result, dir, prefix, filesKey string, checks map[string]bool, details map[string]any, allowDirty bool) {
+	base := filepath.Base(dir)
+
+	// 1. Cargo file list.
+	stdout, stderr, err := runCmdSplit(dir, "cargo", "package", "--list", "--locked")
+	out := stdout + stderr
+	if err != nil {
+		res.reject("DRY_RUN_FAILED cargo package --list (" + base + "): " + tail(out, 400))
+	} else {
+		crateFiles := []string{}
+		for _, line := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
+			line = strings.TrimSpace(strings.ReplaceAll(line, "\\", "/"))
+			if line != "" {
+				crateFiles = append(crateFiles, line)
+			}
+		}
+		sort.Strings(crateFiles)
+		details[filesKey] = crateFiles
+		reasons := validateCrateFileList(crateFiles)
+		for _, reason := range reasons {
+			res.reject(reason + " (" + base + ")")
+		}
+		checks[prefix+"cargo_package_list"] = len(reasons) == 0
+	}
+
+	// 2. Cargo publish dry-run.
+	dryArgs := []string{"publish", "--dry-run", "--locked"}
+	if allowDirty {
+		dryArgs = append(dryArgs, "--allow-dirty")
+	}
+	out, err = runCmd(dir, "cargo", dryArgs...)
+	if err != nil {
+		res.reject("DRY_RUN_FAILED cargo publish --dry-run (" + base + "): " + tail(out, 400))
+	} else if hasMetadataWarning(out) {
+		res.reject("DRY_RUN_FAILED cargo publish metadata warning (" + base + ")")
+	} else {
+		checks[prefix+"cargo_publish_dry_run"] = true
+	}
+	if crates, _ := filepath.Glob(filepath.Join(dir, "target", "package", "*.crate")); len(crates) > 0 {
+		fi, serr := os.Stat(crates[0])
+		if serr == nil && fi.Size() > 10*1024*1024 {
+			res.reject("PACKAGE_CONTENT_INVALID crate exceeds 10 MiB (" + base + ")")
+		}
+	}
+
+	// 3. Cargo tests.
+	if out, err = runCmd(dir, "cargo", "test", "--locked"); err != nil {
+		res.reject("DRY_RUN_FAILED cargo test (" + base + "): " + tail(out, 400))
+	} else {
+		checks[prefix+"cargo_test"] = true
+	}
+}
+
+func checkNpmPackage(res *result, dir, prefix, filesKey, pkgName, smoke string, checks map[string]bool, details map[string]any) {
+	base := filepath.Base(dir)
+
+	// 1. npm pack dry-run JSON.
+	stdout, stderr, err := runCmdSplit(dir, "npm", "pack", "--dry-run", "--json")
+	out := stdout + stderr
+	if err != nil {
+		res.reject("DRY_RUN_FAILED npm pack --dry-run (" + base + "): " + tail(out, 400))
+	} else {
+		var packs []npmPackEntry
+		if jerr := json.Unmarshal([]byte(stdout), &packs); jerr != nil || len(packs) != 1 {
+			res.reject("DRY_RUN_FAILED npm pack JSON invalid (" + base + ")")
+		} else {
+			pack := packs[0]
+			names := []string{}
+			for _, f := range pack.Files {
+				names = append(names, strings.ReplaceAll(f.Path, "\\", "/"))
+			}
+			sort.Strings(names)
+			details[filesKey] = names
+			reasons := validateNpmFileList(names)
+			for _, reason := range reasons {
+				res.reject(reason + " (" + base + ")")
+			}
+			if pack.Size > 1024*1024 {
+				res.reject("PACKAGE_CONTENT_INVALID npm tarball exceeds 1 MiB (" + base + ")")
+			}
+			checks[prefix+"npm_pack_dry_run"] = len(reasons) == 0 && pack.Size <= 1024*1024
+		}
+	}
+
+	// 2. npm tests.
+	if out, err = runCmd(dir, "npm", "test"); err != nil {
+		res.reject("DRY_RUN_FAILED npm test (" + base + "): " + tail(out, 400))
+	} else {
+		checks[prefix+"npm_test"] = true
+	}
+
+	// 3. Packed tarball consumer smoke test.
+	if len(res.Reasons) == 0 {
+		tmp, terr := os.MkdirTemp("", "rail-npm-smoke-")
+		if terr != nil {
+			res.reject("DRY_RUN_FAILED temp dir")
+		} else {
+			defer os.RemoveAll(tmp)
+			stdout, stderr, err = runCmdSplit(dir, "npm", "pack", "--pack-destination", tmp)
+			out = stdout + stderr
+			if err != nil {
+				res.reject("DRY_RUN_FAILED npm pack (" + base + "): " + tail(out, 400))
+			} else {
+				tgzName := strings.TrimSpace(strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n")[0])
+				tgz := filepath.Join(tmp, tgzName)
+				consumer := filepath.Join(tmp, "consumer")
+				if merr := os.MkdirAll(consumer, 0o755); merr != nil {
+					res.reject("DRY_RUN_FAILED consumer dir")
+				} else {
+					pkgJSON := fmt.Sprintf(`{"name":"rail-consumer","private":true,"type":"module","dependencies":{"%s":"file:%s"}}`, pkgName, filepath.ToSlash(tgz))
+					_ = os.WriteFile(filepath.Join(consumer, "package.json"), []byte(pkgJSON), 0o644)
+					_ = os.WriteFile(filepath.Join(consumer, "smoke.mjs"), []byte(smoke), 0o644)
+					if out, err = runCmd(consumer, "npm", "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"); err != nil {
+						res.reject("DRY_RUN_FAILED consumer install (" + base + "): " + tail(out, 400))
+					} else if out, err = runCmd(consumer, "node", "smoke.mjs"); err != nil {
+						res.reject("DRY_RUN_FAILED consumer smoke (" + base + "): " + tail(out, 400))
+					} else {
+						checks[prefix+"npm_consumer_smoke"] = true
+					}
+				}
+			}
+		}
+	}
 }
 
 func tail(s string, n int) string {

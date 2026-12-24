@@ -1,0 +1,37 @@
+{
+  "name": "@rail-fabric/sdk",
+  "version": "0.1.0",
+  "description": "Zero-dependency Rail verification and custodian IPC SDK for JavaScript and TypeScript (SPEC-005)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rail-fabric/rail"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js",
+      "default": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 Rail Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "rail-verify"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Zero-dependency deterministic envelope construction and offline receipt verification for Rail (SPEC-005)"
+repository = "https://github.com/rail-fabric/rail"
+readme = "README.md"
+keywords = ["rail", "receipt", "verification", "ed25519", "cose"]
+categories = ["cryptography", "no-std"]
+include = [
+    "src/**",
+    "tests/**",
+    "Cargo.toml",
+    "Cargo.lock",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+]
+
+[lib]
+name = "rail_verify"
+path = "src/lib.rs"
+
+[dependencies]

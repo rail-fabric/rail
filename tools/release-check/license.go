@@ -24,12 +24,14 @@ const (
 )
 
 var canonicalLicenseFiles = map[string]string{
-	"LICENSE":                         agplSHA256,
-	"LICENSE-APACHE-2.0":              apacheSHA256,
-	"LICENSES/AGPL-3.0-only.txt":      agplSHA256,
-	"LICENSES/Apache-2.0.txt":         apacheSHA256,
-	"packages/rust/rail-wire/LICENSE": apacheSHA256,
-	"packages/npm/rail-wire/LICENSE":  apacheSHA256,
+	"LICENSE":                           agplSHA256,
+	"LICENSE-APACHE-2.0":                apacheSHA256,
+	"LICENSES/AGPL-3.0-only.txt":        agplSHA256,
+	"LICENSES/Apache-2.0.txt":           apacheSHA256,
+	"packages/rust/rail-wire/LICENSE":   apacheSHA256,
+	"packages/rust/rail-verify/LICENSE": apacheSHA256,
+	"packages/npm/rail-wire/LICENSE":    apacheSHA256,
+	"packages/npm/sdk/LICENSE":          apacheSHA256,
 }
 
 var skipDirs = map[string]bool{
@@ -196,21 +198,27 @@ func checkLicense(repo string) *result {
 	}
 
 	// Package metadata must agree with the permissive matrix.
-	cargoPath := filepath.Join(repo, "packages", "rust", "rail-wire", "Cargo.toml")
-	if data, rerr := os.ReadFile(cargoPath); rerr != nil {
-		res.reject("CARGO_MANIFEST_MISSING")
-	} else if !strings.Contains(string(data), `license = "Apache-2.0"`) {
-		res.reject("PACKAGE_LICENSE_MISMATCH packages/rust/rail-wire/Cargo.toml")
-	}
-	npmPath := filepath.Join(repo, "packages", "npm", "rail-wire", "package.json")
-	if data, rerr := os.ReadFile(npmPath); rerr != nil {
-		res.reject("NPM_MANIFEST_MISSING")
-	} else {
-		var pkg struct {
-			License string `json:"license"`
+	for _, crate := range []string{"rail-wire", "rail-verify"} {
+		rel := "packages/rust/" + crate + "/Cargo.toml"
+		cargoPath := filepath.Join(repo, "packages", "rust", crate, "Cargo.toml")
+		if data, rerr := os.ReadFile(cargoPath); rerr != nil {
+			res.reject("CARGO_MANIFEST_MISSING " + rel)
+		} else if !strings.Contains(string(data), `license = "Apache-2.0"`) {
+			res.reject("PACKAGE_LICENSE_MISMATCH " + rel)
 		}
-		if jerr := json.Unmarshal(data, &pkg); jerr != nil || pkg.License != apacheSPDX {
-			res.reject("PACKAGE_LICENSE_MISMATCH packages/npm/rail-wire/package.json")
+	}
+	for _, pkgDir := range []string{"rail-wire", "sdk"} {
+		rel := "packages/npm/" + pkgDir + "/package.json"
+		npmPath := filepath.Join(repo, "packages", "npm", pkgDir, "package.json")
+		if data, rerr := os.ReadFile(npmPath); rerr != nil {
+			res.reject("NPM_MANIFEST_MISSING " + rel)
+		} else {
+			var pkg struct {
+				License string `json:"license"`
+			}
+			if jerr := json.Unmarshal(data, &pkg); jerr != nil || pkg.License != apacheSPDX {
+				res.reject("PACKAGE_LICENSE_MISMATCH " + rel)
+			}
 		}
 	}
 

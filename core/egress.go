@@ -568,10 +568,16 @@ func jitInject(headerName, prefix string, secret []byte, req *EgressRequest, sen
 	}
 	resp, err := sender.Send(up)
 	if err != nil {
-		if err.Code == ErrEgressRedirectBlocked {
+		switch err.Code {
+		case ErrEgressRedirectBlocked:
 			return out, errCode(ErrEgressRedirectBlocked, "upstream redirect blocked")
+		case ErrEgressHostDenied:
+			return out, errCode(ErrEgressHostDenied, "upstream host denied")
+		case ErrEgressRequestInvalid:
+			return out, errCode(ErrEgressRequestInvalid, "upstream request invalid")
+		default:
+			return out, errCode(ErrEgressFailed, "sender failed")
 		}
-		return out, errCode(ErrEgressFailed, "sender failed")
 	}
 	if resp.Status >= 300 && resp.Status <= 399 {
 		return out, errCode(ErrEgressRedirectBlocked, "upstream redirect blocked")
