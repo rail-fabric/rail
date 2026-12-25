@@ -218,7 +218,7 @@ func runInit(args []string) int {
 		"rail policy check --file rail.toml",
 		"rail serve --config rail.workspace.json --json",
 		"rail exec -- echo hello",
-		"rail verify receipt --receipt .rail/receipts/receipt.bin --entry .rail/receipts/entry.bin --pub $(cat .rail/receipts/log.pub) --pretty",
+		"rail verify receipt --receipt .rail/receipts/receipt.bin --entry .rail/receipts/entry.bin --pub $(cat .rail/receipts/log.pub) --mldsa-pub $(cat .rail/receipts/mldsa.pub) --pretty",
 		"rail exec --amount 600 -- echo escrow-demo",
 	}
 	out := initOutput{

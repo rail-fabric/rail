@@ -96,6 +96,19 @@ func TestVerifyReceiptCLI(t *testing.T) {
 	}
 }
 
+func TestVerifyBundleFlagConflictExitUsage(t *testing.T) {
+	code, stdout, stderr := captureRun(t, "verify", "bundle", "--bundle", "unused.json", "--json", "--pretty")
+	if code != exitUsage {
+		t.Fatalf("verify bundle conflicting flags exit %d, want %d: %s %s", code, exitUsage, stdout, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("verify bundle conflicting flags wrote stdout: %q", stdout)
+	}
+	if !strings.Contains(stderr, "mutually exclusive") {
+		t.Fatalf("verify bundle conflicting flags stderr: %q", stderr)
+	}
+}
+
 func TestPolicyCheckCLI(t *testing.T) {
 	raw, err := core.BuildPolicy(1, 1, 1, 5000, 900000, 0x0007, []core.PolicyRule{{
 		ResourceID: 7, AllowedOps: 7, MaxAmountMinor: 1000, SpendLimitMinor: 1500, RateLimit: 100, EscrowThresholdMinor: 500,

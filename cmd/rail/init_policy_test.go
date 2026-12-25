@@ -23,12 +23,23 @@ func TestInitCreatesStarterWorkspace(t *testing.T) {
 		Files       []string `json:"files"`
 		PolicyHash  string   `json:"policy_hash"`
 		WorkloadID  string   `json:"workload_id"`
+		Next        []string `json:"next"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
 		t.Fatalf("init json: %v: %q", err, stdout)
 	}
 	if !out.Initialized || len(out.PolicyHash) != 64 || len(out.WorkloadID) != 32 {
 		t.Fatalf("unexpected init output: %+v", out)
+	}
+	hybridVerify := false
+	for _, n := range out.Next {
+		if strings.HasPrefix(n, "rail verify receipt ") &&
+			strings.Contains(n, "--mldsa-pub $(cat .rail/receipts/mldsa.pub)") {
+			hybridVerify = true
+		}
+	}
+	if !hybridVerify {
+		t.Fatalf("init next commands lack hybrid verify guidance: %+v", out.Next)
 	}
 	for _, rel := range []string{
 		"rail.toml", "rail.workspace.json", "rail.secret",

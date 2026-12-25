@@ -97,6 +97,10 @@ func verifyBundle(args []string) int {
 	if ok, code := parse(fs, args); !ok {
 		return code
 	}
+	if *jsonOut && *pretty {
+		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": --json and --pretty are mutually exclusive")
+		return exitUsage
+	}
 	fail := func(code, detail string) int {
 		if *jsonOut {
 			emitJSON(core.ProofBundleResult{Verified: false})
@@ -108,9 +112,6 @@ func verifyBundle(args []string) int {
 	}
 	if *bundlePath == "" {
 		return fail(core.ErrInvalidArgument, "missing bundle")
-	}
-	if *jsonOut && *pretty {
-		return fail(core.ErrInvalidArgument, "--json and --pretty are mutually exclusive")
 	}
 	opts := core.ProofBundleVerifyOptions{RequireHardware: *requireHardware}
 	if strings.TrimSpace(*pubHex) != "" {
