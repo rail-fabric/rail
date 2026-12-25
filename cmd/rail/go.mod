@@ -5,10 +5,10 @@ go 1.26.0
 toolchain go1.26.3
 
 require (
-	github.com/cloudflare/circl v1.6.1
+	github.com/cloudflare/circl v1.6.3
 	rail/core v0.0.0
 )
 
-require golang.org/x/sys v0.18.0 // indirect
+require golang.org/x/sys v0.28.0 // indirect
 
 replace rail/core => ../../core
