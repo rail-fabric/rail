@@ -96,15 +96,12 @@ jobs:
           cd packages/python
           python3 -m unittest -v test_rail_agent
       - name: Verify contributor terms
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           case "$BASE_SHA" in ''|*[!0-9a-f]*) echo "invalid base sha"; exit 1;; esac
           case "$HEAD_SHA" in ''|*[!0-9a-f]*) echo "invalid head sha"; exit 1;; esac
-          if [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
-            echo "initial push has no contributor range"
-            exit 0
-          fi
           "$RUNNER_TEMP/rail-release-check" dco --repo "$GITHUB_WORKSPACE" --base "$BASE_SHA" --head "$HEAD_SHA"

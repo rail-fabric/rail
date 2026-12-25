@@ -41,6 +41,7 @@ type Verdict struct {
 	ManifestSHA256 string        `json:"manifest_sha256"`
 	Specs          []SpecSummary `json:"specs"`
 	FilesChecked   int           `json:"files_checked"`
+	CommitsChecked int           `json:"commits_checked,omitempty"`
 	Reasons        []Reason      `json:"reasons"`
 }
 

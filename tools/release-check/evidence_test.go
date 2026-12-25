@@ -401,9 +401,9 @@ func FuzzParseWorkflow(f *testing.F) {
 			t.Fatal("parseWorkflow returned nil")
 		}
 		r1 := newResult("workflows")
-		checkOneWorkflow(doc, r1)
+		checkOneWorkflow("", doc, r1)
 		r2 := newResult("workflows")
-		checkOneWorkflow(parseWorkflow("fuzz.yml", data), r2)
+		checkOneWorkflow("", parseWorkflow("fuzz.yml", data), r2)
 		if r1.Verdict != "PASS" && r1.Verdict != "REJECT" {
 			t.Fatalf("unexpected verdict %q", r1.Verdict)
 		}

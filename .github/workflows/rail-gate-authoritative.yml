@@ -22,6 +22,7 @@ jobs:
       - name: Check out trusted default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.repository.default_branch }}
           path: trusted
           fetch-depth: 0
           persist-credentials: false
@@ -31,9 +32,10 @@ jobs:
           go-version-file: trusted/tools/rail-gate/go.mod
           cache: false
       - name: Build trusted verifier from default branch
-        working-directory: trusted
-        run: go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail-gate" ./tools/rail-gate
+        working-directory: trusted/tools/rail-gate
+        run: go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail-gate" .
       - name: Fetch candidate commit as data
+        id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
@@ -42,8 +44,16 @@ jobs:
           BASE_REF: ${{ github.event.workflow_run.pull_requests[0].base.ref }}
         run: |
           set -euo pipefail
-          case "$PR_NUMBER" in ''|*[!0-9]*) echo "invalid PR number"; exit 1;; esac
           case "$HEAD_SHA" in ''|*[!0-9a-f]*) echo "invalid head sha"; exit 1;; esac
+          # workflow_run.pull_requests is empty for fork pull requests; resolve
+          # the PR from the head commit and require an exact head SHA match.
+          if [ -z "${PR_NUMBER:-}" ] || [ -z "${BASE_SHA:-}" ] || [ -z "${BASE_REF:-}" ]; then
+            pr_json="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/pulls")"
+            PR_NUMBER="$(printf '%s' "$pr_json" | jq -r --arg sha "$HEAD_SHA" '[.[] | select(.head.sha == $sha)][0].number // empty')"
+            BASE_SHA="$(printf '%s' "$pr_json" | jq -r --arg sha "$HEAD_SHA" '[.[] | select(.head.sha == $sha)][0].base.sha // empty')"
+            BASE_REF="$(printf '%s' "$pr_json" | jq -r --arg sha "$HEAD_SHA" '[.[] | select(.head.sha == $sha)][0].base.ref // empty')"
+          fi
+          case "$PR_NUMBER" in ''|*[!0-9]*) echo "invalid PR number"; exit 1;; esac
           case "$BASE_SHA" in ''|*[!0-9a-f]*) echo "invalid base sha"; exit 1;; esac
           case "$BASE_REF" in ''|-*|*[!A-Za-z0-9._/-]*) echo "invalid base ref"; exit 1;; esac
           git check-ref-format "refs/heads/${BASE_REF}" >/dev/null
@@ -58,14 +68,18 @@ jobs:
           git -C candidate fetch --no-tags origin "refs/heads/${BASE_REF}:refs/rail/base"
           test "$(git -C candidate rev-parse refs/rail/base)" = "$BASE_SHA"
           unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH
+          echo "base_sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "head_sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
       - name: Verify candidate with trusted verifier
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          BASE_SHA: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
+          HEAD_SHA: ${{ steps.candidate.outputs.head_sha }}
+          BASE_SHA: ${{ steps.candidate.outputs.base_sha }}
         run: |
           set +e
-          "$RUNNER_TEMP/rail-gate" verify --repo candidate --base "$BASE_SHA" --head "$HEAD_SHA" --json > "$RUNNER_TEMP/verdict.json"
+          case "$BASE_SHA" in ''|*[!0-9a-f]*) echo "invalid base sha"; exit 1;; esac
+          case "$HEAD_SHA" in ''|*[!0-9a-f]*) echo "invalid head sha"; exit 1;; esac
+          "$RUNNER_TEMP/rail-gate" verify-range --repo candidate --base "$BASE_SHA" --head "$HEAD_SHA" --json > "$RUNNER_TEMP/verdict.json"
           code=$?
           if [ "$code" -eq 0 ]; then state=success; else state=failure; fi
           gh api "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" -f state="$state" -f context="rail-gate/authoritative" -f description="rail-gate verify exit $code" >/dev/null

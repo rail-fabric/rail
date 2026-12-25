@@ -300,6 +300,114 @@ func VerifyCommit(repoDir, baseRef, headRef string) (Verdict, int) {
 	return passVerdict(v)
 }
 
+// normalizeRangeRefs validates the explicit commit range endpoints used by
+// VerifyRange. Only full 40- or 64-hex commit ids are accepted so that range
+// verification cannot be redirected through ambiguous ref syntax.
+func normalizeRangeRefs(base, head string) (string, string, *GateError) {
+	base = strings.TrimSpace(base)
+	head = strings.TrimSpace(head)
+	if !hexIDRe.MatchString(base) {
+		return "", "", gateErr("RANGE_REF_INVALID", "base must be a full commit id")
+	}
+	if !hexIDRe.MatchString(head) {
+		return "", "", gateErr("RANGE_REF_INVALID", "head must be a full commit id")
+	}
+	return base, head, nil
+}
+
+// rangeCommitAction classifies one commit in a verify-range walk: merge
+// commits are skipped only when allowMergeCommits is set (merge-queue
+// synthetic merges), otherwise rejected; every other commit must be verified.
+func rangeCommitAction(parentCount int, allowMergeCommits bool) string {
+	if parentCount > 1 {
+		if allowMergeCommits {
+			return "SKIP"
+		}
+		return "REJECT_MERGE"
+	}
+	return "VERIFY"
+}
+
+// VerifyRange verifies every commit in base..head. Each non-merge commit is
+// checked with the same single-commit rules as VerifyCommit against its first
+// parent, so every commit in the range must carry its own gate ledger pair,
+// trailers, frozen spec hashes, and change manifest. By default any merge
+// commit in the range is rejected. allowMergeCommits skips merge commits so a
+// merge-queue temporary branch (which stacks PR heads with synthetic merge
+// commits) can be verified commit by commit; PR branches must never contain
+// merge commits.
+func VerifyRange(repoDir, baseRef, headRef string, allowMergeCommits bool) (Verdict, int) {
+	v := newVerdict()
+	baseHex, headHex, rerr := normalizeRangeRefs(baseRef, headRef)
+	if rerr != nil {
+		return rejectVerdict(v, rerr)
+	}
+	repo, err := OpenRepo(repoDir)
+	if err != nil {
+		return rejectVerdict(v, err)
+	}
+	head, err := repo.ResolveCommit(headHex)
+	if err != nil {
+		return rejectVerdict(v, err)
+	}
+	base, err := repo.ResolveCommit(baseHex)
+	if err != nil {
+		return rejectVerdict(v, err)
+	}
+	v.Base = base
+	v.Head = head
+	if base == head {
+		return rejectVerdict(v, gateErr("NO_COMMITS_IN_RANGE", "base and head are the same commit"))
+	}
+	ancestor, err := repo.IsAncestor(base, head)
+	if err != nil {
+		return rejectVerdict(v, err)
+	}
+	if !ancestor {
+		return rejectVerdict(v, gateErr("RANGE_NOT_ANCESTOR", "base is not an ancestor of head"))
+	}
+	commits, err := repo.RevListRange(base, head)
+	if err != nil {
+		return rejectVerdict(v, err)
+	}
+	if len(commits) == 0 {
+		return rejectVerdict(v, gateErr("NO_COMMITS_IN_RANGE", "range contains no commits"))
+	}
+	verified := 0
+	var last Verdict
+	for _, commit := range commits {
+		info, ierr := repo.CommitInfo(commit)
+		if ierr != nil {
+			return rejectVerdict(v, ierr)
+		}
+		if len(info.Parents) > 1 {
+			switch rangeCommitAction(len(info.Parents), allowMergeCommits) {
+			case "REJECT_MERGE":
+				return rejectVerdict(v, gateErr("MERGE_COMMIT", "range contains a merge commit: "+commit))
+			case "SKIP":
+				continue
+			}
+		}
+		parent := ""
+		if len(info.Parents) == 1 {
+			parent = info.Parents[0]
+		}
+		cv, code := VerifyCommit(repo.Dir, parent, commit)
+		if code != 0 {
+			return cv, code
+		}
+		last = cv
+		verified++
+	}
+	if verified == 0 {
+		return rejectVerdict(v, gateErr("NO_COMMITS_IN_RANGE", "range contains no verifiable commits"))
+	}
+	last.Base = base
+	last.Head = head
+	last.CommitsChecked = verified
+	return last, 0
+}
+
 func countNonLedger(changes []ChangedFile) int {
 	n := 0
 	for _, c := range changes {

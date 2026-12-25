@@ -208,6 +208,101 @@ func TestVerifyMergeAndRange(t *testing.T) {
 	_ = head
 }
 
+func secondValidCommit(t *testing.T, r *testRepo) string {
+	t.Helper()
+	first, _, _ := validHead(t, r)
+	r.base = first
+	s1 := specText("FROZEN")
+	gs := gateSpecFor(t, r.spec0Hash, sha256Hex([]byte(s1)))
+	second, _, _ := r.stageOrCommit(headOptions{
+		ChangeID: "RAIL-TEST-0003", GateID: "GATE-0003", GateNum: 3,
+		Files:     map[string]string{"tools/rail-gate/y.go": "package x\n"},
+		Specs:     map[string]string{"specs/SPEC-001.md": s1},
+		GateSpec:  gs,
+		Artifacts: "tools/rail-gate/y.go, specs/SPEC-001.md, specs/SPEC-000.md",
+	})
+	return second
+}
+
+func TestVerifyRange(t *testing.T) {
+	t.Run("single commit", func(t *testing.T) {
+		r := newTestRepo(t)
+		head, _, _ := validHead(t, r)
+		v, code := VerifyRange(r.dir, r.base, head, false)
+		if code != 0 || v.Verdict != "PASS" || v.CommitsChecked != 1 {
+			t.Fatalf("expected PASS with 1 commit, got code=%d verdict=%+v", code, v)
+		}
+	})
+	t.Run("multi commit", func(t *testing.T) {
+		r := newTestRepo(t)
+		origBase := r.base
+		second := secondValidCommit(t, r)
+		v, code := VerifyRange(r.dir, origBase, second, false)
+		if code != 0 || v.Verdict != "PASS" || v.CommitsChecked != 2 {
+			t.Fatalf("expected PASS with 2 commits, got code=%d verdict=%+v", code, v)
+		}
+		if v.ChangeID != "RAIL-TEST-0003" || v.Gate != "GATE-0003" {
+			t.Fatalf("expected last commit verdict, got %+v", v)
+		}
+	})
+	t.Run("merge rejected by default", func(t *testing.T) {
+		r := newTestRepo(t)
+		origBase := r.base
+		second := secondValidCommit(t, r)
+		gitTest(t, r.dir, "checkout", "-q", "-B", "pr", second)
+		gitTest(t, r.dir, "checkout", "-q", "--detach", origBase)
+		gitTest(t, r.dir, "merge", "--no-ff", "-q", "-m", "queue merge", "pr")
+		mergeHead := gitTest(t, r.dir, "rev-parse", "HEAD")
+		v, code := VerifyRange(r.dir, origBase, mergeHead, false)
+		if code == 0 || v.Code != "MERGE_COMMIT" {
+			t.Fatalf("expected MERGE_COMMIT, got code=%d verdict=%+v", code, v)
+		}
+		v, code = VerifyRange(r.dir, origBase, mergeHead, true)
+		if code != 0 || v.Verdict != "PASS" || v.CommitsChecked != 2 {
+			t.Fatalf("expected merge-queue PASS with 2 commits, got code=%d verdict=%+v", code, v)
+		}
+	})
+	t.Run("bad middle commit", func(t *testing.T) {
+		r := newTestRepo(t)
+		origBase := r.base
+		first, _, _ := validHead(t, r)
+		gitTest(t, r.dir, "commit", "--allow-empty", "-m", "ungated second commit")
+		second := gitTest(t, r.dir, "rev-parse", "HEAD")
+		v, code := VerifyRange(r.dir, origBase, second, false)
+		if code == 0 || v.Verdict != "REJECT" {
+			t.Fatalf("expected rejection, got code=%d verdict=%+v", code, v)
+		}
+		_ = first
+	})
+	t.Run("no commits", func(t *testing.T) {
+		r := newTestRepo(t)
+		v, code := VerifyRange(r.dir, r.base, r.base, false)
+		if code == 0 || v.Code != "NO_COMMITS_IN_RANGE" {
+			t.Fatalf("expected NO_COMMITS_IN_RANGE, got code=%d verdict=%+v", code, v)
+		}
+	})
+	t.Run("not ancestor", func(t *testing.T) {
+		r := newTestRepo(t)
+		origBase := r.base
+		first, _, _ := validHead(t, r)
+		gitTest(t, r.dir, "checkout", "-q", "-b", "side", origBase)
+		gitTest(t, r.dir, "commit", "--allow-empty", "-m", "side")
+		side := gitTest(t, r.dir, "rev-parse", "HEAD")
+		v, code := VerifyRange(r.dir, first, side, false)
+		if code == 0 || v.Code != "RANGE_NOT_ANCESTOR" {
+			t.Fatalf("expected RANGE_NOT_ANCESTOR, got code=%d verdict=%+v", code, v)
+		}
+	})
+	t.Run("invalid refs", func(t *testing.T) {
+		r := newTestRepo(t)
+		head, _, _ := validHead(t, r)
+		v, code := VerifyRange(r.dir, "HEAD", head, false)
+		if code == 0 || v.Code != "RANGE_REF_INVALID" {
+			t.Fatalf("expected RANGE_REF_INVALID, got code=%d verdict=%+v", code, v)
+		}
+	})
+}
+
 func rechainTestLedger(text string) string {
 	idx := strings.Index(text, "## GATE-")
 	prefix := text[:idx]

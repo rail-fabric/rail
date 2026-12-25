@@ -6,6 +6,7 @@ package main
 import (
 	"flag"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -150,8 +151,24 @@ func stepBlock(lines []string, i int) []string {
 	return lines[stepStart:end]
 }
 
-func runBlocks(lines []string) []string {
-	var blocks []string
+type runBlock struct {
+	body       string
+	workingDir string
+}
+
+func stepWorkingDir(step []string) string {
+	for _, line := range step {
+		t := strings.TrimSpace(stripComment(line))
+		if strings.HasPrefix(t, "working-directory:") {
+			v := strings.TrimSpace(strings.TrimPrefix(t, "working-directory:"))
+			return strings.Trim(v, `"'`)
+		}
+	}
+	return ""
+}
+
+func runBlocks(lines []string) []runBlock {
+	var blocks []runBlock
 	for i, line := range lines {
 		trim := strings.TrimSpace(line)
 		if strings.HasPrefix(trim, "#") {
@@ -167,6 +184,8 @@ func runBlocks(lines []string) []string {
 		}
 		val := strings.TrimSpace(line[idx+len("run:"):])
 		baseIndent := indentOf(line)
+		step := stepBlock(lines, i)
+		wd := stepWorkingDir(step)
 		if val == "|" || val == ">" || val == "|-" || val == ">-" {
 			var b strings.Builder
 			for j := i + 1; j < len(lines); j++ {
@@ -177,9 +196,9 @@ func runBlocks(lines []string) []string {
 				b.WriteString(raw)
 				b.WriteByte('\n')
 			}
-			blocks = append(blocks, b.String())
+			blocks = append(blocks, runBlock{body: b.String(), workingDir: wd})
 		} else {
-			blocks = append(blocks, val)
+			blocks = append(blocks, runBlock{body: val, workingDir: wd})
 		}
 	}
 	return blocks
@@ -206,7 +225,7 @@ func checkWorkflows(repo string) *result {
 			continue
 		}
 		doc := parseWorkflow(e.Name(), data)
-		checkOneWorkflow(doc, res)
+		checkOneWorkflow(repo, doc, res)
 	}
 	required := []string{"rail-gate-pr.yml", "rail-gate-authoritative.yml", "rail-gate-merge-group.yml", "ci.yml", "benchmark-diff.yml", "release-dry-run.yml", "release-publish.yml"}
 	for _, name := range required {
@@ -219,7 +238,7 @@ func checkWorkflows(repo string) *result {
 	return res
 }
 
-func checkOneWorkflow(doc *workflowDoc, res *result) {
+func checkOneWorkflow(repo string, doc *workflowDoc, res *result) {
 	all := strings.Join(doc.lines, "\n")
 	nonComment := make([]string, 0, len(doc.lines))
 	for _, line := range doc.lines {
@@ -305,15 +324,16 @@ func checkOneWorkflow(doc *workflowDoc, res *result) {
 	}
 
 	// Untrusted interpolation in run blocks.
-	for _, block := range runBlocks(doc.lines) {
-		if strings.Contains(block, "${{") {
+	for _, rb := range runBlocks(doc.lines) {
+		if strings.Contains(rb.body, "${{") {
 			for _, bad := range []string{"github.event.", "github.head_ref", "github.ref_name", "github.actor", "github.ref"} {
-				if strings.Contains(block, bad) {
+				if strings.Contains(rb.body, bad) {
 					res.reject("WORKFLOW_INLINE_EXPRESSION " + name)
 				}
 			}
 		}
 	}
+	checkWorkflowModules(repo, doc, res)
 
 	hasPR := doc.triggers["pull_request"]
 	if hasPR {
@@ -323,9 +343,9 @@ func checkOneWorkflow(doc *workflowDoc, res *result) {
 	}
 
 	if strings.Contains(name, "rail-gate-authoritative") || strings.Contains(name, "rail-gate-merge-group") {
-		for _, block := range runBlocks(doc.lines) {
+		for _, rb := range runBlocks(doc.lines) {
 			for _, bad := range []string{"go test", "go run", "cargo ", "npm ", "make ", "python ", "bash "} {
-				if strings.Contains(block, bad) {
+				if strings.Contains(rb.body, bad) {
 					res.reject("WORKFLOW_TRUSTED_EXECUTES_CANDIDATE " + name)
 				}
 			}
@@ -355,13 +375,22 @@ func checkOneWorkflow(doc *workflowDoc, res *result) {
 		if hasPR {
 			res.reject("WORKFLOW_MERGE_GROUP_HAS_PR_TRIGGER")
 		}
+		if !strings.Contains(joined, "verify-range") || !strings.Contains(joined, "--allow-merge-commits") {
+			res.reject("WORKFLOW_MERGE_RANGE_MISSING rail-gate-merge-group.yml")
+		}
 	case "rail-gate-pr.yml":
 		if !doc.triggers["pull_request"] {
 			res.reject("WORKFLOW_TRIGGER_MISSING rail-gate-pr.yml pull_request")
 		}
+		if !strings.Contains(joined, "verify-range") {
+			res.reject("WORKFLOW_GATE_RANGE_MISSING rail-gate-pr.yml")
+		}
 	case "rail-gate-authoritative.yml":
 		if !doc.triggers["workflow_run"] {
 			res.reject("WORKFLOW_TRIGGER_MISSING rail-gate-authoritative.yml workflow_run")
+		}
+		if !strings.Contains(joined, "verify-range") {
+			res.reject("WORKFLOW_GATE_RANGE_MISSING rail-gate-authoritative.yml")
 		}
 	case "release-publish.yml":
 		if !doc.triggers["push"] || !doc.triggers["tags:v*"] {
@@ -393,6 +422,138 @@ func checkOneWorkflow(doc *workflowDoc, res *result) {
 		}
 	}
 	_ = all
+}
+
+var (
+	goVersionFileRe = regexp.MustCompile(`(?m)^\s*go-version-file:\s*['"]?([^'"\s#]+)['"]?`)
+	goCommandRe     = regexp.MustCompile(`\b(?:go\s+(?:build|test|vet|run|install|list)|gofmt)\b`)
+	goToolsPathRe   = regexp.MustCompile(`\bgo\s+(?:build|test|vet|run|install|list)\b[^\n]*\s\./tools/`)
+	cargoCmdRe      = regexp.MustCompile(`\bcargo\s+(?:test|build|check|fmt|clippy|package|publish|run|metadata)\b`)
+	npmCmdRe        = regexp.MustCompile(`\bnpm\s+(?:test|pack|publish|install|ci|run)\b`)
+	pythonCmdRe     = regexp.MustCompile(`\bpython3?\s+-m\s+unittest\b`)
+	cdCommandRe     = regexp.MustCompile(`^\(?cd\s+([^\s&;)]+)(.*)$`)
+	subshellCdRe    = regexp.MustCompile(`\(cd\s+([^\s&)]+)\s*&&\s*(.+)\)`)
+)
+
+func trimShellToken(s string) string {
+	return strings.Trim(strings.TrimSpace(s), `"'`)
+}
+
+func joinShellDir(cwd, dir string) string {
+	dir = trimShellToken(dir)
+	if dir == "" {
+		return cwd
+	}
+	if strings.HasPrefix(dir, "$") || strings.HasPrefix(dir, "/") {
+		return dir
+	}
+	if cwd == "" || cwd == "." {
+		return path.Clean(dir)
+	}
+	if strings.HasPrefix(cwd, "$") || strings.HasPrefix(cwd, "/") {
+		return path.Clean(cwd + "/" + dir)
+	}
+	return path.Clean(path.Join(cwd, dir))
+}
+
+func repoRelativeDir(cwd string) string {
+	c := strings.ReplaceAll(trimShellToken(cwd), "\\", "/")
+	switch {
+	case c == "", c == ".", c == "./":
+		return ""
+	case strings.HasPrefix(c, "$RUNNER_TEMP/base/"):
+		c = strings.TrimPrefix(c, "$RUNNER_TEMP/base/")
+	case strings.HasPrefix(c, "$GITHUB_WORKSPACE/"):
+		c = strings.TrimPrefix(c, "$GITHUB_WORKSPACE/")
+	case strings.HasPrefix(c, "trusted/"):
+		c = strings.TrimPrefix(c, "trusted/")
+	case c == "trusted":
+		c = ""
+	case strings.HasPrefix(c, "$"):
+		return ""
+	}
+	c = path.Clean(c)
+	if c == "." {
+		return ""
+	}
+	return c
+}
+
+func goModuleExists(repo, rel string) bool {
+	if repo == "" {
+		return true
+	}
+	fi, err := os.Stat(filepath.Join(repo, filepath.FromSlash(rel), "go.mod"))
+	return err == nil && !fi.IsDir()
+}
+
+func checkCommandLine(repo, name, cwd, line string, loopCrate bool, res *result) {
+	if goToolsPathRe.MatchString(line) {
+		res.reject("WORKFLOW_GO_PACKAGE_PATH " + name)
+	}
+	if goCommandRe.MatchString(line) {
+		rel := repoRelativeDir(cwd)
+		if !goModuleExists(repo, rel) {
+			res.reject("WORKFLOW_GO_MODULE_DIR_INVALID " + name + " " + cwd)
+		}
+	}
+	if cargoCmdRe.MatchString(line) {
+		rel := repoRelativeDir(cwd)
+		if !(strings.HasPrefix(rel, "packages/rust/") || (loopCrate && cwd == "$crate")) {
+			res.reject("WORKFLOW_CARGO_DIR_INVALID " + name + " " + cwd)
+		}
+	}
+	if npmCmdRe.MatchString(line) {
+		rel := repoRelativeDir(cwd)
+		if !strings.HasPrefix(rel, "packages/npm/") {
+			res.reject("WORKFLOW_NPM_DIR_INVALID " + name + " " + cwd)
+		}
+	}
+	if pythonCmdRe.MatchString(line) {
+		rel := repoRelativeDir(cwd)
+		if rel != "packages/python" {
+			res.reject("WORKFLOW_PYTHON_DIR_INVALID " + name + " " + cwd)
+		}
+	}
+}
+
+func checkWorkflowModules(repo string, doc *workflowDoc, res *result) {
+	name := doc.name
+	for _, m := range goVersionFileRe.FindAllStringSubmatch(strings.Join(doc.lines, "\n"), -1) {
+		p := strings.TrimPrefix(m[1], "trusted/")
+		if repo != "" {
+			fi, err := os.Stat(filepath.Join(repo, filepath.FromSlash(p)))
+			if err != nil || fi.IsDir() || filepath.Base(p) != "go.mod" {
+				res.reject("WORKFLOW_GO_VERSION_FILE_MISSING " + name + " " + m[1])
+			}
+		}
+	}
+	for _, rb := range runBlocks(doc.lines) {
+		cwd := rb.workingDir
+		if cwd == "" {
+			cwd = "."
+		}
+		loopCrate := strings.Contains(rb.body, "for crate in packages/rust/")
+		for _, raw := range strings.Split(rb.body, "\n") {
+			line := strings.TrimSpace(stripComment(raw))
+			if line == "" {
+				continue
+			}
+			if m := subshellCdRe.FindStringSubmatch(line); m != nil {
+				checkCommandLine(repo, name, joinShellDir(cwd, m[1]), m[2], loopCrate, res)
+				continue
+			}
+			if m := cdCommandRe.FindStringSubmatch(line); m != nil {
+				cwd = joinShellDir(cwd, m[1])
+				rest := strings.TrimSpace(m[2])
+				if strings.HasPrefix(rest, "&&") {
+					checkCommandLine(repo, name, cwd, strings.TrimPrefix(rest, "&&"), loopCrate, res)
+				}
+				continue
+			}
+			checkCommandLine(repo, name, cwd, line, loopCrate, res)
+		}
+	}
 }
 
 func runWorkflows(args []string) int {

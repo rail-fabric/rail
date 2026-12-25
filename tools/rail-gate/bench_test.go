@@ -15,6 +15,17 @@ func BenchmarkValidateRepoPath(b *testing.B) {
 	}
 }
 
+func BenchmarkNormalizeRangeRefs(b *testing.B) {
+	base := "0123456789abcdef0123456789abcdef01234567"
+	head := "89abcdef0123456789abcdef0123456789abcdef"
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if _, _, err := normalizeRangeRefs(base, head); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkParseTrailers(b *testing.B) {
 	msg := "change\n\nRail-Change: RAIL-TEST-0002\nRail-Gate: GATE-0002\n"
 	b.ReportAllocs()

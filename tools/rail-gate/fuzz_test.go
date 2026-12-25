@@ -70,6 +70,26 @@ func splitPath(p string) []string {
 	return append(out, cur)
 }
 
+func FuzzNormalizeRangeRefs(f *testing.F) {
+	f.Add("0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef")
+	f.Add("HEAD", "0123456789abcdef0123456789abcdef01234567")
+	f.Add("", "")
+	f.Fuzz(func(t *testing.T, base, head string) {
+		b1, h1, err1 := normalizeRangeRefs(base, head)
+		b2, h2, err2 := normalizeRangeRefs(base, head)
+		if (err1 == nil) != (err2 == nil) || b1 != b2 || h1 != h2 {
+			t.Fatal("normalizeRangeRefs is nondeterministic")
+		}
+		if err1 == nil {
+			if !hexIDRe.MatchString(b1) || !hexIDRe.MatchString(h1) {
+				t.Fatalf("accepted non-hex range refs: %q %q", b1, h1)
+			}
+		} else if err1.Code != "RANGE_REF_INVALID" {
+			t.Fatalf("unexpected error code %q", err1.Code)
+		}
+	})
+}
+
 func FuzzParseTrailers(f *testing.F) {
 	f.Add("change\n\nRail-Change: RAIL-TEST-0002\nRail-Gate: GATE-0002\n")
 	f.Add("change\n\nRail-Change: bad\nRail-Gate: GATE-0002\n")
