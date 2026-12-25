@@ -78,6 +78,83 @@ func TestModelCheckLedgerPairs(t *testing.T) {
 	}
 }
 
+// TestModelCheckRangeKinds exhaustively enumerates commit-kind sequences of
+// length 0..5 over {SINGLE, MERGE} and checks the verify-range guard decision
+// table for both PR mode and merge-queue mode (2 * (2^0+...+2^5) = 126 cases).
+func TestModelCheckRangeKinds(t *testing.T) {
+	kinds := []string{"SINGLE", "MERGE"}
+	checked := 0
+	for _, allow := range []bool{false, true} {
+		for n := 0; n <= 5; n++ {
+			total := 1
+			for i := 0; i < n; i++ {
+				total *= len(kinds)
+			}
+			for code := 0; code < total; code++ {
+				seq := make([]string, n)
+				x := code
+				for i := 0; i < n; i++ {
+					seq[i] = kinds[x%len(kinds)]
+					x /= len(kinds)
+				}
+				checked++
+				want := modelRangeOutcome(seq, allow)
+				got := rangeOutcome(seq, allow)
+				if want != got {
+					t.Fatalf("sequence %v allow=%v: model=%s implementation=%s", seq, allow, want, got)
+				}
+			}
+		}
+	}
+	if checked != 126 {
+		t.Fatalf("expected 126 cases, checked %d", checked)
+	}
+}
+
+func modelRangeOutcome(seq []string, allow bool) string {
+	if len(seq) == 0 {
+		return "NO_COMMITS"
+	}
+	verified := 0
+	for _, k := range seq {
+		if k == "MERGE" && !allow {
+			return "REJECT_MERGE"
+		}
+		if k == "SINGLE" {
+			verified++
+		}
+	}
+	if verified == 0 {
+		return "NO_COMMITS"
+	}
+	return "PASS"
+}
+
+func rangeOutcome(seq []string, allow bool) string {
+	if len(seq) == 0 {
+		return "NO_COMMITS"
+	}
+	verified := 0
+	for _, k := range seq {
+		parents := 1
+		if k == "MERGE" {
+			parents = 2
+		}
+		switch rangeCommitAction(parents, allow) {
+		case "REJECT_MERGE":
+			return "REJECT_MERGE"
+		case "SKIP":
+			continue
+		default:
+			verified++
+		}
+	}
+	if verified == 0 {
+		return "NO_COMMITS"
+	}
+	return "PASS"
+}
+
 func modelLedgerValid(seq []string) bool {
 	state := "EMPTY"
 	for _, k := range seq {

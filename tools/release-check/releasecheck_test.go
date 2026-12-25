@@ -142,6 +142,9 @@ func makeWorkflowRepo(t *testing.T) string {
 		}
 		copyFile(t, filepath.Join(src, e.Name()), filepath.Join(root, ".github", "workflows", e.Name()))
 	}
+	for _, rel := range []string{"core/go.mod", "cmd/rail/go.mod", "tools/rail-gate/go.mod", "tools/release-check/go.mod"} {
+		writeFile(t, filepath.Join(root, filepath.FromSlash(rel)), "module rail/test\n\ngo 1.26.0\n")
+	}
 	return root
 }
 
@@ -177,6 +180,14 @@ func TestWorkflowRepositoryAndTamper(t *testing.T) {
 		{"inline", "ci.yml", "echo \"invalid base sha\"", "echo \"${{ github.event.pull_request.title }}\"", "WORKFLOW_INLINE_EXPRESSION"},
 		{"merge_group", "ci.yml", "  merge_group:\n", "", "WORKFLOW_TRIGGER_MISSING ci.yml merge_group"},
 		{"node_token", "release-publish.yml", "          registry-url: 'https://registry.npmjs.org'", "          registry-url: 'https://registry.npmjs.org'\n          token: ${{ secrets.NPM_TOKEN }}", "WORKFLOW_SECRET_REFERENCE"},
+		{"go_module_dir", "rail-gate-authoritative.yml", "        working-directory: trusted/tools/rail-gate\n        run: go build -trimpath -buildvcs=false -o \"$RUNNER_TEMP/rail-gate\" .", "        working-directory: trusted\n        run: go build -trimpath -buildvcs=false -o \"$RUNNER_TEMP/rail-gate\" ./tools/rail-gate", "WORKFLOW_GO_MODULE_DIR_INVALID"},
+		{"go_package_path", "rail-gate-pr.yml", "        working-directory: tools/rail-gate\n        run: go build -trimpath -buildvcs=false -o \"$RUNNER_TEMP/rail-gate\" .", "        run: go build -trimpath -buildvcs=false -o \"$RUNNER_TEMP/rail-gate\" ./tools/rail-gate", "WORKFLOW_GO_PACKAGE_PATH"},
+		{"go_version_file", "ci.yml", "go-version-file: core/go.mod", "go-version-file: go.mod", "WORKFLOW_GO_VERSION_FILE_MISSING"},
+		{"gate_range", "rail-gate-pr.yml", "verify-range", "verify", "WORKFLOW_GATE_RANGE_MISSING rail-gate-pr.yml"},
+		{"merge_range", "rail-gate-merge-group.yml", " --allow-merge-commits", "", "WORKFLOW_MERGE_RANGE_MISSING rail-gate-merge-group.yml"},
+		{"cargo_dir", "ci.yml", "(cd \"$crate\" && cargo fmt --check && cargo test --locked)", "cargo test --locked", "WORKFLOW_CARGO_DIR_INVALID"},
+		{"npm_dir", "ci.yml", "(cd packages/npm/sdk && npm test)", "npm test", "WORKFLOW_NPM_DIR_INVALID"},
+		{"python_dir", "ci.yml", "cd packages/python", "cd .", "WORKFLOW_PYTHON_DIR_INVALID"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

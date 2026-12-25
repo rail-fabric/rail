@@ -19,7 +19,7 @@ func main() {
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: rail-gate <verify|verify-staged|verify-push|install-hooks|version|help> [flags]")
+		fmt.Fprintln(stderr, "usage: rail-gate <verify|verify-range|verify-staged|verify-push|install-hooks|version|help> [flags]")
 		return 2
 	}
 	switch args[0] {
@@ -28,6 +28,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	case "help", "--help", "-h":
 		fmt.Fprintln(stdout, "rail-gate verify --repo <dir> [--base <commit>] [--head <commit>] [--json]")
+		fmt.Fprintln(stdout, "rail-gate verify-range --repo <dir> --base <commit> --head <commit> [--allow-merge-commits] [--json]")
 		fmt.Fprintln(stdout, "rail-gate verify-staged --repo <dir> [--json]")
 		fmt.Fprintln(stdout, "rail-gate verify-push --repo <dir> [--remote <name>] [--json]")
 		fmt.Fprintln(stdout, "rail-gate install-hooks --repo <dir> [--force] [--json]")
@@ -48,6 +49,27 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 2
 		}
 		v, code := VerifyCommit(*repo, *base, *head)
+		return emit(v, code, *jsonOut, stdout, stderr)
+	case "verify-range":
+		fs := flag.NewFlagSet("verify-range", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		repo := fs.String("repo", ".", "repository path")
+		base := fs.String("base", "", "base commit id")
+		head := fs.String("head", "", "head commit id")
+		allowMerges := fs.Bool("allow-merge-commits", false, "skip merge commits in the range")
+		jsonOut := fs.Bool("json", false, "emit JSON verdict")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if fs.NArg() != 0 {
+			fmt.Fprintln(stderr, "unexpected positional arguments")
+			return 2
+		}
+		if *base == "" || *head == "" {
+			fmt.Fprintln(stderr, "verify-range requires --base and --head")
+			return 2
+		}
+		v, code := VerifyRange(*repo, *base, *head, *allowMerges)
 		return emit(v, code, *jsonOut, stdout, stderr)
 	case "verify-staged":
 		fs := flag.NewFlagSet("verify-staged", flag.ContinueOnError)

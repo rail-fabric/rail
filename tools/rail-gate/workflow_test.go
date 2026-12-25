@@ -72,6 +72,43 @@ func TestWorkflowStaticSafety(t *testing.T) {
 	}
 }
 
+func TestWorkflowRangeAndModulePaths(t *testing.T) {
+	root := repoRootForTest(t)
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, ".github", "workflows", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	pr := read("rail-gate-pr.yml")
+	auth := read("rail-gate-authoritative.yml")
+	mg := read("rail-gate-merge-group.yml")
+	for name, text := range map[string]string{"pr": pr, "auth": auth, "mg": mg} {
+		if strings.Contains(text, "./tools/rail-gate") {
+			t.Fatalf("%s still builds ./tools/rail-gate from a non-module directory", name)
+		}
+		if !strings.Contains(text, "verify-range") {
+			t.Fatalf("%s does not use verify-range", name)
+		}
+	}
+	if !strings.Contains(pr, "ref: ${{ github.event.pull_request.head.sha }}") ||
+		!strings.Contains(pr, "working-directory: tools/rail-gate") {
+		t.Fatal("PR workflow must check out the PR head and build from tools/rail-gate")
+	}
+	if !strings.Contains(auth, "ref: ${{ github.event.repository.default_branch }}") ||
+		!strings.Contains(auth, "working-directory: trusted/tools/rail-gate") ||
+		!strings.Contains(auth, "/commits/${HEAD_SHA}/pulls") {
+		t.Fatal("authoritative workflow must check out the default branch, build from trusted/tools/rail-gate, and resolve fork PRs")
+	}
+	if !strings.Contains(mg, "working-directory: trusted/tools/rail-gate") ||
+		!strings.Contains(mg, "--allow-merge-commits") ||
+		!strings.Contains(mg, "github.event.merge_group.base_sha") {
+		t.Fatal("merge-group workflow must verify the merge-group base range with merge commits allowed")
+	}
+}
+
 func TestNoNetworkImports(t *testing.T) {
 	root := repoRootForTest(t)
 	entries, err := os.ReadDir(filepath.Join(root, "tools", "rail-gate"))
