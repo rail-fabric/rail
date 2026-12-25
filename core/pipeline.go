@@ -605,3 +605,12 @@ func (p *EgressPipeline) Close() {
 	defer p.mu.Unlock()
 	p.closed = true
 }
+
+// SignClearing signs a canonical clearing statement with the receipt log key
+// (and optional ML-DSA-65 key) for request-bound clearing receipts (SPEC-009).
+func (p *EgressPipeline) SignClearing(statement []byte) ([]byte, *Error) {
+	if p == nil || p.cfg.Log == nil {
+		return nil, errCode(ErrInvalidArgument, "pipeline clearing signer")
+	}
+	return p.cfg.Log.SignClearing(statement)
+}

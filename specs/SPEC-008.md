@@ -2,11 +2,11 @@
 
 - **Spec ID:** SPEC-008
 - **Status:** FROZEN
-- **Version:** 1.1.0
+- **Version:** 1.2.0
 - **Date:** 2026-12-24
 - **Governing parent:** `specs/SPEC-000.md` — `sha256:cbf9cb3c9526fd6bad4ea4d395325c404faf45a9ad029ac1bee798925b929a28`, FROZEN (v2.1.0)
-- **Implementation dependencies:** `specs/SPEC-007.md` — `sha256:9b670a008ae9a395c365f94f6c15b2cbe580ad4ca6f755e10c66885777c3e317`, FROZEN (v2.0.0)
-- **Freeze rule:** Frozen on 2026-12-24 in `GATE-0013`; amended and refrozen as v1.1.0 on 2026-12-24 in `GATE-0014`; the frozen content hash is recorded in `RESULT-0014`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Implementation dependencies:** `specs/SPEC-007.md` — `sha256:73f331475fd23ab4c950813bdc799122736c7d59483e87d350f06f5603a63aaa`, FROZEN (v2.2.0)
+- **Freeze rule:** Frozen on 2026-12-24 in `GATE-0013`; amended and refrozen as v1.1.0 on 2026-12-24 in `GATE-0014`; amended and refrozen as v1.2.0 on 2026-12-25 in `GATE-0015`; the frozen content hash is recorded in `RESULT-0015`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN`, `MEASURED`, `PUBLISHED`, `UNVERIFIED` as defined in `SPEC-000`.
 
@@ -212,3 +212,39 @@ mutations each for TDX, SNP, RAILPOL2, and RAILSTR1) and
 serve handler). Gate 4 MUST run bounded Go fuzz passes and both harnesses so
 each target reaches at least 50,000 total executions, and record the observed
 counts in `RESULT-0014`.
+
+
+## 12. GATE-0015 clearing network amendments (2026-12-25)
+
+The two-sided clearing network is normatively specified in `SPEC-009`.
+This specification records the hardening and compatibility deltas:
+
+- `EgressRequest` gains the in-process `Clearing []EgressHeader` field
+  (never serialized in RAILJIT1/RAILSTR1). Untrusted `rail-*`,
+  `Content-Digest`, and `X-Rail-Approval` headers are rejected by egress
+  validation and stripped by the proxy before policy evaluation.
+- `ReceiptLogConfig` accepts an optional `MLDSASigner`; `ReceiptLog` exposes
+  `SignClearing`, `LogPublicKey`, and `MLDSAPublicKey`. Clearing receipts are
+  hybrid tag-399 when the signer is configured.
+- `AgentEgressConfig` gains `CredentialHeader`, `EscrowApprover`, and
+  `OnClearing`. Rules with `require_escrow` require a valid `RAILAPR1`
+  approval whose digest is bound in the clearing statement.
+- `rail serve` now configures local witness keys (default
+  `.rail/witness-1..3.key`, quorum 2), loads `.rail/mldsa.key` when present,
+  serves the signed trust bundle and proof export endpoints, and exposes the
+  clearing metadata in Agent Plugins discovery. Proof export checkpoints the
+  log and fails closed with `CHECKPOINT_INVALID` if the log advances between
+  checkpoint and inclusion proof.
+- Downstream verifiers: Go `core.ClearingMiddleware`, Node.js
+  `@rail-fabric/sdk/clearing`, and Rust
+  `rail-sdk::middleware::ClearingVerifier` enforce hybrid downgrade
+  resistance, policy hash, attestation level/measurement, escrow
+  requirement, and a bounded replay window.
+- Shared cross-language vectors (`core/clearing_vectors_test.go`, Node
+  `clearing_vectors.test.js`, Rust `clearing_vectors.rs` and
+  `middleware.rs`) verify the same Ed25519 and hybrid receipts, trust bundle,
+  request binding digest, and middleware decisions.
+- Residual risks in `SPEC-009 §12` supersede the corresponding earlier
+  notes: hardware collateral remains out-of-band; replay caches are
+  per-verifier-instance; Node ML-DSA verification is pure JavaScript and
+  slower than native code.

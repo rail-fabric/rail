@@ -60,6 +60,18 @@ jobs:
           "$RUNNER_TEMP/rail-release-check" license --repo "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/rail-release-check" workflows --repo "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/rail-release-check" ruleset --repo "$GITHUB_WORKSPACE"
+      - name: GATE-0015 clearing network suites
+        run: |
+          set -euo pipefail
+          (cd core && go test -race -run 'Clearing|ProofBundle|Gate0015' ./... -count=1)
+          (cd cmd/rail && go test -race -run 'ServeTrustBundle|ProofExport|Serve' . -count=1)
+          (cd packages/npm/sdk && node --test test/clearing_vectors.test.js)
+          (cd packages/rust/rail-verify && cargo test --locked --test clearing_vectors)
+          (cd packages/rust/rail-sdk && cargo test --locked --test middleware)
+      - name: Package dry-runs
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/rail-release-check" package --repo "$GITHUB_WORKSPACE"
       - name: Linux runtime and multi-node self-test
         run: |
           set -euo pipefail

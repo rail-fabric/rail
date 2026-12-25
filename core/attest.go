@@ -108,6 +108,15 @@ func DecodeAttestationEvidence(b []byte) (*AttestationEvidence, *Error) {
 	return e, nil
 }
 
+// VerifyAttestationEvidenceSignature verifies the Ed25519 signature on a
+// 160-byte RAILATT1 software attestation envelope (SPEC-009 offline proof).
+func VerifyAttestationEvidenceSignature(b []byte, pub ed25519.PublicKey) *Error {
+	if !verifyAttestationSignature(b, pub) {
+		return errCode(ErrAttestationInvalid, "attestation signature")
+	}
+	return nil
+}
+
 func verifyAttestationSignature(b []byte, pub ed25519.PublicKey) bool {
 	if len(b) != AttestationEvidenceSize || len(pub) != ed25519.PublicKeySize {
 		return false

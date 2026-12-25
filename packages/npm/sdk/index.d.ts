@@ -359,3 +359,111 @@ export function wrapTool<T = unknown>(
   handler: (args: any) => T | Promise<T>,
   options: WrapToolOptions,
 ): (args: any) => Promise<{ result: T; envelope: Uint8Array; actionDigest: Uint8Array }>;
+
+// ---------------------------------------------------------------------------
+// SPEC-009 request-bound clearing receipts and trust bundles.
+// ---------------------------------------------------------------------------
+
+export interface ClearingStatement {
+  version: number;
+  resourceId: bigint;
+  method: number;
+  scheme: number;
+  host: string;
+  port: number;
+  path: string;
+  headersDigest: Uint8Array;
+  contentDigest: Uint8Array;
+  bodyLen: bigint;
+  actionDigest: Uint8Array;
+  policyHash: Uint8Array;
+  workloadId: Uint8Array;
+  idempotencyKey: Uint8Array;
+  fencingToken: bigint;
+  policyEpoch: bigint;
+  authorityEpoch: bigint;
+  attestationLevel: number;
+  attestationMeasurement: Uint8Array;
+  attestationResultDigest: Uint8Array;
+  credentialHeader: string;
+  escrowApprovalDigest: Uint8Array;
+  requestDigest: Uint8Array;
+  requestBindingDigest: Uint8Array;
+}
+
+export interface VerifiedClearingReceipt {
+  statement: ClearingStatement;
+  payload: Uint8Array;
+  receiptId: Uint8Array;
+  hybrid: boolean;
+}
+
+export interface ClearingTrustKeys {
+  logPublicKey: Uint8Array;
+  mldsa65PublicKey: Uint8Array | null;
+  policyHash: Uint8Array;
+  credentialHeader: string;
+  epochs: Map<number, { quorum: number; witnessPubs: Uint8Array[] }>;
+  attestationLevels: Set<string>;
+  measurements: Uint8Array[];
+  escrowRequired: boolean;
+  escrowApprovers: Uint8Array[];
+}
+
+export function canonicalClearingHeadersDigest(headers: unknown, credentialHeader?: string): Uint8Array;
+export function clearingMethodCode(method: string | number): number;
+export function canonicalRequestBindingDigest(
+  method: string | number,
+  scheme: number,
+  host: string,
+  port: number,
+  path: string,
+  headersDigest: Uint8Array,
+  contentDigest: Uint8Array,
+  bodyLen: bigint | number,
+): Uint8Array;
+export function requestBindingDigest(req: {
+  method: string | number;
+  scheme?: number;
+  host: string;
+  port?: number;
+  path?: string;
+  headers?: unknown;
+  body?: Uint8Array | string;
+  credentialHeader?: string;
+}): Uint8Array;
+export function formatContentDigest(digest: Uint8Array): string;
+export function parseContentDigest(value: string): Uint8Array;
+export function decodeClearingStatement(bytes: Uint8Array): ClearingStatement;
+export function verifyClearingReceipt(
+  receiptBytes: Uint8Array,
+  publicKey: Uint8Array | { ed25519: Uint8Array; mldsa65?: Uint8Array | null },
+  policy?: { requireHybrid?: boolean },
+): VerifiedClearingReceipt;
+export function verifyTrustBundle(
+  bundleRaw: string | Uint8Array | Record<string, unknown>,
+  pinnedEdPublicKey?: Uint8Array | null,
+  pinnedMldsaPublicKey?: Uint8Array | null,
+): ClearingTrustKeys;
+export function verifyClearingRequestDigestHeaders(
+  receiptHeader: string,
+  contentDigestHeader: string,
+  req: {
+    method: string;
+    host: string;
+    path: string;
+    headers: unknown;
+    body: Uint8Array | string;
+    trust: ClearingTrustKeys;
+    requireHybrid?: boolean;
+    allowClassicalDowngrade?: boolean;
+    requireHardware?: boolean;
+    requireEscrow?: boolean;
+  },
+): {
+  statement: ClearingStatement;
+  receiptId: Uint8Array;
+  hybrid: boolean;
+  bindingDigest: Uint8Array;
+  bodyDigest: Uint8Array;
+};

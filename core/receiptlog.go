@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"sync"
+
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 )
 
 // DurableSink must durably persist the canonical entry bytes before returning nil.
@@ -75,6 +77,10 @@ type ReceiptLogConfig struct {
 	// WitnessQuorum is the minimum number of distinct witness cosignatures
 	// (default 2, bounded by the configured witness count).
 	WitnessQuorum int
+	// MLDSASigner optionally enables hybrid Ed25519 + ML-DSA-65 clearing
+	// receipts (SPEC-009). Receipt inclusion proofs remain Ed25519; the
+	// hybrid signer is used for request-bound clearing receipts.
+	MLDSASigner *mldsa65.PrivateKey
 }
 
 type ReceiptLog struct {
@@ -642,4 +648,40 @@ func (l *ReceiptLog) FindEntry(idem [16]byte, actionDigest [32]byte, fencingToke
 		}
 	}
 	return 0, false
+}
+
+// SignClearing signs a canonical clearing statement with the log key and the
+// optional ML-DSA-65 key, producing a single Ed25519 COSE_Sign1 or a tag-399
+// hybrid clearing receipt (SPEC-009).
+func (l *ReceiptLog) SignClearing(statement []byte) ([]byte, *Error) {
+	l.mu.Lock()
+	ed := l.cfg.LogSigner
+	ml := l.cfg.MLDSASigner
+	l.mu.Unlock()
+	return BuildClearingReceipt(statement, ed, ml)
+}
+
+// LogPublicKey returns a copy of the receipt log Ed25519 public key.
+func (l *ReceiptLog) LogPublicKey() ed25519.PublicKey {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make(ed25519.PublicKey, len(l.cfg.LogPub))
+	copy(out, l.cfg.LogPub)
+	return out
+}
+
+// MLDSAPublicKey returns the raw ML-DSA-65 public key when a hybrid signer is
+// configured, or nil otherwise.
+func (l *ReceiptLog) MLDSAPublicKey() []byte {
+	l.mu.Lock()
+	ml := l.cfg.MLDSASigner
+	l.mu.Unlock()
+	if ml == nil {
+		return nil
+	}
+	pub := ml.Public().(*mldsa65.PublicKey)
+	raw := pub.Bytes()
+	out := make([]byte, len(raw))
+	copy(out, raw)
+	return out
 }

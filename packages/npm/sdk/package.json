@@ -23,6 +23,11 @@
       "types": "./agent.d.ts",
       "import": "./agent.js",
       "default": "./agent.js"
+    },
+    "./clearing": {
+      "types": "./clearing.d.ts",
+      "import": "./clearing.js",
+      "default": "./clearing.js"
     }
   },
   "files": [
@@ -31,6 +36,8 @@
     "agent.js",
     "index.d.ts",
     "agent.d.ts",
+    "clearing.d.ts",
+    "clearing.js",
     "LICENSE",
     "NOTICE",
     "README.md"

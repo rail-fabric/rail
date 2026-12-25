@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cbor;
+pub mod clearing;
 pub mod ed25519;
 pub mod envelope;
 pub mod receipt;

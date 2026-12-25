@@ -849,9 +849,20 @@ func (c *Custodian) UseLeaseStream(token []byte, req *StreamEgressRequest, sende
 	cred := credBuf.Bytes()
 	copy(cred, prefix)
 	copy(cred[len(prefix):], scratch.Bytes())
-	headers := make([]UpstreamHeader, 0, len(req.Headers)+1)
+	headers := make([]UpstreamHeader, 0, len(req.Headers)+len(req.Clearing)+1)
 	for _, h := range req.Headers {
 		headers = append(headers, UpstreamHeader{Name: h.Name, Value: []byte(h.Value)})
+	}
+	if len(req.Clearing) > 0 {
+		if cerr := ValidateClearingHeaders(req.Clearing); cerr != nil {
+			return out, cerr
+		}
+		if len(headers)+len(req.Clearing)+1 > EgressMaxHeaders+MaxClearingHeaders {
+			return out, errCode(ErrEgressRequestInvalid, "clearing header count")
+		}
+		for _, h := range req.Clearing {
+			headers = append(headers, UpstreamHeader{Name: h.Name, Value: []byte(h.Value)})
+		}
 	}
 	headers = append(headers, UpstreamHeader{Name: headerName, Value: cred, Sensitive: true})
 	up := UpstreamRequest{

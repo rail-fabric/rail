@@ -5,6 +5,7 @@ package core
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -49,6 +50,16 @@ type AgentEgressConfig struct {
 	// Policy optionally binds RAILPOL2 destination constraints
 	// (method/path/body limits) to every agent egress call.
 	Policy *Snapshot
+	// CredentialHeader is the header name Rail injects with the secret; it is
+	// excluded from the request-bound clearing headers digest. Defaults to
+	// "authorization".
+	CredentialHeader string
+	// EscrowApprover, when set, verifies human escrow Approval bytes supplied
+	// for policy rules that require escrow (SPEC-009).
+	EscrowApprover ed25519.PublicKey
+	// OnClearing, when set, receives each committed request-bound clearing
+	// receipt keyed by receipt sequence for proof export.
+	OnClearing func(sequence uint64, receipt []byte, statement *ClearingStatement, attestation *AttestationResult)
 }
 
 func (c *AgentEgressConfig) validate() *Error {
@@ -57,6 +68,15 @@ func (c *AgentEgressConfig) validate() *Error {
 	}
 	if isZero16(c.WorkloadID) || c.FencingToken == 0 || c.PolicyEpoch == 0 || c.AuthorityEpoch == 0 {
 		return errCode(ErrInvalidArgument, "agent egress identity")
+	}
+	if c.CredentialHeader != "" {
+		ch := strings.ToLower(strings.TrimSpace(c.CredentialHeader))
+		if !validHeaderName(ch) || IsReservedRailHeader(ch) {
+			return errCode(ErrInvalidArgument, "agent credential header")
+		}
+	}
+	if len(c.EscrowApprover) > 0 && len(c.EscrowApprover) != ed25519.PublicKeySize {
+		return errCode(ErrInvalidArgument, "agent escrow approver")
 	}
 	return nil
 }
@@ -87,9 +107,15 @@ func egressHeadersCanonical(h []EgressHeader) []EgressHeader {
 }
 
 // executeEgress runs one tool/proxy call through lease issuance, envelope
-// binding, policy-independent capability enforcement, WAL durability, and
-// JIT egress injection.
+// binding, request-bound clearing receipt generation, WAL durability, and JIT
+// egress injection.
 func (c *AgentEgressConfig) executeEgress(secretID [16]byte, resourceID uint64, method uint8, host string, port uint16, path string, headers []EgressHeader, body []byte, idemKey [16]byte, class IdempotencyClass) (EgressResult, *Error) {
+	return c.executeEgressWithApproval(secretID, resourceID, method, host, port, path, headers, body, idemKey, class, nil)
+}
+
+// executeEgressWithApproval extends executeEgress with optional human escrow
+// Approval bytes (192-byte RAILAPR1) for rules with require_escrow.
+func (c *AgentEgressConfig) executeEgressWithApproval(secretID [16]byte, resourceID uint64, method uint8, host string, port uint16, path string, headers []EgressHeader, body []byte, idemKey [16]byte, class IdempotencyClass, approval []byte) (EgressResult, *Error) {
 	var out EgressResult
 	if err := c.validate(); err != nil {
 		return out, err
@@ -123,6 +149,10 @@ func (c *AgentEgressConfig) executeEgress(secretID [16]byte, resourceID uint64, 
 			return out, errCode(ErrAttestationInvalid, "agent attestation source")
 		}
 	}
+	credHeader := strings.ToLower(strings.TrimSpace(c.CredentialHeader))
+	if credHeader == "" {
+		credHeader = ClearingCredentialHeader
+	}
 	canonHeaders := egressHeadersCanonical(headers)
 	payload, digest := envelopePayloadForBody(body)
 	env, berr := BuildEnvelope(OpcodeAuthorizeRead, 0, c.PolicyEpoch, 0, 1, 0, c.WorkloadID, resourceID, idemKey, payload)
@@ -131,6 +161,62 @@ func (c *AgentEgressConfig) executeEgress(secretID [16]byte, resourceID uint64, 
 	}
 	actionDigest := ActionDigest(env)
 	bodyDigest := sha256.Sum256(body)
+	headersDigest, hderr := CanonicalHeadersDigest(canonHeaders, credHeader)
+	if hderr != nil {
+		return out, hderr
+	}
+	bindingDigest, bderr := CanonicalRequestBindingDigest(method, 1, host, port, path, headersDigest, bodyDigest, uint64(len(body)))
+	if bderr != nil {
+		return out, bderr
+	}
+	var approvalDigest [32]byte
+	requiresEscrow := PolicyRequiresEscrow(c.Policy, resourceID)
+	if len(approval) > 0 {
+		if len(c.EscrowApprover) != ed25519.PublicKeySize {
+			return out, errCode(ErrEscrowInvalid, "escrow approver not configured")
+		}
+		a, aerr := VerifyApproval(approval, c.EscrowApprover)
+		if aerr != nil {
+			return out, aerr
+		}
+		if a.RequestDigest != digest || a.IdempotencyKey != idemKey || a.FencingToken != c.FencingToken ||
+			a.PolicyEpoch != c.PolicyEpoch || a.AuthorityEpoch != c.AuthorityEpoch {
+			return out, errCode(ErrApprovalInvalid, "approval binding mismatch")
+		}
+		if nowTick >= a.ExpiresTick {
+			return out, errCode(ErrApprovalExpired, "approval expired")
+		}
+		approvalDigest = ApprovalDigest(approval)
+	}
+	if requiresEscrow && isZero32(approvalDigest) {
+		return out, errCode(ErrEscrowRequired, "escrow approval required")
+	}
+	policyHash := sha256.Sum256([]byte("RAIL-AGENT-POLICY-V1" + strconv.FormatUint(resourceID, 10)))
+	if c.Policy != nil && !isZero32(c.Policy.PolicyHash) {
+		policyHash = c.Policy.PolicyHash
+	}
+	resultDigest := attestation.ResultDigest
+	if isZero32(resultDigest) {
+		resultDigest = computeAttestationResultDigest(attestation)
+	}
+	statement := &ClearingStatement{
+		Version: ClearingStatementVersion, ResourceID: resourceID, Method: method, Scheme: 1,
+		Host: host, Port: port, Path: path, HeadersDigest: headersDigest, ContentDigest: bodyDigest,
+		BodyLen: uint64(len(body)), ActionDigest: actionDigest, PolicyHash: policyHash,
+		WorkloadID: c.WorkloadID, IdempotencyKey: idemKey, FencingToken: c.FencingToken,
+		PolicyEpoch: c.PolicyEpoch, AuthorityEpoch: c.AuthorityEpoch,
+		AttestationLevel: uint8(attestation.Level), AttestationMeasurement: attestation.Measurement,
+		AttestationResultDigest: resultDigest, CredentialHeader: credHeader,
+		EscrowApprovalDigest: approvalDigest, RequestDigest: digest, RequestBindingDigest: bindingDigest,
+	}
+	statementRaw, sterr := EncodeClearingStatementAlloc(statement)
+	if sterr != nil {
+		return out, sterr
+	}
+	clearingReceipt, rerr := c.Pipeline.SignClearing(statementRaw)
+	if rerr != nil {
+		return out, rerr
+	}
 	req := &EgressRequest{
 		Method:         method,
 		Scheme:         1,
@@ -143,6 +229,10 @@ func (c *AgentEgressConfig) executeEgress(secretID [16]byte, resourceID uint64, 
 		SecretID:       secretID,
 		IdempotencyKey: idemKey,
 		RequestDigest:  digest,
+		Clearing: []EgressHeader{
+			{Name: ClearingHeaderReceipt, Value: FormatClearingReceiptHeader(clearingReceipt)},
+			{Name: ClearingHeaderContentDigest, Value: ContentDigestHeader(bodyDigest)},
+		},
 	}
 	leaseReq := LeaseRequest{
 		WorkloadID: c.WorkloadID, SecretID: secretID, RequestDigest: digest,
@@ -154,7 +244,6 @@ func (c *AgentEgressConfig) executeEgress(secretID [16]byte, resourceID uint64, 
 		return out, lerr
 	}
 	decisionDigest := sha256.Sum256(append(append([]byte("RAIL-AGENT-DECISION-V1"), actionDigest[:]...), digest[:]...))
-	policyHash := sha256.Sum256([]byte("RAIL-AGENT-POLICY-V1" + strconv.FormatUint(resourceID, 10)))
 	preq := &PipelineRequest{
 		WorkloadID:       c.WorkloadID,
 		SecretID:         secretID,
@@ -187,6 +276,9 @@ func (c *AgentEgressConfig) executeEgress(secretID [16]byte, resourceID uint64, 
 	resp, perr := c.Pipeline.Submit(preq)
 	if perr != nil {
 		return out, perr
+	}
+	if c.OnClearing != nil {
+		c.OnClearing(resp.ReceiptSequence, clearingReceipt, statement, attestation)
 	}
 	return resp.Egress, nil
 }
@@ -257,12 +349,13 @@ func NewMCPGateway(cfg MCPGatewayConfig) (*MCPGateway, *Error) {
 
 // MCPRequest is the parsed JSON-RPC request after header validation.
 type MCPRequest struct {
-	ID      json.RawMessage
-	Method  string
-	Tool    string
-	Args    []byte
-	IdemKey [16]byte
-	HasIdem bool
+	ID       json.RawMessage
+	Method   string
+	Tool     string
+	Args     []byte
+	IdemKey  [16]byte
+	HasIdem  bool
+	Approval []byte
 }
 
 // MCPResponse is a JSON-RPC response.
@@ -432,6 +525,13 @@ func (g *MCPGateway) ParseRequest(h http.Header, body []byte) (*MCPRequest, *Err
 		out.IdemKey = k
 		out.HasIdem = true
 	}
+	if ap := strings.TrimSpace(h.Get(ClearingHeaderApproval)); ap != "" {
+		raw, aerr := HexKey(ap, ApprovalSize)
+		if aerr != nil {
+			return nil, errCode(ErrApprovalInvalid, "approval header")
+		}
+		out.Approval = raw
+	}
 	return out, nil
 }
 
@@ -465,8 +565,8 @@ func (g *MCPGateway) ExecuteRequest(req *MCPRequest, nowTick uint64) MCPResponse
 			idemKey[0] = 1
 		}
 	}
-	result, eerr := g.cfg.Agent.executeEgress(t.SecretID, t.ResourceID, t.Method, t.Host, t.Port, t.Path,
-		[]EgressHeader{{Name: "content-type", Value: "application/json"}}, req.Args, idemKey, t.IdempotencyClass)
+	result, eerr := g.cfg.Agent.executeEgressWithApproval(t.SecretID, t.ResourceID, t.Method, t.Host, t.Port, t.Path,
+		[]EgressHeader{{Name: "content-type", Value: "application/json"}}, req.Args, idemKey, t.IdempotencyClass, req.Approval)
 	if eerr != nil {
 		resp.Error = &MCPError{Code: -32000, Message: "rail denied request", Data: eerr.Code}
 		return resp

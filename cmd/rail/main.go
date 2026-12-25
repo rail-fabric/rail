@@ -56,6 +56,8 @@ func run(args []string) int {
 		return runPlatforms(args[1:])
 	case "serve":
 		return runServe(args[1:])
+	case "proof":
+		return runProof(args[1:])
 	case "help", "-h", "--help":
 		usage()
 		return exitOK
@@ -79,8 +81,11 @@ func usage() {
   rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX [--json|--pretty]
   rail verify checkpoint --body F --bundle F --log-pub HEX --witness-pubs HEX[,HEX] [--json|--pretty]
   rail verify entry --entry F [--json|--pretty]
+  rail verify bundle --bundle F [--pub HEX] [--mldsa-pub HEX] [--require-hardware] [--json|--pretty]
+  rail verify trust-bundle --bundle F --pub HEX [--mldsa-pub HEX] [--json]
   rail platforms [--json]
   rail serve [--config F] [--listen ADDR] [--json]
+  rail proof export --url URL --sequence N --out F [--json]
   rail selftest [--substrate unix|vsock|namespace|ebpf] [--require-i1] [--external-isolation] [--multi-node] [--json]`)
 }
 
@@ -108,7 +113,7 @@ func outputFlags(jsonOut, pretty *bool, source string) (verifyOutput, int) {
 
 func runVerify(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "USAGE: verify receipt|consistency|checkpoint|entry")
+		fmt.Fprintln(os.Stderr, "USAGE: verify receipt|consistency|checkpoint|entry|bundle|trust-bundle")
 		return exitUsage
 	}
 	switch args[0] {
@@ -120,6 +125,10 @@ func runVerify(args []string) int {
 		return verifyCheckpoint(args[1:])
 	case "entry":
 		return verifyEntry(args[1:])
+	case "bundle":
+		return verifyBundle(args[1:])
+	case "trust-bundle":
+		return verifyTrustBundle(args[1:])
 	default:
 		fmt.Fprintln(os.Stderr, "USAGE: verify receipt|consistency|checkpoint|entry")
 		return exitUsage

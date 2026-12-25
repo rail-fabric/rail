@@ -2,11 +2,11 @@
 
 - **Spec ID:** SPEC-007
 - **Status:** FROZEN
-- **Version:** 2.1.0
+- **Version:** 2.2.0
 - **Date:** 2026-12-24
 - **Governing parent:** `specs/SPEC-000.md` — `sha256:cbf9cb3c9526fd6bad4ea4d395325c404faf45a9ad029ac1bee798925b929a28`, FROZEN (v2.1.0)
 - **Implementation dependencies:** `specs/SPEC-002.md` — `sha256:87c0284767813a228571a6179f73faf80530acbe57dde76a1b9fc92ad827c2e5`, FROZEN (v2.1.0); `specs/SPEC-003.md` — `sha256:a6cd9b0ff8499698b461ed950350fda49cebfc11e7b4e22ffc73d7e0ebbfcb95`, FROZEN (v2.0.1); `specs/SPEC-005.md` — `sha256:30765c9153042dc99d36c77ea5b9ec5e096357110d39620a2f6007f569b3170e`, FROZEN (v2.0.1); `specs/SPEC-006.md` — `sha256:4a42a468ff4f19738f8534b7db4deb0db3640af77ccf0d40f46bd68a56735b31`, FROZEN (v2.0.1)
-- **Freeze rule:** Frozen on 2026-12-24 in `GATE-0011` (v1.0.1, `sha256:6cec0cf7ec022c4c1e912d97fcee8b58e44579f91834198f18557346d513b0af`). Amended and refrozen as v2.0.0 on 2026-12-24 in `GATE-0012`; amended and refrozen as v2.1.0 on 2026-12-24 in `GATE-0014`; the frozen content hash is recorded in `RESULT-0014`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Freeze rule:** Frozen on 2026-12-24 in `GATE-0011` (v1.0.1, `sha256:6cec0cf7ec022c4c1e912d97fcee8b58e44579f91834198f18557346d513b0af`). Amended and refrozen as v2.0.0 on 2026-12-24 in `GATE-0012`; amended and refrozen as v2.1.0 on 2026-12-24 in `GATE-0014`; amended and refrozen as v2.2.0 on 2026-12-25 in `GATE-0015`; the frozen content hash is recorded in `RESULT-0015`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN`, `MEASURED`, `PUBLISHED`, `UNVERIFIED` as defined in `SPEC-000`.
 - **Implementation status vocabulary:** `ACTIVE` (implemented and tested in this change), `DEFERRED-REFUSED` (contract fixed; the running system MUST refuse the feature with a stable error rather than silently degrade).
@@ -650,6 +650,40 @@ tag(399) [ bstr(EdCOSE_Sign1), bstr(MLDSACOSE_Sign1) ]
 - Existing agent frameworks adopt Rail either by pointing their MCP client at
   the gateway (tool names bound to `MCPToolBinding`s) or by setting the proxy
   environment to the forward proxy; no framework fork is required.
+
+### 3.14 Request-bound clearing handshake and downstream verification — ACTIVE
+
+The two-sided clearing network is specified normatively in `SPEC-009`.
+This section records the integration points in this specification:
+
+- Agent egress (`AgentEgressConfig.executeEgress`) builds the canonical
+  `RAILREQ1` request binding, signs the 24-item clearing statement with the
+  receipt-log key (hybrid tag-399 when an ML-DSA-65 signer is configured),
+  and attaches `Rail-Clearing-Receipt` (unpadded base64url, ≤ 8192 bytes) and
+  RFC 9530 `Content-Digest` to the upstream request through the in-process
+  `EgressRequest.Clearing` field. Neither header is serialized in
+  `RAILJIT1`/`RAILSTR1`.
+- Untrusted callers MUST NOT supply `rail-*`, `Content-Digest`, or
+  `X-Rail-Approval` headers; the proxy strips them case-insensitively and the
+  transport permits 8192-byte values only for the two Rail-injected headers.
+- `require_escrow` policy rules require a valid `RAILAPR1` approval signed by
+  `AgentEgressConfig.EscrowApprover`; its digest is bound in the clearing
+  statement. `rail serve` loads `.rail/approver.pub` (or
+  `serve_escrow_approver_pub`) as the approver.
+- `rail serve` configures two or three local witness keys
+  (`serve_witness_key_files`, defaulting to `.rail/witness-1..3.key`) and
+  the ML-DSA key (`.rail/mldsa.key`) so the public trust bundle carries a
+  witness epoch and hybrid receipts/inclusion proofs.
+- `rail serve` exposes `GET/HEAD /.well-known/rail-trust-bundle.json`
+  (ETag/304, `Cache-Control: public, max-age=30`), `GET/HEAD
+  /rail/proof/<sequence>` (self-contained clearing proof bundle), and
+  discovery metadata advertising the trust bundle and clearing headers.
+  `rail verify bundle`, `rail verify trust-bundle`, and `rail proof export`
+  provide offline verification and export.
+- Go `net/http` middleware (`core.ClearingMiddleware`), Node.js
+  (`@rail-fabric/sdk/clearing`), and Rust
+  (`rail-sdk::middleware::ClearingVerifier`) verify receipts, trust bundles,
+  attestation levels, escrow approval, and replay windows offline.
 
 ## 4. State machines
 

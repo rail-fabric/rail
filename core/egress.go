@@ -69,6 +69,10 @@ type EgressRequest struct {
 	SecretID       [16]byte
 	IdempotencyKey [16]byte
 	RequestDigest  [32]byte
+	// Clearing carries Rail-injected clearing headers (Rail-Clearing-Receipt,
+	// Content-Digest). It is in-process only and is never serialized in
+	// RAILJIT1 frames (SPEC-009). Untrusted workloads cannot set it.
+	Clearing []EgressHeader
 }
 
 type EgressResponse struct {
@@ -216,6 +220,9 @@ func validateRequestHeaders(headers []EgressHeader) *Error {
 	for _, h := range headers {
 		if !validHeaderName(h.Name) {
 			return errCode(ErrEgressRequestInvalid, "header name")
+		}
+		if IsReservedRailHeader(h.Name) {
+			return errCode(ErrEgressRequestInvalid, "reserved rail header")
 		}
 		if _, bad := forbiddenRequestHeaders[h.Name]; bad {
 			return errCode(ErrEgressRequestInvalid, "forbidden header")
@@ -553,9 +560,20 @@ func jitInject(headerName, prefix string, secret []byte, req *EgressRequest, sen
 	cred := credBuf.Bytes()
 	copy(cred, prefix)
 	copy(cred[len(prefix):], secret)
-	headers := make([]UpstreamHeader, 0, len(req.Headers)+1)
+	headers := make([]UpstreamHeader, 0, len(req.Headers)+len(req.Clearing)+1)
 	for _, h := range req.Headers {
 		headers = append(headers, UpstreamHeader{Name: h.Name, Value: []byte(h.Value)})
+	}
+	if len(req.Clearing) > 0 {
+		if cerr := ValidateClearingHeaders(req.Clearing); cerr != nil {
+			return out, cerr
+		}
+		if len(headers)+len(req.Clearing)+1 > EgressMaxHeaders+MaxClearingHeaders {
+			return out, errCode(ErrEgressRequestInvalid, "clearing header count")
+		}
+		for _, h := range req.Clearing {
+			headers = append(headers, UpstreamHeader{Name: h.Name, Value: []byte(h.Value)})
+		}
 	}
 	headers = append(headers, UpstreamHeader{Name: headerName, Value: cred, Sensitive: true})
 	up := UpstreamRequest{

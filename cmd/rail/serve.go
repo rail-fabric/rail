@@ -21,9 +21,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 
 	"rail/core"
 	"rail/core/transport"
@@ -33,6 +37,8 @@ const (
 	serveDefaultAddr     = "127.0.0.1:8787"
 	serveMCPPath         = "/mcp"
 	serveDiscoveryPath   = "/.well-known/agent-plugin.json"
+	serveTrustPath       = "/.well-known/rail-trust-bundle.json"
+	serveProofPrefix     = "/rail/proof/"
 	serveHealthPath      = "/healthz"
 	serveReadHeaderLimit = 5 * time.Second
 	serveReadLimit       = 60 * time.Second
@@ -42,24 +48,45 @@ const (
 	serveShutdownLimit   = 10 * time.Second
 )
 
+type serveClearingProof struct {
+	receipt     []byte
+	statement   *core.ClearingStatement
+	attestation *core.AttestationResult
+}
+
 // serveRuntime owns the long-lived resources behind `rail serve`.
 type serveRuntime struct {
-	cfg         *workspaceConfig
-	baseDir     string
-	custodian   *core.Custodian
-	wal         *core.WAL
-	log         *core.ReceiptLog
-	pipeline    *core.EgressPipeline
-	mcp         *core.MCPGateway
-	proxy       *core.ProxyHandler
-	tools       []serveToolConfig
-	workloadID  [16]byte
-	secretID    [16]byte
-	measurement [32]byte
-	attestKey   ed25519.PrivateKey
-	verifier    *core.AttestationVerifier
-	policyHash  [32]byte
-	closed      bool
+	cfg              *workspaceConfig
+	baseDir          string
+	custodian        *core.Custodian
+	wal              *core.WAL
+	log              *core.ReceiptLog
+	pipeline         *core.EgressPipeline
+	mcp              *core.MCPGateway
+	proxy            *core.ProxyHandler
+	tools            []serveToolConfig
+	workloadID       [16]byte
+	secretID         [16]byte
+	measurement      [32]byte
+	attestKey        ed25519.PrivateKey
+	verifier         *core.AttestationVerifier
+	policyHash       [32]byte
+	policyBytes      []byte
+	logPriv          ed25519.PrivateKey
+	mldsaSigner      *mldsa65.PrivateKey
+	mldsaPub         []byte
+	credentialHeader string
+	escrowApprover   ed25519.PublicKey
+	escrowRequired   bool
+	closed           bool
+
+	proofMu  sync.Mutex
+	clearing map[uint64]serveClearingProof
+	evidence map[[32]byte][]byte
+
+	trustMu   sync.Mutex
+	trustRaw  []byte
+	trustETag string
 }
 
 func (rt *serveRuntime) Close() {
@@ -95,7 +122,167 @@ func (rt *serveRuntime) attest(nowTick uint64) (*core.AttestationResult, *core.E
 	if serr != nil {
 		return nil, serr
 	}
-	return rt.verifier.Verify(ev, nowTick)
+	res, verr := rt.verifier.Verify(ev, nowTick)
+	if verr != nil {
+		return nil, verr
+	}
+	// Retain the evidence keyed by result digest for offline proof bundles
+	// (bounded; newest wins).
+	rt.proofMu.Lock()
+	if rt.evidence == nil {
+		rt.evidence = map[[32]byte][]byte{}
+	}
+	if len(rt.evidence) >= 128 {
+		for k := range rt.evidence {
+			delete(rt.evidence, k)
+			break
+		}
+	}
+	cp := make([]byte, len(ev))
+	copy(cp, ev)
+	rt.evidence[res.ResultDigest] = cp
+	rt.proofMu.Unlock()
+	return res, nil
+}
+
+// recordClearing retains the clearing receipt and attestation metadata for
+// proof export (bounded to 256 most recent sequences).
+func (rt *serveRuntime) recordClearing(seq uint64, receipt []byte, stmt *core.ClearingStatement, att *core.AttestationResult) {
+	if stmt == nil {
+		return
+	}
+	rt.proofMu.Lock()
+	defer rt.proofMu.Unlock()
+	if rt.clearing == nil {
+		rt.clearing = map[uint64]serveClearingProof{}
+	}
+	if len(rt.clearing) >= 256 {
+		var oldest uint64
+		first := true
+		for k := range rt.clearing {
+			if first || k < oldest {
+				oldest = k
+				first = false
+			}
+		}
+		delete(rt.clearing, oldest)
+	}
+	cpReceipt := make([]byte, len(receipt))
+	copy(cpReceipt, receipt)
+	cpStmt := *stmt
+	var cpAtt *core.AttestationResult
+	if att != nil {
+		a := *att
+		cpAtt = &a
+	}
+	rt.clearing[seq] = serveClearingProof{receipt: cpReceipt, statement: &cpStmt, attestation: cpAtt}
+}
+
+// trustBundle builds and caches the signed public trust bundle.
+func (rt *serveRuntime) trustBundle() ([]byte, string, *core.Error) {
+	rt.trustMu.Lock()
+	defer rt.trustMu.Unlock()
+	if rt.trustRaw != nil {
+		return append([]byte(nil), rt.trustRaw...), rt.trustETag, nil
+	}
+	epochs := rt.log.Epochs()
+	levels := []string{"software"}
+	measurements := []string{hex.EncodeToString(rt.measurement[:])}
+	var approvers []string
+	if len(rt.escrowApprover) == ed25519.PublicKeySize {
+		approvers = append(approvers, hex.EncodeToString(rt.escrowApprover))
+	}
+	now := core.BootTick()
+	in := core.TrustBundleInput{
+		Issuer:           "rail-gateway",
+		LogPublicKey:     rt.log.LogPublicKey(),
+		MLDSA65PublicKey: rt.mldsaPub,
+		PolicyHash:       rt.policyHash,
+		CredentialHeader: rt.credentialHeader,
+		WitnessEpochs:    epochs,
+		Attestation:      core.TrustBundleAttestation{Levels: levels, Measurements: measurements},
+		Escrow:           core.TrustBundleEscrow{Required: rt.escrowRequired, Approvers: approvers},
+		UpdatedTick:      now,
+		NextUpdateTick:   now + 60000,
+	}
+	_, raw, berr := core.BuildTrustBundle(in, rt.logPriv, rt.mldsaSigner)
+	if berr != nil {
+		return nil, "", berr
+	}
+	digest := core.TrustBundleDigest(raw)
+	rt.trustRaw = append([]byte(nil), raw...)
+	rt.trustETag = `"sha256:` + hex.EncodeToString(digest[:]) + `"`
+	return raw, rt.trustETag, nil
+}
+
+// exportProof builds a self-contained clearing proof bundle for one committed
+// receipt sequence.
+func (rt *serveRuntime) exportProof(seq uint64) ([]byte, *core.Error) {
+	rt.proofMu.Lock()
+	rec, ok := rt.clearing[seq]
+	var att *core.AttestationResult
+	var evidence []byte
+	if ok {
+		if rec.attestation != nil {
+			a := *rec.attestation
+			att = &a
+			evidence = rt.evidence[a.ResultDigest]
+			evidence = append([]byte(nil), evidence...)
+		}
+	}
+	rt.proofMu.Unlock()
+	if !ok {
+		return nil, serveErr(core.ErrReceiptUnavailable, "clearing receipt not retained")
+	}
+	entry, eerr := rt.log.Entry(seq)
+	if eerr != nil {
+		return nil, eerr
+	}
+	if _, cerr := rt.log.Checkpoint(core.BootTick()); cerr != nil {
+		return nil, cerr
+	}
+	body, bundle, lerr := rt.log.LastCheckpoint()
+	if lerr != nil {
+		return nil, lerr
+	}
+	dec, derr := core.DecodeCheckpointBody(body)
+	if derr != nil {
+		return nil, derr
+	}
+	proof, perr := rt.log.InclusionProof(seq)
+	if perr != nil {
+		return nil, perr
+	}
+	if proof.TreeSize != dec.TreeSize {
+		return nil, serveErr(core.ErrCheckpointInvalid, "log advanced during proof export")
+	}
+	path := make([][32]byte, proof.PathLen)
+	for i := 0; i < proof.PathLen; i++ {
+		path[i] = proof.Path[i]
+	}
+	var inclusion []byte
+	var ierr *core.Error
+	if rt.mldsaSigner != nil {
+		inclusion, ierr = core.BuildHybridInclusionReceipt(entry, proof.TreeSize, proof.LeafIndex, path, rt.logPriv, rt.mldsaSigner)
+	} else {
+		inclusion, ierr = core.BuildInclusionReceipt(entry, proof.TreeSize, proof.LeafIndex, path, core.EmitAlg, rt.logPriv)
+	}
+	if ierr != nil {
+		return nil, ierr
+	}
+	trustRaw, _, terr := rt.trustBundle()
+	if terr != nil {
+		return nil, terr
+	}
+	attPub := rt.attestKey.Public().(ed25519.PublicKey)
+	input := core.ProofBundleInput{
+		TrustBundleRaw: trustRaw, PolicyBytes: rt.policyBytes, Entry: entry,
+		InclusionReceipt: inclusion, ClearingReceipt: rec.receipt,
+		CheckpointBody: body, CheckpointBundle: bundle,
+		Attestation: att, AttestationEvidence: evidence,
+		AttestationPublicKey: attPub, AttestationProvider: "software-ed25519",
+	}
+	return core.BuildProofBundle(input)
 }
 
 func serveErr(code, detail string) *core.Error {
@@ -154,12 +341,12 @@ func serveCapabilityMethods(cfg *workspaceConfig) ([]uint8, *core.Error) {
 
 // servePolicySnapshot converts a compiled RAILPOL1 or RAILPOL2 policy into an
 // immutable snapshot usable by CheckRuleConstraints.
-func servePolicySnapshot(p *core.CompiledPolicy, tick uint64) (*core.Snapshot, *core.Error) {
+func servePolicySnapshot(p *core.CompiledPolicy, raw []byte, tick uint64) (*core.Snapshot, []byte, *core.Error) {
 	if p == nil {
-		return nil, serveErr(core.ErrInvalidArgument, "serve requires a policy")
+		return nil, nil, serveErr(core.ErrInvalidArgument, "serve requires a policy")
 	}
 	if p.V2 != nil {
-		return core.NewSnapshot(p, tick), nil
+		return core.NewSnapshot(p, tick), append([]byte(nil), raw...), nil
 	}
 	rules := make([]core.PolicyRule2, p.RuleCount)
 	for i := 0; i < p.RuleCount; i++ {
@@ -168,18 +355,72 @@ func servePolicySnapshot(p *core.CompiledPolicy, tick uint64) (*core.Snapshot, *
 	sort.Slice(rules, func(i, j int) bool { return rules[i].ResourceID < rules[j].ResourceID })
 	raw, berr := core.BuildPolicy2(p.PolicyEpoch, p.AuthorityEpoch, p.MinPolicyEpoch, p.LeaseTTL, p.MaxEscrowTicks, p.DefaultAllowedOps, rules)
 	if berr != nil {
-		return nil, berr
+		return nil, nil, berr
 	}
 	p2, perr := core.ParsePolicy2(raw)
 	if perr != nil {
-		return nil, perr
+		return nil, nil, perr
 	}
 	cp := &core.CompiledPolicy{
 		PolicyEpoch: p2.PolicyEpoch, AuthorityEpoch: p2.AuthorityEpoch, MinPolicyEpoch: p2.MinPolicyEpoch,
 		LeaseTTL: p2.LeaseTTL, MaxEscrowTicks: p2.MaxEscrowTicks, DefaultAllowedOps: p2.DefaultAllowedOps,
 		RuleCount: p2.RuleCount, V2: p2, Hash: p2.Hash,
 	}
-	return core.NewSnapshot(cp, tick), nil
+	return core.NewSnapshot(cp, tick), append([]byte(nil), raw...), nil
+}
+
+func loadServeWitnesses(baseDir string, cfg *workspaceConfig) ([]ed25519.PrivateKey, []ed25519.PublicKey, int, *core.Error) {
+	files := cfg.ServeWitnessKeyFiles
+	if len(files) == 0 {
+		files = []string{".rail/witness-1.key", ".rail/witness-2.key", ".rail/witness-3.key"}
+	}
+	if len(files) < 2 || len(files) > 3 {
+		return nil, nil, 0, serveErr(core.ErrInvalidArgument, "serve requires two or three witness key files")
+	}
+	privs := make([]ed25519.PrivateKey, 0, len(files))
+	pubs := make([]ed25519.PublicKey, 0, len(files))
+	for _, f := range files {
+		priv, pub, kerr := ensureHexKey(resolvePath(baseDir, f))
+		if kerr != nil {
+			return nil, nil, 0, kerr
+		}
+		privs = append(privs, priv)
+		pubs = append(pubs, pub)
+	}
+	quorum := cfg.ServeWitnessQuorum
+	if quorum == 0 {
+		quorum = 2
+	}
+	if quorum < 2 || quorum > len(pubs) {
+		return nil, nil, 0, serveErr(core.ErrInvalidArgument, "serve witness quorum")
+	}
+	return privs, pubs, quorum, nil
+}
+
+func loadServeEscrowApprover(baseDir string, cfg *workspaceConfig) (ed25519.PublicKey, *core.Error) {
+	path := ""
+	if strings.TrimSpace(cfg.ServeEscrowApproverPub) != "" {
+		path = resolvePath(baseDir, cfg.ServeEscrowApproverPub)
+	} else if strings.TrimSpace(cfg.ApproverPubFile) != "" {
+		path = resolvePath(baseDir, cfg.ApproverPubFile)
+	} else {
+		candidate := filepath.Join(baseDir, ".rail", "approver.pub")
+		if _, err := os.Stat(candidate); err == nil {
+			path = candidate
+		}
+	}
+	if path == "" {
+		return nil, nil
+	}
+	data, err := readLimited(path, 256)
+	if err != nil {
+		return nil, err
+	}
+	raw, herr := parseHex(strings.TrimSpace(string(data)), ed25519.PublicKeySize)
+	if herr != nil {
+		return nil, serveErr(core.ErrInvalidArgument, "serve escrow approver public key")
+	}
+	return ed25519.PublicKey(raw), nil
 }
 
 func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSender, streamSender core.StreamingSender) (*serveRuntime, *core.Error) {
@@ -209,14 +450,14 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 	copy(workload[:], wlBytes)
 	tick := core.BootTick()
 	policyPath := resolvePath(baseDir, cfg.Policy)
-	p, _, diags, perr := loadCompiledPolicy(policyPath)
+	p, rawPolicyBytes, diags, perr := loadCompiledPolicy(policyPath)
 	if perr != nil {
 		return nil, perr
 	}
 	if len(diags) > 0 {
 		return nil, serveErr(core.ErrInvalidArgument, "policy diagnostics: "+formatDiagnostic(policyPath, diags[0]))
 	}
-	snap, serr := servePolicySnapshot(p, tick)
+	snap, policyBytes, serr := servePolicySnapshot(p, rawPolicyBytes, tick)
 	if serr != nil {
 		return nil, serr
 	}
@@ -319,11 +560,42 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 	if lkerr != nil {
 		return nil, lkerr
 	}
+	witnessPrivs, witnessPubs, witnessQuorum, werr := loadServeWitnesses(baseDir, cfg)
+	if werr != nil {
+		return nil, werr
+	}
+	mldsaSeed, hasMldsa, mldsaErr := loadSeed32(filepath.Join(baseDir, ".rail", "mldsa.key"))
+	if mldsaErr != nil {
+		return nil, mldsaErr
+	}
+	var mldsaSigner *mldsa65.PrivateKey
+	var mldsaPub []byte
+	if hasMldsa {
+		mldsaSigner = core.MLDSA65KeyFromSeed(mldsaSeed)
+		mldsaPub = core.MLDSA65PublicFromSeed(mldsaSeed)
+	}
 	receiptLog, rlerr := core.NewReceiptLog(core.ReceiptLogConfig{
 		Sink: &core.MemorySink{}, LogSigner: logPriv, Suite: core.DefaultSuitePolicy(),
+		WitnessSigners: witnessPrivs, WitnessPubs: witnessPubs, WitnessQuorum: witnessQuorum,
+		AllowLocalWitnesses: true, MLDSASigner: mldsaSigner,
 	})
 	if rlerr != nil {
 		return nil, rlerr
+	}
+	escrowApprover, eaErr := loadServeEscrowApprover(baseDir, cfg)
+	if eaErr != nil {
+		return nil, eaErr
+	}
+	credentialHeader := strings.ToLower(strings.TrimSpace(cfg.HeaderName))
+	if credentialHeader == "" {
+		credentialHeader = core.ClearingCredentialHeader
+	}
+	escrowRequired := false
+	for _, t := range cfg.ServeTools {
+		if core.PolicyRequiresEscrow(snap, t.ResourceID) {
+			escrowRequired = true
+			break
+		}
 	}
 	pipeline, _, pipeErr := core.OpenEgressPipeline(core.EgressPipelineConfig{
 		Log: receiptLog, WAL: wal, Injector: cust, Sender: sender, StreamSender: streamSender, Tick: core.BootClock{},
@@ -341,12 +613,18 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 	rt := &serveRuntime{
 		cfg: cfg, baseDir: baseDir, custodian: cust, wal: wal, log: receiptLog, pipeline: pipeline,
 		tools: cfg.ServeTools, workloadID: workload, secretID: secretID, measurement: measurement,
-		attestKey: attestPriv, verifier: verifier, policyHash: p.Hash,
+		attestKey: attestPriv, verifier: verifier, policyHash: snap.PolicyHash,
+		policyBytes: policyBytes, logPriv: logPriv,
+		mldsaSigner: mldsaSigner, mldsaPub: mldsaPub, credentialHeader: credentialHeader,
+		escrowApprover: escrowApprover, escrowRequired: escrowRequired,
+		clearing: map[uint64]serveClearingProof{}, evidence: map[[32]byte][]byte{},
 	}
 	agentCfg := core.AgentEgressConfig{
 		Pipeline: pipeline, Custodian: cust, AttestationSource: rt.attest,
 		WorkloadID: workload, FencingToken: 1, PolicyEpoch: 1, AuthorityEpoch: 1,
 		Tick: core.BootClock{}, Policy: snap,
+		CredentialHeader: credentialHeader, EscrowApprover: escrowApprover,
+		OnClearing: rt.recordClearing,
 	}
 	bindings := make([]core.MCPToolBinding, 0, len(cfg.ServeTools))
 	for _, t := range cfg.ServeTools {
@@ -415,6 +693,11 @@ func buildAgentPluginDiscovery(rt *serveRuntime, listenAddr string) []byte {
 		})
 	}
 	base := "http://" + listenAddr
+	trustDigest := ""
+	if raw, _, terr := rt.trustBundle(); terr == nil {
+		d := core.TrustBundleDigest(raw)
+		trustDigest = hex.EncodeToString(d[:])
+	}
 	doc := map[string]any{
 		"$schema":     "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
 		"name":        "rail-gateway",
@@ -424,10 +707,17 @@ func buildAgentPluginDiscovery(rt *serveRuntime, listenAddr string) []byte {
 		"author":      map[string]any{"name": "Rail Contributors"},
 		"extensions": map[string]any{
 			"org.rail": map[string]any{
-				"mcp_endpoint":     base + serveMCPPath,
-				"protocol_version": core.MCPProtocolVersion,
-				"proxy_url":        base,
-				"tools":            tools,
+				"mcp_endpoint":            base + serveMCPPath,
+				"protocol_version":        core.MCPProtocolVersion,
+				"proxy_url":               base,
+				"tools":                   tools,
+				"trust_bundle_url":        base + serveTrustPath,
+				"trust_bundle_sha256":     trustDigest,
+				"clearing_version":        1,
+				"clearing_receipt_header": core.ClearingHeaderReceipt,
+				"content_digest_header":   core.ClearingHeaderContentDigest,
+				"escrow_approval_header":  core.ClearingHeaderApproval,
+				"attestation_level":       "software",
 			},
 		},
 	}
@@ -442,6 +732,7 @@ type serveHandler struct {
 	mcp       *core.MCPGateway
 	proxy     *core.ProxyHandler
 	discovery []byte
+	rt        *serveRuntime
 }
 
 func writeServeError(w http.ResponseWriter, status int, code string) {
@@ -460,7 +751,37 @@ func (h *serveHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL != nil && r.URL.Path != "" {
 		path = r.URL.Path
 	}
+	if strings.HasPrefix(path, serveProofPrefix) {
+		h.handleProof(w, r, strings.TrimPrefix(path, serveProofPrefix))
+		return
+	}
 	switch path {
+	case serveTrustPath:
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET")
+			writeServeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+			return
+		}
+		if h.rt == nil {
+			writeServeError(w, http.StatusNotFound, "NOT_FOUND")
+			return
+		}
+		raw, etag, terr := h.rt.trustBundle()
+		if terr != nil {
+			writeServeError(w, http.StatusServiceUnavailable, terr.Code)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "public, max-age=30")
+		w.Header().Set("ETag", etag)
+		if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(raw)
+		}
 	case serveDiscoveryPath:
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET")
@@ -488,6 +809,43 @@ func (h *serveHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.mcp.ServeHTTP(w, r)
 	default:
 		writeServeError(w, http.StatusNotFound, "NOT_FOUND")
+	}
+}
+
+func (h *serveHandler) handleProof(w http.ResponseWriter, r *http.Request, tail string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET")
+		writeServeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+		return
+	}
+	if h.rt == nil {
+		writeServeError(w, http.StatusNotFound, "NOT_FOUND")
+		return
+	}
+	seq, err := strconv.ParseUint(strings.Trim(tail, "/"), 10, 64)
+	if err != nil || seq == 0 {
+		writeServeError(w, http.StatusBadRequest, core.ErrInvalidArgument)
+		return
+	}
+	raw, perr := h.rt.exportProof(seq)
+	if perr != nil {
+		status := http.StatusInternalServerError
+		switch perr.Code {
+		case core.ErrReceiptUnavailable:
+			status = http.StatusNotFound
+		case core.ErrCheckpointInvalid, core.ErrCheckpointNoQuorum, core.ErrReceiptTooLarge:
+			status = http.StatusConflict
+		case core.ErrInvalidArgument:
+			status = http.StatusBadRequest
+		}
+		writeServeError(w, status, perr.Code)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(raw)
 	}
 }
 
@@ -599,7 +957,7 @@ func serve(ctx context.Context, args []string) int {
 		return exitUsage
 	}
 	listenAddr := ln.Addr().String()
-	handler := &serveHandler{mcp: rt.mcp, proxy: rt.proxy, discovery: buildAgentPluginDiscovery(rt, listenAddr)}
+	handler := &serveHandler{mcp: rt.mcp, proxy: rt.proxy, discovery: buildAgentPluginDiscovery(rt, listenAddr), rt: rt}
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: serveReadHeaderLimit,

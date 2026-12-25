@@ -244,4 +244,8 @@ const (
 	ErrAttestationRequired = "ATTESTATION_REQUIRED"
 	ErrCapabilityDenied    = "CAPABILITY_DENIED"
 	ErrHybridRequired      = "HYBRID_REQUIRED"
+	// SPEC-009 clearing network error codes.
+	ErrEscrowRequired = "ESCROW_REQUIRED"
+	ErrClearingDenied = "CLEARING_DENIED"
+	ErrReplayDetected = "REPLAY_DETECTED"
 )

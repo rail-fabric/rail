@@ -11,11 +11,12 @@
 #![forbid(unsafe_code)]
 
 pub mod verify;
-pub use verify::{cbor, ed25519, envelope, receipt, sha256, sha512};
+pub use verify::{cbor, clearing, ed25519, envelope, receipt, sha256, sha512};
 
 pub mod egress;
 pub mod ipc;
 pub mod json;
+pub mod middleware;
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};

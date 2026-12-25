@@ -1,0 +1,204 @@
+// SPDX-FileCopyrightText: 2026 Rail Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// SPEC-009 zero-dependency downstream clearing verifier middleware for
+// Node.js. Works with Express/Fastify/Hono-style (req, res, next) handlers and
+// with Fetch API handlers via withRailClearing.
+
+import { SdkError, verifyTrustBundle, verifyClearingRequestDigestHeaders } from './index.js';
+
+export class RailClearingError extends Error {
+  constructor(code, detail = '', status = 403) {
+    super(detail ? `${code}: ${detail}` : code);
+    this.name = 'RailClearingError';
+    this.code = code;
+    this.detail = detail;
+    this.status = status;
+  }
+}
+
+function statusForCode(code) {
+  switch (code) {
+    case 'RECEIPT_UNAVAILABLE':
+      return 401;
+    case 'REPLAY_DETECTED':
+    case 'IDEMPOTENCY_CONFLICT':
+      return 409;
+    case 'RESOURCE_EXHAUSTED':
+      return 413;
+    case 'MALFORMED':
+    case 'EGRESS_REQUEST_INVALID':
+    case 'RECEIPT_MALFORMED':
+    case 'INVALID_ARGUMENT':
+      return 400;
+    default:
+      return 403;
+  }
+}
+
+function normalizeTrust(trust, pinnedLogPublicKey, pinnedMldsaPublicKey) {
+  if (!trust) throw new RailClearingError('INVALID_ARGUMENT', 'trust is required', 500);
+  if (trust.logPublicKey && trust.epochs instanceof Map) return trust;
+  if (trust.bundle !== undefined) {
+    return verifyTrustBundle(trust.bundle, pinnedLogPublicKey ?? null, pinnedMldsaPublicKey ?? null);
+  }
+  if (typeof trust === 'string' || trust instanceof Uint8Array || trust.version === 1) {
+    return verifyTrustBundle(trust, pinnedLogPublicKey ?? null, pinnedMldsaPublicKey ?? null);
+  }
+  throw new RailClearingError('INVALID_ARGUMENT', 'unsupported trust input', 500);
+}
+
+function headerValue(headers, name) {
+  if (!headers) return undefined;
+  if (typeof headers.get === 'function') {
+    const v = headers.get(name);
+    return v === null ? undefined : v;
+  }
+  const lower = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lower) return Array.isArray(v) ? v[0] : v;
+  }
+  return undefined;
+}
+
+export function createReplayGuard({ windowMs = 300000, maxEntries = 8192, now = Date.now } = {}) {
+  const entries = new Map();
+  return {
+    check(statement, receiptId) {
+      if (windowMs < 0) return;
+      const t = now();
+      const key = statement.idempotencyKey.toString('hex');
+      const binding = statement.requestBindingDigest.toString('hex');
+      const rid = receiptId.toString('hex');
+      for (const [k, e] of entries) {
+        if (e.expires > t) break;
+        entries.delete(k);
+      }
+      const existing = entries.get(key);
+      if (existing && existing.expires > t) {
+        if (existing.binding !== binding || existing.rid !== rid) {
+          throw new RailClearingError('IDEMPOTENCY_CONFLICT', 'clearing idempotency conflict', 409);
+        }
+        throw new RailClearingError('REPLAY_DETECTED', 'clearing receipt replay', 409);
+      }
+      if (entries.size >= maxEntries) {
+        throw new RailClearingError('RESOURCE_EXHAUSTED', 'replay cache full', 413);
+      }
+      entries.set(key, { binding, rid, expires: t + windowMs });
+    },
+    size() {
+      return entries.size;
+    },
+  };
+}
+
+export function verifyClearingRequest({ method, host, path = '/', headers, body, trust, requireHybrid = false, allowClassicalDowngrade = false, requireHardware = false, requireEscrow = false, pinnedLogPublicKey = null, pinnedMldsaPublicKey = null }) {
+  const keys = normalizeTrust(trust, pinnedLogPublicKey, pinnedMldsaPublicKey);
+  const receiptHeader = headerValue(headers, 'rail-clearing-receipt');
+  const digestHeader = headerValue(headers, 'content-digest');
+  if (!receiptHeader || !digestHeader) {
+    throw new RailClearingError('RECEIPT_UNAVAILABLE', 'clearing headers missing', 401);
+  }
+  try {
+    return verifyClearingRequestDigestHeaders(receiptHeader, digestHeader, {
+      method, host, path, headers, body, trust: keys,
+      requireHybrid, allowClassicalDowngrade, requireHardware, requireEscrow,
+    });
+  } catch (e) {
+    if (e instanceof RailClearingError) throw e;
+    if (e instanceof SdkError) throw new RailClearingError(e.code, e.detail, statusForCode(e.code));
+    throw new RailClearingError('CLEARING_DENIED', 'clearing verification failed', 403);
+  }
+}
+
+function sendDeny(res, err, onDeny) {
+  const e = err instanceof RailClearingError
+    ? err
+    : new RailClearingError('CLEARING_DENIED', 'clearing verification failed', 403);
+  if (onDeny) {
+    onDeny(res, e);
+    return;
+  }
+  const payload = JSON.stringify({ error: e.code });
+  if (res && typeof res.status === 'function' && typeof res.json === 'function') {
+    res.status(e.status).json({ error: e.code });
+    return;
+  }
+  if (res && typeof res.writeHead === 'function') {
+    res.writeHead(e.status, { 'Content-Type': 'application/json' });
+    res.end(payload);
+  }
+}
+
+export function createClearingMiddleware(options = {}) {
+  if (!options || !options.trust) throw new RailClearingError('INVALID_ARGUMENT', 'trust is required', 500);
+  const trust = normalizeTrust(options.trust, options.pinnedLogPublicKey, options.pinnedMldsaPublicKey);
+  const replay = options.replayWindowMs === 0 || options.replayWindowMs === undefined
+    ? createReplayGuard({ windowMs: 300000, now: options.now })
+    : options.replayWindowMs < 0
+      ? null
+      : createReplayGuard({ windowMs: options.replayWindowMs, now: options.now });
+  const maxBodyBytes = options.maxBodyBytes ?? 16 * 1024 * 1024;
+  return async function railClearingMiddleware(req, res, next) {
+    try {
+      const method = req.method;
+      const path = req.originalUrl || req.url || '/';
+      const headers = req.headers || {};
+      const host = headerValue(headers, 'host') || '';
+      let body;
+      if (typeof options.getBody === 'function') body = await options.getBody(req);
+      else if (Buffer.isBuffer(req.rawBody) || typeof req.rawBody === 'string') body = req.rawBody;
+      else if (Buffer.isBuffer(req.body) || typeof req.body === 'string') body = req.body;
+      else if (req.body === undefined) body = Buffer.alloc(0);
+      else throw new RailClearingError('CLEARING_DENIED', 'raw request body required', 400);
+      if (Buffer.byteLength(body) > maxBodyBytes) throw new RailClearingError('RESOURCE_EXHAUSTED', 'body too large', 413);
+      const result = verifyClearingRequest({
+        method, host, path, headers, body, trust,
+        requireHybrid: Boolean(options.requireHybrid),
+        allowClassicalDowngrade: Boolean(options.allowClassicalDowngrade),
+        requireHardware: Boolean(options.requireHardware),
+        requireEscrow: Boolean(options.requireEscrow),
+      });
+      if (replay) replay.check(result.statement, result.receiptId);
+      req.railClearing = result;
+      if (typeof next === 'function') return next();
+      return undefined;
+    } catch (e) {
+      sendDeny(res, e, options.onDeny);
+      return undefined;
+    }
+  };
+}
+
+export function withRailClearing(handler, options = {}) {
+  if (typeof handler !== 'function') throw new RailClearingError('INVALID_ARGUMENT', 'handler is required', 500);
+  if (!options || !options.trust) throw new RailClearingError('INVALID_ARGUMENT', 'trust is required', 500);
+  const trust = normalizeTrust(options.trust, options.pinnedLogPublicKey, options.pinnedMldsaPublicKey);
+  const replay = createReplayGuard({ windowMs: options.replayWindowMs ?? 300000, now: options.now });
+  const maxBodyBytes = options.maxBodyBytes ?? 16 * 1024 * 1024;
+  return async function railClearingFetch(request, ...args) {
+    try {
+      const url = new URL(request.url);
+      const headers = {};
+      request.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
+      const body = Buffer.from(await request.clone().arrayBuffer());
+      if (body.length > maxBodyBytes) throw new RailClearingError('RESOURCE_EXHAUSTED', 'body too large', 413);
+      const result = verifyClearingRequest({
+        method: request.method, host: url.host, path: url.pathname + url.search, headers, body, trust,
+        requireHybrid: Boolean(options.requireHybrid),
+        allowClassicalDowngrade: Boolean(options.allowClassicalDowngrade),
+        requireHardware: Boolean(options.requireHardware),
+        requireEscrow: Boolean(options.requireEscrow),
+      });
+      if (replay) replay.check(result.statement, result.receiptId);
+      try { request.railClearing = result; } catch { /* immutable request */ }
+      return await handler(request, result, ...args);
+    } catch (e) {
+      const err = e instanceof RailClearingError ? e : new RailClearingError('CLEARING_DENIED', 'clearing verification failed', 403);
+      return new Response(JSON.stringify({ error: err.code }), {
+        status: err.status,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+  };
+}

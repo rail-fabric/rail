@@ -62,3 +62,24 @@ All verification functions are pure and deterministic. Ed25519 verification
 uses `node:crypto`; the custodian client uses `node:net`. There are no runtime
 dependencies, no network access, no wall-clock dependence in verification, and
 no automatic JIT retry on timeout.
+
+
+## Downstream clearing middleware (SPEC-009)
+
+```js
+import { verifyTrustBundle } from '@rail-fabric/sdk';
+import { createClearingMiddleware, withRailClearing } from '@rail-fabric/sdk/clearing';
+
+const trust = verifyTrustBundle(await (await fetch('https://api.example.com/.well-known/rail-trust-bundle.json')).text());
+// Express/Fastify/Hono-style (mount before body parsing, or pass getBody):
+app.use(createClearingMiddleware({ trust, requireEscrow: true }));
+// Fetch/Web handler:
+const handler = withRailClearing(async (request, clearing) => {
+  return Response.json({ resource: clearing.statement.resourceId.toString() });
+}, { trust });
+```
+
+`verifyClearingRequest`, `createReplayGuard`, `RailClearingError`, and the
+low-level `verifyClearingReceipt` / `requestBindingDigest` / `formatContentDigest`
+helpers are exported. Verification is pure and offline; no runtime dependencies
+are added (ML-DSA-65 verification uses the bundled pure-JS verifier).

@@ -150,6 +150,9 @@ func proxyRequestHeaders(h http.Header) []EgressHeader {
 	names := make([]string, 0, len(h))
 	for k := range h {
 		lk := strings.ToLower(k)
+		if strings.HasPrefix(lk, RailReservedHeaderPrefix) || lk == "content-digest" || lk == "x-rail-approval" {
+			continue
+		}
 		switch lk {
 		case "host", "authorization", "proxy-authorization", "proxy-connection", "connection",
 			"keep-alive", "te", "trailer", "transfer-encoding", "upgrade", "content-length",
@@ -193,7 +196,20 @@ func proxyResponseHeaders(h http.Header) http.Header {
 	return out
 }
 
-func (p *ProxyHandler) call(method string, host string, port uint16, path string, headers http.Header, body []byte, idemHeader string) (EgressResult, *Error) {
+// parseApprovalHeader decodes the optional X-Rail-Approval hex header.
+func parseApprovalHeader(v string) ([]byte, *Error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return nil, nil
+	}
+	raw, err := HexKey(v, ApprovalSize)
+	if err != nil {
+		return nil, errCode(ErrApprovalInvalid, "approval header")
+	}
+	return raw, nil
+}
+
+func (p *ProxyHandler) call(method string, host string, port uint16, path string, headers http.Header, body []byte, idemHeader string, approval []byte) (EgressResult, *Error) {
 	var out EgressResult
 	em, ok := egressMethodOf(method)
 	if !ok {
@@ -222,8 +238,8 @@ func (p *ProxyHandler) call(method string, host string, port uint16, path string
 			idemKey[0] = 1
 		}
 	}
-	return p.cfg.Agent.executeEgress(p.cfg.SecretID, p.cfg.ResourceID, em, host, port, path,
-		proxyRequestHeaders(headers), body, idemKey, IdempotencyClassIdempotentSafe)
+	return p.cfg.Agent.executeEgressWithApproval(p.cfg.SecretID, p.cfg.ResourceID, em, host, port, path,
+		proxyRequestHeaders(headers), body, idemKey, IdempotencyClassIdempotentSafe, approval)
 }
 
 // ServeHTTP dispatches CONNECT and plain HTTP forward-proxy requests.
@@ -263,7 +279,12 @@ func (p *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	res, cerr := p.call(r.Method, host, port, path, r.Header, body, r.Header.Get("Idempotency-Key"))
+	approval, aerr := parseApprovalHeader(r.Header.Get(ClearingHeaderApproval))
+	if aerr != nil {
+		p.writeProxyError(w, aerr)
+		return
+	}
+	res, cerr := p.call(r.Method, host, port, path, r.Header, body, r.Header.Get("Idempotency-Key"), approval)
 	if cerr != nil {
 		p.writeProxyError(w, cerr)
 		return
@@ -287,7 +308,7 @@ func (p *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (p *ProxyHandler) writeProxyError(w http.ResponseWriter, err *Error) {
 	status := http.StatusForbidden
 	switch err.Code {
-	case ErrEgressHostDenied, ErrCapabilityDenied:
+	case ErrEgressHostDenied, ErrCapabilityDenied, ErrEscrowRequired, ErrEscrowInvalid, ErrApprovalInvalid, ErrApprovalExpired:
 		status = http.StatusForbidden
 	case ErrEgressRequestInvalid, ErrMalformed, ErrInvalidArgument:
 		status = http.StatusBadRequest
@@ -363,7 +384,12 @@ func (p *ProxyHandler) handleConnect(w http.ResponseWriter, r *http.Request) {
 			writeRawProxyResponse(tlsConn, 400, "Bad Request", "application/json", []byte(`{"error":"EGRESS_REQUEST_INVALID"}`))
 			return
 		}
-		res, cerr := p.call(req.Method, host, port, path, req.Header, body, req.Header.Get("Idempotency-Key"))
+		approval, aerr := parseApprovalHeader(req.Header.Get(ClearingHeaderApproval))
+		if aerr != nil {
+			writeRawProxyResponse(tlsConn, 403, "Forbidden", "application/json", []byte(`{"error":"APPROVAL_INVALID"}`))
+			return
+		}
+		res, cerr := p.call(req.Method, host, port, path, req.Header, body, req.Header.Get("Idempotency-Key"), approval)
 		if cerr != nil {
 			writeRawProxyResponse(tlsConn, 403, "Forbidden", "application/json", []byte(`{"error":"`+cerr.Code+`"}`))
 			return

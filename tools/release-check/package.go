@@ -70,7 +70,7 @@ func validateCrateFileList(crateFiles []string) []string {
 
 func validateNpmFileList(files []string) []string {
 	reasons := []string{}
-	allowed := map[string]bool{"package.json": true, "index.js": true, "index.d.ts": true, "mldsa65.js": true, "agent.js": true, "agent.d.ts": true, "LICENSE": true, "NOTICE": true, "README.md": true}
+	allowed := map[string]bool{"package.json": true, "index.js": true, "index.d.ts": true, "mldsa65.js": true, "agent.js": true, "agent.d.ts": true, "clearing.js": true, "clearing.d.ts": true, "LICENSE": true, "NOTICE": true, "README.md": true}
 	required := map[string]bool{"package.json": false, "index.js": false, "index.d.ts": false, "LICENSE": false, "NOTICE": false, "README.md": false}
 	for _, f := range files {
 		f = strings.ReplaceAll(f, "\\", "/")
@@ -148,7 +148,7 @@ let rejected = false;
 try { decodeWalFrame(bad, 1, prev); } catch { rejected = true; }
 if (!rejected) throw new Error('tamper accepted');
 `
-	sdkSmoke := `import { buildEnvelope, parseEnvelope, encodeCustodianFrame, decodeCustodianFrame } from '@rail-fabric/sdk';
+	sdkSmoke := `import { buildEnvelope, parseEnvelope, encodeCustodianFrame, decodeCustodianFrame, canonicalRequestBindingDigest, canonicalClearingHeadersDigest } from '@rail-fabric/sdk';
 const env = buildEnvelope(1, 0, 1n, 0n, 2n, 600n, new Uint8Array(16).fill(0x11), 7n, new Uint8Array(16).fill(0x22), new TextEncoder().encode('effect'));
 const parsed = parseEnvelope(env);
 if (parsed.sequence !== 2n || parsed.payload.length !== 6) throw new Error('envelope');
@@ -159,6 +159,10 @@ try { parseEnvelope(bad); } catch { rejected = true; }
 if (!rejected) throw new Error('tamper accepted');
 const frame = encodeCustodianFrame({ kind: 1, op: 5, requestId: 7n });
 if (decodeCustodianFrame(frame).requestId !== 7n) throw new Error('custodian frame');
+const digest = canonicalRequestBindingDigest('POST', 1, 'api.example.test', 443, '/v1/echo', canonicalClearingHeadersDigest([], 'authorization'), new Uint8Array(32), 0n);
+if (digest.length !== 32) throw new Error('clearing binding digest');
+const { createReplayGuard } = await import('@rail-fabric/sdk/clearing');
+if (typeof createReplayGuard !== 'function') throw new Error('clearing middleware export');
 `
 	type npmPkg struct{ prefix, dir, filesKey, name, smoke string }
 	for _, p := range []npmPkg{

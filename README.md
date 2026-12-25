@@ -6,7 +6,9 @@ receipt WAL, witness checkpoint coordinator, DNS/TLS-pinned egress adapter,
 host isolation substrates, a zero-friction `rail` CLI with a standalone
 `rail serve` gateway/proxy server, an MCP tool gateway and HTTP CONNECT proxy,
 multi-node fencing replication, Nitro/TPM/SPIFFE/Intel TDX/AMD SEV-SNP
-attestation adapters, and offline verification SDKs for Rust, Node.js, and
+attestation adapters, a request-bound clearing handshake with a signed public
+trust bundle, offline clearing proof bundles, downstream verifier middleware
+for Go/Rust/Node.js, and offline verification SDKs for Rust, Node.js, and
 Python.
 
 The core invariants are: **I1** no raw secrets in workload memory or
@@ -170,10 +172,13 @@ rail exec               [--config F] [--workload-id HEX32] [--amount N] [--resou
 rail approve            [--workspace D] [--escrow-id HEX32] [--json]
 rail platforms          [--json]
 rail serve              [--config F] [--listen ADDR] [--json]
+rail proof export       --url URL --sequence N --out F [--json]
 rail verify receipt     --receipt F --entry F --pub HEX [--alg 8|19] [--json] [--pretty]
 rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX [--json] [--pretty]
 rail verify checkpoint  --body F --bundle F --log-pub HEX --witness-pubs HEX,HEX[,HEX] [--json] [--pretty]
 rail verify entry       --entry F [--json] [--pretty]
+rail verify bundle      --bundle F [--pub HEX] [--mldsa-pub HEX] [--require-hardware] [--json] [--pretty]
+rail verify trust-bundle --bundle F --pub HEX [--mldsa-pub HEX] [--json]
 rail selftest           [--json] [--substrate unix|vsock|namespace|ebpf]
                         [--require-i1] [--external-isolation] [--multi-node]
 ```
@@ -262,6 +267,45 @@ Adversarial audit fixes shipped after GATE-0012:
   `FuzzStreamRequest`, and `FuzzServeRequest` each exercised for ≥50,000
   executions.
 
+### GATE-0015 two-sided clearing network (SPEC-009)
+
+- **Request-bound clearing handshake:** every mediated egress call attaches
+  `Rail-Clearing-Receipt` (COSE_Sign1 or tag-399 hybrid Ed25519 + ML-DSA-65
+  embedding a 24-item canonical statement) and RFC 9530 `Content-Digest`.
+  The statement binds canonical `RAILREQ1` request metadata, headers digest,
+  content digest, policy hash, attestation level/measurement/result digest,
+  escrow approval digest, action digest, idempotency key, fencing token, and
+  epochs. Modified payloads, headers, paths, methods, or hosts fail offline
+  verification. Reserved `rail-*`, `Content-Digest`, and `X-Rail-Approval`
+  headers are rejected from clients and stripped by the proxy.
+- **Zero-friction downstream middleware:** Go `core.ClearingMiddleware(cfg,
+  next)`, Node.js `@rail-fabric/sdk/clearing` (`createClearingMiddleware` for
+  Express/Fastify/Hono-style handlers and `withRailClearing` for Fetch), and
+  Rust `rail-sdk::middleware::ClearingVerifier` verify hybrid receipts,
+  trust-bundle keys, policy hash, attestation level/measurement, escrow
+  approval, and a bounded replay window offline.
+- **Public trust bundle:** `rail serve` exposes
+  `GET/HEAD /.well-known/rail-trust-bundle.json` (Ed25519 + ML-DSA-65 signed
+  canonical JSON with log keys, witness epoch history, policy hash,
+  attestation policy, escrow approvers; ETag/304, `Cache-Control: public,
+  max-age=30`). Discovery advertises the trust bundle and clearing headers.
+- **Offline clearing proof bundles:** `GET /rail/proof/<sequence>` and
+  `rail proof export` export a self-contained JSON bundle (trust bundle,
+  policy bytes, entry, hybrid inclusion receipt, witness checkpoint, clearing
+  receipt, attestation metadata/evidence, optional escrow approval) verified
+  offline by `rail verify bundle`; `rail verify trust-bundle` verifies signed
+  bundles with a pinned key.
+- **Escrow and replay wedges:** `require_escrow` policy rules require a
+  signed `RAILAPR1` approval bound to the request (`X-Rail-Approval` hex,
+  stripped before forwarding), and middleware replay caches reject identical
+  replays (`REPLAY_DETECTED`) and idempotency conflicts
+  (`IDEMPOTENCY_CONFLICT`).
+- **Cross-language parity:** shared Go-generated vectors verify the same
+  Ed25519 and hybrid receipts, trust bundle, request binding digest, and
+  middleware decisions in Go, Node.js, and Rust; `rail serve` emits hybrid
+  receipts when `.rail/mldsa.key` is present and checkpoints with local
+  witness keys (`.rail/witness-1..3.key`, quorum 2).
+
 ### Protect an existing agent (5-minute recipe)
 
 Start the standalone gateway/proxy with one command:
@@ -344,19 +388,20 @@ codes 0–156. `@rail-fabric/sdk/agent` adds `RailMCPClient` and `railProxyEnv`;
 - `cmd/rail/` — unified `rail` CLI (`init`, `serve`, `exec`, `approve`,
   `verify`, `policy`, `platforms`, `selftest`); Apache-2.0 source, distributed
   as an AGPL-3.0-only combined binary.
-- `specs/` — frozen specifications (`SPEC-000`–`SPEC-008`) and the
+- `specs/` — frozen specifications (`SPEC-000`–`SPEC-009`) and the
   hash-chained gate ledger (Apache-2.0).
 - `tools/rail-gate/` — deterministic offline commit gatekeeper (Apache-2.0).
 - `tools/release-check/` — license, workflow, ruleset, DCO/CLA, benchmark-diff,
   and five-package registry dry-run verifier (Apache-2.0).
 - `packages/rust/rail-wire/`, `packages/rust/rail-verify/`,
   `packages/rust/rail-sdk/` — Apache-2.0 crates: WAL frame codec, zero-dependency
-  verification SDK, and zero-dependency client helpers.
+  verification SDK, zero-dependency client helpers, and clearing verifier
+  middleware (`rail_sdk::middleware`).
 - `packages/npm/rail-wire/`, `packages/npm/sdk/` — Apache-2.0 npm packages:
   `@rail-fabric/rail-wire` (WAL codec) and `@rail-fabric/sdk` (zero-dependency
   verification including pure-JS ML-DSA-65, RAILCIP1 frames,
-  `CustodianClient`, egress codecs, `createRail`/`wrapTool`, and the
-  `./agent` MCP client).
+  `CustodianClient`, egress codecs, `createRail`/`wrapTool`, the `./agent`
+  MCP client, and the `./clearing` downstream verifier middleware).
 - `packages/python/` — Apache-2.0 stdlib-only agent adapter
   (`rail_agent.py`, `MCP_PROTOCOL_VERSION = "2026-07-28"`) with unit tests.
 
@@ -390,6 +435,7 @@ and batch metrics carry the latency signal. Linux CI numbers are `UNVERIFIED`.
 | SPEC-007 | cross-language PQ + agent suites | Go, Rust (incl. 11 shared hybrid vectors), Node 33/33 (pure-JS ML-DSA-65), Python 4/4; `rail selftest --multi-node` 3/3 checks pass |
 | SPEC-008 | `go test ./core -run 'Replication|Frontier|Proxy|Capability|MCPGateway|Attestation|BuildPolicy2'` | GATE-0013 adversarial fixes pass; Node 35/35 and Python 6/6 adapter hardening tests pass |
 | SPEC-007/008 | `go test ./cmd/rail -run TestServe` + `go test ./core -run 'TDX|SNP'` | GATE-0014 `rail serve` end-to-end MCP/proxy/discovery/graceful-shutdown tests and Intel TDX / AMD SEV-SNP valid/tampered fixture tests pass; extended fuzz targets ≥50,000 execs each |
+| SPEC-009 | `go test ./core -run 'Clearing|ProofBundle|Gate0015'` + `go test ./cmd/rail -run 'ServeTrustBundle|ProofExport'` | GATE-0015 request-bound clearing, middleware, escrow, trust bundle, proof export, and 50,000-iteration mutation harness pass; Node 42/42 (incl. clearing vectors + 50k loop), Rust clearing/middleware vectors + 50k loop pass |
 
 Fuzz targets (`go test -fuzz`): 14 core targets, 2 transport targets
 (`FuzzValidateHost`, `FuzzPinnedControl`), and 3 SPEC-006 targets

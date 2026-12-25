@@ -6,6 +6,7 @@
 //! `sha512` so the modules' `crate::` paths resolve unchanged.
 
 pub mod cbor;
+pub mod clearing;
 pub mod ed25519;
 pub mod envelope;
 pub mod receipt;

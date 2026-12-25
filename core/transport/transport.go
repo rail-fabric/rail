@@ -420,6 +420,28 @@ func validHeaderValue(v []byte) bool {
 	return true
 }
 
+// validHeaderValueFor permits the two Rail-injected clearing headers
+// (Rail-Clearing-Receipt, Content-Digest) up to RailHeaderMaxValueLen while
+// keeping the strict 1024-byte cap for all caller headers. Other reserved
+// headers are rejected outright at the transport boundary.
+func validHeaderValueFor(name string, v []byte) bool {
+	if core.IsReservedRailHeader(name) {
+		if name != core.ClearingHeaderReceipt && name != core.ClearingHeaderContentDigest {
+			return false
+		}
+		if len(v) == 0 || len(v) > core.RailHeaderMaxValueLen {
+			return false
+		}
+		for i := 0; i < len(v); i++ {
+			if v[i] < 0x20 || v[i] > 0x7e {
+				return false
+			}
+		}
+		return true
+	}
+	return validHeaderValue(v)
+}
+
 // validRequestPath enforces the same strict rule as core.validPath on every
 // sender path: bytes 0x21..0x7E only, no '#', '\\', or '%', no ".." segment.
 func validRequestPath(path string) bool {
@@ -466,14 +488,14 @@ func (s *Sender) Send(req core.UpstreamRequest) (core.UpstreamResponse, *core.Er
 	if len(req.Body) > core.EgressMaxBodyLen {
 		return zero, s.fail(errBodyLength)
 	}
-	if len(req.Headers) > core.EgressMaxHeaders {
+	if len(req.Headers) > core.EgressMaxHeaders+core.MaxClearingHeaders {
 		return zero, s.fail(errHeaderCount)
 	}
 	for _, h := range req.Headers {
 		if !validToken(h.Name) || isForbiddenReqHeader(h.Name) {
 			return zero, s.fail(errHeaderName)
 		}
-		if !validHeaderValue(h.Value) {
+		if !validHeaderValueFor(h.Name, h.Value) {
 			return zero, s.fail(errHeaderValue)
 		}
 	}

@@ -2313,3 +2313,403 @@ export function wrapTool(name, handler, options = {}) {
 }
 
 export { MLDSA65_PUBLIC_KEY_BYTES, MLDSA65_SIGNATURE_BYTES, mldsa65Verify };
+
+// ---------------------------------------------------------------------------
+// SPEC-009 request-bound clearing handshake and trust bundles.
+// ---------------------------------------------------------------------------
+
+const CLEARING_RECEIPT_MAX_BYTES = 16384;
+const CLEARING_STATEMENT_MAX_BYTES = 1024;
+const CLEARING_HEADER_DOMAIN = Buffer.from('RAIL-REQHDR-V1', 'ascii');
+const CLEARING_REQUEST_DOMAIN = Buffer.from('RAIL-REQBIND-V1', 'ascii');
+const CLEARING_RECEIPT_DOMAIN = Buffer.from('RAIL-CLEARING-ID-V1', 'ascii');
+const TRUST_BUNDLE_DOMAIN = 'RAIL-TRUST-BUNDLE-V1';
+const CLEARING_EXCLUDED_HEADERS = new Set([
+  'host', 'content-length', 'connection', 'keep-alive', 'proxy-authenticate',
+  'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding',
+  'upgrade', 'cookie', 'set-cookie', 'www-authenticate', 'content-digest', 'x-rail-approval',
+]);
+
+function clearingHeaderPairs(headers) {
+  const pairs = [];
+  if (headers === null || headers === undefined) return pairs;
+  if (Array.isArray(headers)) {
+    for (const item of headers) {
+      if (Array.isArray(item) && item.length === 2) pairs.push([String(item[0]), String(item[1])]);
+      else if (item && typeof item === 'object' && 'name' in item) pairs.push([String(item.name), String(item.value)]);
+      else throw err('INVALID_ARGUMENT', 'header entries must be [name, value] or {name, value}');
+    }
+    return pairs;
+  }
+  if (typeof headers.forEach === 'function' && typeof headers.get === 'function') {
+    headers.forEach((value, name) => pairs.push([String(name), String(value)]));
+    return pairs;
+  }
+  if (typeof headers === 'object') {
+    for (const [name, value] of Object.entries(headers)) {
+      if (Array.isArray(value)) for (const v of value) pairs.push([name, String(v)]);
+      else if (value !== undefined && value !== null) pairs.push([name, String(value)]);
+    }
+    return pairs;
+  }
+  throw err('INVALID_ARGUMENT', 'headers must be an object, Headers, or pairs');
+}
+
+export function canonicalClearingHeadersDigest(headers, credentialHeader = 'authorization') {
+  const cred = String(credentialHeader || 'authorization').trim().toLowerCase();
+  const filtered = [];
+  for (const [rawName, rawValue] of clearingHeaderPairs(headers)) {
+    const name = String(rawName).trim().toLowerCase();
+    if (!name) continue;
+    if (name === cred || name.startsWith('rail-') || CLEARING_EXCLUDED_HEADERS.has(name)) continue;
+    const value = String(rawValue).replace(/^[ \t]+|[ \t]+$/g, '');
+    if (!name || name.length > 64 || value.length > 1024) throw err('INVALID_ARGUMENT', 'clearing header bounds');
+    if (!/^[!#$%&'*+\-.^_`|~0-9a-z]+$/.test(name)) throw err('INVALID_ARGUMENT', 'clearing header name');
+    for (let i = 0; i < value.length; i++) {
+      const c = value.charCodeAt(i);
+      if (c < 0x20 || c > 0x7e) throw err('INVALID_ARGUMENT', 'clearing header value');
+    }
+    filtered.push([name, value]);
+  }
+  if (filtered.length > 128) throw err('INVALID_ARGUMENT', 'clearing header count');
+  filtered.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+  const h = createHash('sha256').update(CLEARING_HEADER_DOMAIN);
+  const len = Buffer.alloc(4);
+  for (const [name, value] of filtered) {
+    len.writeUInt16LE(name.length, 0);
+    len.writeUInt16LE(value.length, 2);
+    h.update(len);
+    h.update(name, 'ascii');
+    h.update(value, 'ascii');
+  }
+  return h.digest();
+}
+
+export function clearingMethodCode(method) {
+  if (typeof method === 'number') {
+    if (!Number.isInteger(method) || method < 1 || method > 5) throw err('INVALID_ARGUMENT', 'method code');
+    return method;
+  }
+  const m = String(method).toUpperCase();
+  const codes = { GET: 1, POST: 2, PUT: 3, PATCH: 4, DELETE: 5 };
+  if (!(m in codes)) throw err('INVALID_ARGUMENT', 'method');
+  return codes[m];
+}
+
+export function canonicalRequestBindingDigest(method, scheme, host, port, path, headersDigest, contentDigest, bodyLen) {
+  const mc = clearingMethodCode(method);
+  if (scheme !== 1) throw err('INVALID_ARGUMENT', 'scheme');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw err('INVALID_ARGUMENT', 'port');
+  const hostBuf = Buffer.from(String(host), 'utf8');
+  const pathBuf = Buffer.from(String(path), 'utf8');
+  if (hostBuf.length < 1 || hostBuf.length > 253 || pathBuf.length < 1 || pathBuf.length > 2048) {
+    throw err('INVALID_ARGUMENT', 'host or path length');
+  }
+  const hd = fixedBytes(headersDigest, 32, 'headersDigest');
+  const cd = fixedBytes(contentDigest, 32, 'contentDigest');
+  const bl = asU64(bodyLen, 'bodyLen');
+  const buf = Buffer.alloc(96 + hostBuf.length + pathBuf.length);
+  Buffer.from('RAILREQ1', 'ascii').copy(buf, 0);
+  buf[8] = 1;
+  buf[9] = 0;
+  buf[10] = mc;
+  buf[11] = scheme;
+  buf.writeUInt16LE(port, 12);
+  buf.writeUInt16LE(hostBuf.length, 16);
+  buf.writeUInt16LE(pathBuf.length, 18);
+  buf.writeBigUInt64LE(bl, 20);
+  hd.copy(buf, 32);
+  cd.copy(buf, 64);
+  hostBuf.copy(buf, 96);
+  pathBuf.copy(buf, 96 + hostBuf.length);
+  return createHash('sha256').update(CLEARING_REQUEST_DOMAIN).update(buf).digest();
+}
+
+export function requestBindingDigest({ method, scheme = 1, host, port = 443, path = '/', headers = [], body = Buffer.alloc(0), credentialHeader = 'authorization' }) {
+  const bodyBuf = typeof body === 'string' ? Buffer.from(body, 'utf8') : asBytes(body, 'body');
+  if (bodyBuf.length > 16 * 1024 * 1024) throw err('INVALID_ARGUMENT', 'body too large');
+  const hd = canonicalClearingHeadersDigest(headers, credentialHeader);
+  const cd = sha256(bodyBuf);
+  return canonicalRequestBindingDigest(method, scheme, host, port, path, hd, cd, BigInt(bodyBuf.length));
+}
+
+export function formatContentDigest(digest) {
+  return `sha-256=:${fixedBytes(digest, 32, 'digest').toString('base64')}:`;
+}
+
+export function parseContentDigest(value) {
+  const v = String(value ?? '').trim();
+  if (!/^sha-256=:/i.test(v) || !v.endsWith(':')) throw err('CONTENT_DIGEST_INVALID', 'content-digest format');
+  const b64 = v.slice(9, -1);
+  if (b64.length > 64 || !/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) throw err('CONTENT_DIGEST_INVALID', 'content-digest value');
+  const raw = Buffer.from(b64, 'base64');
+  if (raw.length !== 32) throw err('CONTENT_DIGEST_INVALID', 'content-digest length');
+  return raw;
+}
+
+function decodeClearingCOSE(raw) {
+  if (raw.length === 0 || raw.length > CLEARING_RECEIPT_MAX_BYTES) throw err('RECEIPT_TOO_LARGE', 'clearing receipt length');
+  const d = new Decoder(raw);
+  try {
+    d.tag(COSE_TAG_SIGN1);
+    if (d.arrayLen(4) !== 4) throw receiptErr('clearing receipt array');
+    const prot = d.bstr(64);
+    const pd = new Decoder(prot);
+    if (pd.mapLen(2) !== 1) throw receiptErr('clearing protected map');
+    if (pd.int() !== COSE_HEADER_ALG) throw receiptErr('clearing protected alg key');
+    const alg = pd.int();
+    pd.finish();
+    if (d.mapLen(1) !== 0) throw receiptErr('clearing unprotected map');
+    const payload = d.bstr(CLEARING_STATEMENT_MAX_BYTES);
+    const sig = d.bstr(4096);
+    d.finish();
+    return { alg, protected: prot, payload, signature: sig };
+  } catch (e) {
+    if (e instanceof SdkError) throw e;
+    throw receiptErr('clearing receipt malformed');
+  }
+}
+
+export function decodeClearingStatement(bytes) {
+  const b = asBytes(bytes, 'statement');
+  if (b.length === 0 || b.length > CLEARING_STATEMENT_MAX_BYTES) throw receiptErr('clearing statement length');
+  const d = new Decoder(b);
+  try {
+    if (d.arrayLen(24) !== 24) throw receiptErr('clearing statement array');
+    const version = d.uint();
+    if (version !== 1n) throw err('UNKNOWN_VERSION', 'clearing statement version');
+    const resourceId = d.uint();
+    const method = d.uint();
+    const scheme = d.uint();
+    const host = d.text(253);
+    const port = d.uint();
+    const path = d.text(2048);
+    const headersDigest = d.bstr(32);
+    const contentDigest = d.bstr(32);
+    const bodyLen = d.uint();
+    const actionDigest = d.bstr(32);
+    const policyHash = d.bstr(32);
+    const workloadId = d.bstr(16);
+    const idempotencyKey = d.bstr(16);
+    const fencingToken = d.uint();
+    const policyEpoch = d.uint();
+    const authorityEpoch = d.uint();
+    const attestationLevel = d.uint();
+    const attestationMeasurement = d.bstr(32);
+    const attestationResultDigest = d.bstr(32);
+    const credentialHeader = d.text(64);
+    const escrowApprovalDigest = d.bstr(32);
+    const requestDigest = d.bstr(32);
+    const requestBindingDigest = d.bstr(32);
+    d.finish();
+    if (resourceId === 0n || method < 1n || method > 5n || scheme !== 1n || port === 0n || port > 65535n) {
+      throw receiptErr('clearing statement request fields');
+    }
+    if (bodyLen > BigInt(16 * 1024 * 1024) || attestationLevel > 1n) throw receiptErr('clearing statement bounds');
+    if (fencingToken === 0n || policyEpoch === 0n || authorityEpoch === 0n) throw receiptErr('clearing statement epochs');
+    if (headersDigest.length !== 32 || contentDigest.length !== 32 || actionDigest.length !== 32 ||
+        policyHash.length !== 32 || workloadId.length !== 16 || idempotencyKey.length !== 16 ||
+        attestationMeasurement.length !== 32 || attestationResultDigest.length !== 32 ||
+        escrowApprovalDigest.length !== 32 || requestDigest.length !== 32 || requestBindingDigest.length !== 32) {
+      throw receiptErr('clearing statement field lengths');
+    }
+    return {
+      version: 1, resourceId, method: Number(method), scheme: Number(scheme), host, port: Number(port), path,
+      headersDigest, contentDigest, bodyLen, actionDigest, policyHash, workloadId, idempotencyKey,
+      fencingToken, policyEpoch, authorityEpoch, attestationLevel: Number(attestationLevel),
+      attestationMeasurement, attestationResultDigest, credentialHeader, escrowApprovalDigest,
+      requestDigest, requestBindingDigest,
+    };
+  } catch (e) {
+    if (e instanceof SdkError) throw e;
+    throw receiptErr('clearing statement malformed');
+  }
+}
+
+export function verifyClearingReceipt(receiptBytes, publicKey, policy = {}) {
+  const receipt = asBytes(receiptBytes, 'receipt');
+  const keys = normalizeKeySet(publicKey);
+  const requireHybrid = Boolean(policy && policy.requireHybrid);
+  if (receipt.length === 0 || receipt.length > CLEARING_RECEIPT_MAX_BYTES) throw err('RECEIPT_TOO_LARGE', 'clearing receipt length');
+  let hybrid = false;
+  let edRaw = receipt;
+  let mlRaw = null;
+  const probe = new Decoder(receipt);
+  let isHybrid = false;
+  try {
+    probe.tag(HYBRID_RECEIPT_TAG);
+    isHybrid = true;
+  } catch {
+    isHybrid = false;
+  }
+  if (isHybrid) {
+    const { ed, ml } = decodeHybridReceipt(receipt);
+    edRaw = ed;
+    mlRaw = ml;
+    hybrid = true;
+  }
+  if (!hybrid && requireHybrid) throw err('HYBRID_REQUIRED', 'hybrid clearing receipt required');
+  const ed = decodeClearingCOSE(edRaw);
+  if (ed.alg !== COSE_ALG_ED25519 && ed.alg !== COSE_ALG_EDDSA) throw err('ALGORITHM_UNSUPPORTED', 'clearing ed alg');
+  if (!ed25519Verify(keys.ed25519, sigStructure(ed.protected, ed.payload), ed.signature)) {
+    throw err('RECEIPT_SIGNATURE_INVALID', 'clearing ed signature invalid');
+  }
+  if (hybrid) {
+    if (keys.mldsa65 === null) throw err('ALGORITHM_UNSUPPORTED', 'hybrid clearing receipt requires mldsa key');
+    const ml = decodeClearingCOSE(mlRaw);
+    if (ml.alg !== COSE_ALG_MLDSA65) throw err('ALGORITHM_UNSUPPORTED', 'clearing mldsa alg');
+    if (!ml.payload.equals(ed.payload)) throw receiptErr('hybrid clearing payload mismatch');
+    if (!mldsa65Verify(keys.mldsa65, sigStructure(ml.protected, ml.payload), ml.signature)) {
+      throw err('RECEIPT_SIGNATURE_INVALID', 'clearing mldsa signature invalid');
+    }
+  }
+  const statement = decodeClearingStatement(ed.payload);
+  const receiptId = createHash('sha256').update(CLEARING_RECEIPT_DOMAIN).update(receipt).digest();
+  return { statement, payload: ed.payload, receiptId, hybrid };
+}
+
+function witnessConfigHash(epoch, pubs) {
+  const h = createHash('sha256').update('RAIL-WITNESS-EPOCH-V1', 'ascii');
+  const b = Buffer.alloc(12);
+  b.writeBigUInt64LE(BigInt(epoch), 0);
+  b.writeUInt32LE(pubs.length, 8);
+  h.update(b);
+  for (const p of pubs) h.update(p);
+  return h.digest();
+}
+
+function hexBuf(value, len, name) {
+  if (value instanceof Uint8Array) {
+    if (value.length !== len) throw err('INVALID_ARGUMENT', name);
+    return Buffer.from(value);
+  }
+  if (typeof value !== 'string' || !/^[0-9a-fA-F]+$/.test(value) || value.length !== len * 2) {
+    throw err('INVALID_ARGUMENT', name);
+  }
+  return Buffer.from(value, 'hex');
+}
+
+export function verifyTrustBundle(bundleRaw, pinnedEdPublicKey = null, pinnedMldsaPublicKey = null) {
+  let bundle;
+  if (typeof bundleRaw === 'string' || bundleRaw instanceof Uint8Array) {
+    const text = typeof bundleRaw === 'string' ? bundleRaw : Buffer.from(bundleRaw).toString('utf8');
+    try {
+      bundle = JSON.parse(text);
+    } catch {
+      throw err('INVALID_ARGUMENT', 'trust bundle JSON');
+    }
+  } else if (bundleRaw && typeof bundleRaw === 'object') {
+    bundle = bundleRaw;
+  } else {
+    throw err('INVALID_ARGUMENT', 'trust bundle required');
+  }
+  if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) throw err('INVALID_ARGUMENT', 'trust bundle');
+  if (bundle.version !== 1) throw err('INVALID_ARGUMENT', 'trust bundle version');
+  const logPub = hexBuf(bundle.log_public_key, 32, 'trust bundle log key');
+  if (pinnedEdPublicKey !== null && pinnedEdPublicKey !== undefined) {
+    const pinned = fixedBytes(pinnedEdPublicKey, 32, 'pinnedEdPublicKey');
+    if (!pinned.equals(logPub)) throw err('RECEIPT_SIGNATURE_INVALID', 'trust bundle log key mismatch');
+  }
+  const sig = hexBuf(bundle.signature, 64, 'trust bundle signature');
+  const payload = { ...bundle };
+  delete payload.signature;
+  delete payload.mldsa65_signature;
+  const msg = Buffer.from(TRUST_BUNDLE_DOMAIN, 'ascii');
+  const canon = Buffer.from(canonicalJson(payload), 'utf8');
+  const signing = Buffer.concat([msg, canon]);
+  if (!ed25519Verify(logPub, signing, sig)) throw err('RECEIPT_SIGNATURE_INVALID', 'trust bundle signature invalid');
+  let mlPub = null;
+  if (bundle.mldsa65_public_key) {
+    mlPub = hexBuf(bundle.mldsa65_public_key, MLDSA65_PUBLIC_KEY_BYTES, 'trust bundle mldsa key');
+    if (pinnedMldsaPublicKey !== null && pinnedMldsaPublicKey !== undefined) {
+      const pinned = fixedBytes(pinnedMldsaPublicKey, MLDSA65_PUBLIC_KEY_BYTES, 'pinnedMldsaPublicKey');
+      if (!pinned.equals(mlPub)) throw err('RECEIPT_SIGNATURE_INVALID', 'trust bundle mldsa key mismatch');
+    }
+    if (!bundle.mldsa65_signature) throw err('RECEIPT_SIGNATURE_INVALID', 'trust bundle mldsa signature missing');
+    const mlSig = hexBuf(bundle.mldsa65_signature, MLDSA65_SIGNATURE_BYTES, 'trust bundle mldsa signature');
+    if (!mldsa65Verify(mlPub, signing, mlSig)) throw err('RECEIPT_SIGNATURE_INVALID', 'trust bundle mldsa signature invalid');
+  } else if (pinnedMldsaPublicKey !== null && pinnedMldsaPublicKey !== undefined) {
+    throw err('RECEIPT_SIGNATURE_INVALID', 'trust bundle mldsa key missing');
+  }
+  if (!Array.isArray(bundle.witness_epochs) || bundle.witness_epochs.length === 0) throw err('INVALID_ARGUMENT', 'trust bundle epochs');
+  const epochs = new Map();
+  for (const e of bundle.witness_epochs) {
+    if (!Number.isInteger(e.epoch) || e.epoch < 1 || !Array.isArray(e.witness_public_keys)) throw err('INVALID_ARGUMENT', 'trust bundle epoch');
+    if (e.witness_public_keys.length < 2 || e.witness_public_keys.length > 3) throw err('INVALID_ARGUMENT', 'trust bundle epoch keys');
+    if (!Number.isInteger(e.quorum) || e.quorum < 2 || e.quorum > e.witness_public_keys.length) throw err('INVALID_ARGUMENT', 'trust bundle quorum');
+    const pubs = e.witness_public_keys.map((k) => hexBuf(k, 32, 'trust bundle witness key'));
+    const want = witnessConfigHash(e.epoch, pubs);
+    if (hexBuf(e.config_hash, 32, 'trust bundle config hash').compare(want) !== 0) throw err('INVALID_ARGUMENT', 'trust bundle config hash');
+    epochs.set(e.epoch, { quorum: e.quorum, witnessPubs: pubs });
+  }
+  const levels = new Set(bundle.attestation && Array.isArray(bundle.attestation.levels) ? bundle.attestation.levels : []);
+  const measurements = (bundle.attestation && Array.isArray(bundle.attestation.measurements) ? bundle.attestation.measurements : []).map((m) => hexBuf(m, 32, 'trust bundle measurement'));
+  const escrowApprovers = (bundle.escrow && Array.isArray(bundle.escrow.approvers) ? bundle.escrow.approvers : []).map((a) => hexBuf(a, 32, 'trust bundle approver'));
+  return {
+    logPublicKey: logPub,
+    mldsa65PublicKey: mlPub,
+    policyHash: hexBuf(bundle.policy_hash, 32, 'trust bundle policy hash'),
+    credentialHeader: String(bundle.credential_header || 'authorization').toLowerCase(),
+    epochs,
+    attestationLevels: levels,
+    measurements,
+    escrowRequired: Boolean(bundle.escrow && bundle.escrow.required),
+    escrowApprovers,
+    raw: bundle,
+  };
+}
+
+export function verifyClearingRequestDigestHeaders(receiptHeader, contentDigestHeader, { method, host, path, headers, body, trust, requireHybrid = false, allowClassicalDowngrade = false, requireHardware = false, requireEscrow = false }) {
+  if (!trust || !trust.logPublicKey) throw err('INVALID_ARGUMENT', 'trust keys required');
+  const receiptText = String(receiptHeader ?? '').trim();
+  if (!receiptText || !/^[A-Za-z0-9_-]+$/.test(receiptText)) throw err('RECEIPT_UNAVAILABLE', 'clearing receipt header missing');
+  const receipt = Buffer.from(receiptText, 'base64url');
+  if (receipt.length === 0 || receipt.length > CLEARING_RECEIPT_MAX_BYTES) throw err('RECEIPT_MALFORMED', 'clearing receipt header decode');
+  const needHybrid = Boolean(requireHybrid || (trust.mldsa65PublicKey && !allowClassicalDowngrade));
+  const keySet = { ed25519: trust.logPublicKey, mldsa65: trust.mldsa65PublicKey || null };
+  const { statement, receiptId, hybrid } = verifyClearingReceipt(receipt, keySet, { requireHybrid: needHybrid });
+  const bodyBuf = typeof body === 'string' ? Buffer.from(body, 'utf8') : body === null || body === undefined ? Buffer.alloc(0) : asBytes(body, 'body');
+  if (statement.credentialHeader.toLowerCase() !== String(trust.credentialHeader || 'authorization').toLowerCase()) {
+    throw err('CLEARING_DENIED', 'credential header mismatch');
+  }
+  const cd = parseContentDigest(contentDigestHeader);
+  const bodyDigest = sha256(bodyBuf);
+  if (!cd.equals(bodyDigest) || !statement.contentDigest.equals(bodyDigest) || statement.bodyLen !== BigInt(bodyBuf.length)) {
+    throw err('CONTENT_DIGEST_INVALID', 'content digest mismatch');
+  }
+  let hostName = String(host || '');
+  let port = 443;
+  if (hostName.startsWith('[')) throw err('CLEARING_DENIED', 'host form');
+  const idx = hostName.lastIndexOf(':');
+  if (idx > 0 && hostName.indexOf(':') === idx) {
+    const p = Number(hostName.slice(idx + 1));
+    if (!Number.isInteger(p) || p < 1 || p > 65535) throw err('CLEARING_DENIED', 'host port');
+    hostName = hostName.slice(0, idx);
+    port = p;
+  }
+  hostName = hostName.toLowerCase();
+  const pathStr = path || '/';
+  const mc = clearingMethodCode(method);
+  if (statement.method !== mc || statement.port !== port || statement.host.toLowerCase() !== hostName || statement.path !== pathStr) {
+    throw err('CLEARING_DENIED', 'request line mismatch');
+  }
+  const hd = canonicalClearingHeadersDigest(headers, statement.credentialHeader);
+  if (!hd.equals(statement.headersDigest)) throw err('CLEARING_DENIED', 'headers mismatch');
+  const binding = canonicalRequestBindingDigest(statement.method, statement.scheme, statement.host, statement.port, statement.path, hd, bodyDigest, statement.bodyLen);
+  if (!binding.equals(statement.requestBindingDigest)) throw err('CLEARING_DENIED', 'request binding mismatch');
+  if (trust.policyHash && trust.policyHash.length === 32 && !trust.policyHash.equals(statement.policyHash)) {
+    throw err('POLICY_HASH_MISMATCH', 'clearing policy hash mismatch');
+  }
+  const levelName = statement.attestationLevel === 1 ? 'hardware' : 'software';
+  if (trust.attestationLevels && trust.attestationLevels.size > 0 && !trust.attestationLevels.has(levelName)) {
+    throw err('ATTESTATION_REQUIRED', 'attestation level not trusted');
+  }
+  if (requireHardware && statement.attestationLevel < 1) throw err('ATTESTATION_REQUIRED', 'hardware attestation required');
+  if (trust.measurements && trust.measurements.length > 0) {
+    if (!trust.measurements.some((m) => m.equals(statement.attestationMeasurement))) {
+      throw err('ATTESTATION_INVALID', 'measurement not trusted');
+    }
+  }
+  if (requireEscrow && statement.escrowApprovalDigest.every((b) => b === 0)) throw err('ESCROW_REQUIRED', 'escrow approval required');
+  return { statement, receiptId, hybrid, bindingDigest: binding, bodyDigest };
+}

@@ -36,3 +36,30 @@ strictly and re-encoded canonically.
 4-byte big-endian length prefix). On non-Unix targets `RailClient::connect`
 returns `SDK_UNSUPPORTED`. `SdkError` carries only a stable `code` and static
 `detail`; errors never contain payloads, headers, or lease tokens.
+
+
+## Downstream clearing middleware (SPEC-009)
+
+```rust
+use rail_sdk::middleware::{verify_trust_bundle, ClearingVerifier, ClearingVerifierConfig};
+
+let trust = verify_trust_bundle(trust_json_bytes, Some(&pinned_log_pub), None)?;
+let verifier = ClearingVerifier::new(ClearingVerifierConfig {
+    trust,
+    require_hybrid: false,
+    allow_classical_downgrade: false,
+    require_hardware: false,
+    require_escrow: true,
+    replay_window_ms: None,
+})?;
+let verified = verifier.verify_parts(
+    method, host, path_and_query,
+    &header_pairs, body_bytes, now_ms,
+)?;
+println!("{}", verified.statement.resource_id);
+```
+
+`verify_parts` and `verify_header_map` accept request parts from any Rust
+HTTP framework (Tower/Axum/Actix/Hyper) and verify the Rail clearing receipt,
+trust bundle, hybrid downgrade policy, attestation level, escrow requirement,
+and replay window offline with no additional dependencies.

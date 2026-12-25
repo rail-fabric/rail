@@ -50,6 +50,9 @@ type workspaceConfig struct {
 	ServeTools                 []serveToolConfig `json:"serve_tools,omitempty"`
 	ServeTLSCertFile           string            `json:"serve_tls_cert_file,omitempty"`
 	ServeTLSKeyFile            string            `json:"serve_tls_key_file,omitempty"`
+	ServeWitnessKeyFiles       []string          `json:"serve_witness_key_files,omitempty"`
+	ServeWitnessQuorum         int               `json:"serve_witness_quorum,omitempty"`
+	ServeEscrowApproverPub     string            `json:"serve_escrow_approver_pub,omitempty"`
 }
 
 // serveToolConfig binds one MCP tool name to a policy resource and a pinned
