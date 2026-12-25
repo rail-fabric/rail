@@ -349,23 +349,33 @@ func TestSSRFAndRebindingDenied(t *testing.T) {
 	if _, err := s2.Send(baseReq()); err != nil {
 		t.Fatalf("rebinding request failed: %v", err)
 	}
-	if rebinding.calls != 1 {
-		t.Fatalf("resolver called %d times, want 1", rebinding.calls)
+	if rebinding.Calls() != 1 {
+		t.Fatalf("resolver called %d times, want 1", rebinding.Calls())
 	}
 }
 
 type rebindResolver struct {
+	mu     sync.Mutex
 	calls  int
 	first  netip.Addr
 	second netip.Addr
 }
 
 func (r *rebindResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	r.mu.Lock()
 	r.calls++
-	if r.calls == 1 {
+	call := r.calls
+	r.mu.Unlock()
+	if call == 1 {
 		return []netip.Addr{r.first}, nil
 	}
 	return []netip.Addr{r.second}, nil
+}
+
+func (r *rebindResolver) Calls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
 }
 
 func TestTLS12Rejected(t *testing.T) {

@@ -1,29 +1,73 @@
+# AI coding assistants and agent scaffolding (local only; never commit)
+.agents/
+AGENTS.md
+SKILL.md
+CLAUDE.md
+.claude/
+.cursor/
+.cursorrules
+.windsurf/
+.workbuddy/
+.workbuddy-ai/
+.aider*
+.copilot/
+.gemini/
+.codex/
+.specstory/
+
+# Editors and IDEs
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.project
+.settings/
+*.iml
+.history/
+
 # Operating system clutter
 .DS_Store
 .AppleDouble
 .LSOverride
 ._*
 Thumbs.db
+ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
 System Volume Information/
+.Spotlight-V100/
+.Trashes/
 
-# Editor and IDE state
-.vscode/
-.idea/
-*.swp
-*.swo
-*.iml
-*~
+# Local secrets, keys, and workspace runtime state (never commit)
+.env
+.env.*
+*.pem
+*.key
+*.secret
+*.p12
+*.pfx
+*.jks
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+.aws/
+.ssh/
+.rail/
+rail.workspace.json
+rail.secret
 
 # Build outputs and dependency trees
-target/
+bin/
 dist/
 build/
 out/
+target/
 node_modules/
 vendor/
 coverage/
+coverage.*
 *.o
 *.obj
 *.a
@@ -35,6 +79,11 @@ coverage/
 *.wasm
 *.rlib
 *.rmeta
+*.test
+*.out
+*.prof
+*.cpuprofile
+*.memprofile
 
 # Language caches
 __pycache__/
@@ -59,27 +108,3 @@ venv/
 .cache/
 tmp/
 .tmp/
-
-# Local secrets and credentials (never commit)
-.env
-.env.*
-!.env.example
-*.pem
-*.key
-*.p12
-*.pfx
-*.jks
-id_rsa
-id_ed25519
-.aws/
-.ssh/
-
-# Local agent workspace state (project data, not source)
-.workbuddy-ai/
-
-# Go build and test outputs
-*.test
-coverage.out
-tools/rail-gate/rail-gate
-tools/rail-gate/rail-gate.exe
-tools/rail-gate/bin/

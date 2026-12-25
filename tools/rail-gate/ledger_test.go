@@ -77,7 +77,7 @@ func TestParseLedgerValidAndMutations(t *testing.T) {
 }
 
 func TestValidateRepoPath(t *testing.T) {
-	good := []string{"AGENTS.md", "tools/rail-gate/main.go", "specs/gates/LEDGER.md", "a/b-c_d.txt"}
+	good := []string{".gitignore", "tools/rail-gate/main.go", "specs/gates/LEDGER.md", "a/b-c_d.txt"}
 	for _, p := range good {
 		if err := validateRepoPath(p); err != nil {
 			t.Fatalf("good path %q rejected: %v", p, err)

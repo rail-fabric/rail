@@ -2,9 +2,9 @@
 
 ## Ground rules
 
-- Read `AGENTS.md` and `.agents/skills/frontier-2027-architect/SKILL.md` before
-  proposing changes. Rail uses a four-gate protocol: live research, adversarial
-  falsification, spec-first freeze, and zero-stub proof.
+- Read `specs/SPEC-000.md`, `specs/SPEC-001.md`, and `specs/gates/LEDGER.md`
+  before proposing changes. Rail uses a four-gate protocol: live research,
+  adversarial falsification, spec-first freeze, and zero-stub proof.
 - Work on a branch and open a pull request against `main`. `main` is protected
   by code-owner review, linear history, a merge queue, and required checks.
 - Keep changes small and atomic. Each commit must be a single commit whose

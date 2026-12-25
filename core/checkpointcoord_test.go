@@ -5,17 +5,39 @@ package core
 
 import (
 	"crypto/ed25519"
+	"sync"
 	"testing"
 )
 
 type scriptedWitness struct {
 	fn           func(body []byte, deadline uint64) ([]byte, *Error)
+	mu           sync.Mutex
 	lastDeadline uint64
+	called       chan struct{}
+	calledOnce   sync.Once
 }
 
 func (w *scriptedWitness) Cosign(body []byte, deadlineTick uint64) ([]byte, *Error) {
+	w.mu.Lock()
 	w.lastDeadline = deadlineTick
+	w.mu.Unlock()
+	if w.called != nil {
+		w.calledOnce.Do(func() { close(w.called) })
+	}
 	return w.fn(body, deadlineTick)
+}
+
+func (w *scriptedWitness) deadline() uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.lastDeadline
+}
+
+func (w *scriptedWitness) waitDeadline() uint64 {
+	if w.called != nil {
+		<-w.called
+	}
+	return w.deadline()
 }
 
 func cpWitnesses(t *testing.T, wPrivs []ed25519.PrivateKey, tick TickSource) []CheckpointWitness {
@@ -253,9 +275,12 @@ func TestCheckpointCoordinatorQuorumFailuresAndRecovery(t *testing.T) {
 	logPrivs, _ := testKeys(31, 1)
 	_, wPubs := testKeys(71, 3)
 	good, _ := NewLocalWitness(wPrivs[0], nil)
-	timeout := &scriptedWitness{fn: func([]byte, uint64) ([]byte, *Error) {
-		return nil, errCode(ErrWitnessTimeout, "witness timed out")
-	}}
+	timeout := &scriptedWitness{
+		fn: func([]byte, uint64) ([]byte, *Error) {
+			return nil, errCode(ErrWitnessTimeout, "witness timed out")
+		},
+		called: make(chan struct{}),
+	}
 	unavailable := &scriptedWitness{fn: func([]byte, uint64) ([]byte, *Error) {
 		return nil, errCode(ErrCustodianDenied, "witness unavailable")
 	}}
@@ -279,8 +304,8 @@ func TestCheckpointCoordinatorQuorumFailuresAndRecovery(t *testing.T) {
 	if bundle != nil {
 		t.Fatal("bundle returned on quorum failure")
 	}
-	if timeout.lastDeadline != 1000+CheckpointWitnessTimeout {
-		t.Fatalf("deadline %d", timeout.lastDeadline)
+	if got := timeout.waitDeadline(); got != 1000+CheckpointWitnessTimeout {
+		t.Fatalf("deadline %d", got)
 	}
 	if !c.Blocked() {
 		t.Fatal("coordinator not blocked after quorum failure")
@@ -370,14 +395,15 @@ func TestCheckpointCoordinatorInvalidAndDuplicateSignatures(t *testing.T) {
 	// Duplicate signature: witness 1 replays witness 0's signature, which does
 	// not verify under witness 1's registered key.
 	l2, _, _ := newTestLog(t, ReceiptLogConfig{CheckpointEntries: 64})
-	var firstSig []byte
+	firstSig := make(chan []byte, 1)
+	var firstSigOnce sync.Once
 	first := &scriptedWitness{fn: func(body []byte, _ uint64) ([]byte, *Error) {
 		sig, serr := EncodeCheckpointCOSESign1(body, EmitAlg, wPrivs[0])
-		firstSig = sig
+		firstSigOnce.Do(func() { firstSig <- append([]byte(nil), sig...) })
 		return sig, serr
 	}}
 	replayer := &scriptedWitness{fn: func([]byte, uint64) ([]byte, *Error) {
-		return firstSig, nil
+		return <-firstSig, nil
 	}}
 	c2, err := NewCheckpointCoordinator(CheckpointCoordinatorConfig{
 		Log: l2, LogSigner: logPrivs[0],

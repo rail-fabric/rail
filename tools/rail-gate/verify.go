@@ -181,8 +181,7 @@ func verifyProtectedPaths(changes []ChangedFile, selectedRefs []SpecRef) error {
 				return gateErr("PROTECTED_PATH_UNCOVERED", "gatekeeper/CI path requires SPEC-001: "+p)
 			}
 		}
-		if p == "AGENTS.md" || p == "SKILL.md" || p == ".gitignore" || p == ".gitattributes" ||
-			strings.HasPrefix(p, ".agents/skills/") || strings.HasPrefix(p, "specs/") {
+		if p == ".gitignore" || p == ".gitattributes" || strings.HasPrefix(p, "specs/") {
 			if !hasSpec["SPEC-000"] && !hasSpec["SPEC-001"] {
 				return gateErr("PROTECTED_PATH_UNCOVERED", "governance path requires SPEC-000 or SPEC-001: "+p)
 			}

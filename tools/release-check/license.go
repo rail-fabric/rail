@@ -36,10 +36,13 @@ var canonicalLicenseFiles = map[string]string{
 }
 
 var skipDirs = map[string]bool{
-	".git": true, ".workbuddy-ai": true, "target": true, "node_modules": true,
-	"vendor": true, "dist": true, "build": true, "out": true, ".cache": true,
+	".git": true, ".agents": true, ".aider": true, ".claude": true, ".codex": true,
+	".copilot": true, ".cursor": true, ".gemini": true, ".specstory": true,
+	".workbuddy": true, ".workbuddy-ai": true, ".windsurf": true,
+	"target": true, "node_modules": true, "vendor": true, "dist": true,
+	"build": true, "out": true, "bin": true, "coverage": true, ".cache": true,
 	"tmp": true, ".tmp": true, "__pycache__": true, ".venv": true, "venv": true,
-	".idea": true, ".vscode": true,
+	".idea": true, ".vscode": true, ".rail": true,
 }
 
 var headerExtensions = map[string]bool{
@@ -55,11 +58,11 @@ func isExemptHeader(rel string) bool {
 	rel = normPath(rel)
 	if rel == "LICENSE" || rel == "LICENSE-APACHE-2.0" || rel == "NOTICE" || rel == "DCO.txt" || rel == "CLA.md" ||
 		rel == "README.md" || rel == "SECURITY.md" || rel == "CONTRIBUTING.md" || rel == "LICENSING.md" ||
-		rel == "AGENTS.md" || rel == "SKILL.md" || rel == ".gitignore" || rel == ".gitattributes" {
+		rel == ".gitignore" || rel == ".gitattributes" {
 		return true
 	}
 	exemptPrefixes := []string{
-		"specs/", ".agents/", "LICENSES/", ".github/ISSUE_TEMPLATE/", ".github/rulesets/",
+		"specs/", "LICENSES/", ".github/ISSUE_TEMPLATE/", ".github/rulesets/",
 	}
 	for _, p := range exemptPrefixes {
 		if strings.HasPrefix(rel, p) {

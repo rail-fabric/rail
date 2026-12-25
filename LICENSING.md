@@ -12,7 +12,7 @@ public release.** This file summarizes `specs/SPEC-004.md` section 3.
 | `tools/**` | `Apache-2.0` | Gatekeeper and release verification utilities. |
 | `packages/rust/**` | `Apache-2.0` | Rust wire-format package. |
 | `packages/npm/**` | `Apache-2.0` | JavaScript/TypeScript wire-format package. |
-| `.github/**`, documentation, `AGENTS.md`, `SKILL.md` | `Apache-2.0` | Governance, CI, and documentation. |
+| `.github/**`, documentation | `Apache-2.0` | Governance, CI, and documentation. |
 
 Canonical texts are `LICENSE` (AGPL-3.0-only), `LICENSE-APACHE-2.0`
 (Apache-2.0), and `LICENSES/`. Package distributions include `LICENSE` and

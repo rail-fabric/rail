@@ -6,7 +6,7 @@ package main
 import "testing"
 
 func BenchmarkValidateRepoPath(b *testing.B) {
-	paths := []string{"tools/rail-gate/main.go", "specs/gates/LEDGER.md", "src/a/b/c.txt", "AGENTS.md"}
+	paths := []string{"tools/rail-gate/main.go", "specs/gates/LEDGER.md", "src/a/b/c.txt", "specs/SPEC-001.md"}
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		if err := validateRepoPath(paths[i%len(paths)]); err != nil {
