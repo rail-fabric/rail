@@ -303,6 +303,90 @@ func TestVerifyRange(t *testing.T) {
 	})
 }
 
+func TestVerifyMergeGroupRange(t *testing.T) {
+	t.Run("gated commits plus synthetic merge commit", func(t *testing.T) {
+		r := newTestRepo(t)
+		origBase := r.base
+		second := secondValidCommit(t, r)
+		gitTest(t, r.dir, "checkout", "-q", "-B", "pr", second)
+		gitTest(t, r.dir, "checkout", "-q", "--detach", origBase)
+		gitTest(t, r.dir, "merge", "--no-ff", "-q", "-m", "Merge pull request #3", "pr")
+		mergeHead := gitTest(t, r.dir, "rev-parse", "HEAD")
+		v, code := VerifyMergeGroupRange(r.dir, origBase, mergeHead)
+		if code != 0 || v.Verdict != "PASS" || v.CommitsChecked != 2 {
+			t.Fatalf("expected PASS with 2 non-merge commits, got code=%d verdict=%+v", code, v)
+		}
+		if v.ChangeID != "RAIL-TEST-0003" || v.Gate != "GATE-0003" {
+			t.Fatalf("expected last verified commit verdict, got %+v", v)
+		}
+	})
+	t.Run("ungated non-merge commit rejected", func(t *testing.T) {
+		r := newTestRepo(t)
+		origBase := r.base
+		_, _, _ = validHead(t, r)
+		gitTest(t, r.dir, "commit", "--allow-empty", "-m", "ungated queued commit")
+		second := gitTest(t, r.dir, "rev-parse", "HEAD")
+		gitTest(t, r.dir, "checkout", "-q", "-B", "pr", second)
+		gitTest(t, r.dir, "checkout", "-q", "--detach", origBase)
+		gitTest(t, r.dir, "merge", "--no-ff", "-q", "-m", "Merge pull request #3", "pr")
+		mergeHead := gitTest(t, r.dir, "rev-parse", "HEAD")
+		v, code := VerifyMergeGroupRange(r.dir, origBase, mergeHead)
+		if code == 0 || v.Verdict != "REJECT" {
+			t.Fatalf("expected rejection of ungated commit, got code=%d verdict=%+v", code, v)
+		}
+	})
+	t.Run("evil synthetic merge adding a file rejected", func(t *testing.T) {
+		r := newTestRepo(t)
+		origBase := r.base
+		second := secondValidCommit(t, r)
+		gitTest(t, r.dir, "checkout", "-q", "-B", "pr", second)
+		gitTest(t, r.dir, "checkout", "-q", "--detach", origBase)
+		gitTest(t, r.dir, "merge", "--no-ff", "--no-commit", "-q", "pr")
+		writeTestFile(t, r.dir, "evil.txt", "not gated\n")
+		gitTest(t, r.dir, "add", "-A")
+		gitTest(t, r.dir, "commit", "-m", "Merge pull request #3")
+		mergeHead := gitTest(t, r.dir, "rev-parse", "HEAD")
+		v, code := VerifyMergeGroupRange(r.dir, origBase, mergeHead)
+		if code == 0 || v.Code != "CUMULATIVE_MANIFEST_MISMATCH" {
+			t.Fatalf("expected CUMULATIVE_MANIFEST_MISMATCH, got code=%d verdict=%+v", code, v)
+		}
+	})
+	t.Run("evil synthetic merge modifying covered file rejected", func(t *testing.T) {
+		r := newTestRepo(t)
+		origBase := r.base
+		second := secondValidCommit(t, r)
+		gitTest(t, r.dir, "checkout", "-q", "-B", "pr", second)
+		gitTest(t, r.dir, "checkout", "-q", "--detach", origBase)
+		gitTest(t, r.dir, "merge", "--no-ff", "--no-commit", "-q", "pr")
+		writeTestFile(t, r.dir, "tools/rail-gate/y.go", "package x\n// evil merge\n")
+		gitTest(t, r.dir, "add", "-A")
+		gitTest(t, r.dir, "commit", "-m", "Merge pull request #3")
+		mergeHead := gitTest(t, r.dir, "rev-parse", "HEAD")
+		v, code := VerifyMergeGroupRange(r.dir, origBase, mergeHead)
+		if code == 0 || v.Code != "CUMULATIVE_MANIFEST_MISMATCH" {
+			t.Fatalf("expected CUMULATIVE_MANIFEST_MISMATCH, got code=%d verdict=%+v", code, v)
+		}
+	})
+	t.Run("single-parent synthetic squash commit fails closed", func(t *testing.T) {
+		r := newTestRepo(t)
+		writeTestFile(t, r.dir, "squash.txt", "squashed\n")
+		gitTest(t, r.dir, "add", "-A")
+		gitTest(t, r.dir, "commit", "-m", "Fix/audit 0019 (#3)")
+		squash := gitTest(t, r.dir, "rev-parse", "HEAD")
+		v, code := VerifyMergeGroupRange(r.dir, r.base, squash)
+		if code == 0 || v.Verdict != "REJECT" {
+			t.Fatalf("expected rejection of unverifiable synthetic squash commit, got code=%d verdict=%+v", code, v)
+		}
+	})
+	t.Run("same base and head", func(t *testing.T) {
+		r := newTestRepo(t)
+		v, code := VerifyMergeGroupRange(r.dir, r.base, r.base)
+		if code == 0 || v.Code != "NO_COMMITS_IN_RANGE" {
+			t.Fatalf("expected NO_COMMITS_IN_RANGE, got code=%d verdict=%+v", code, v)
+		}
+	})
+}
+
 func rechainTestLedger(text string) string {
 	idx := strings.Index(text, "## GATE-")
 	prefix := text[:idx]

@@ -111,6 +111,78 @@ func TestModelCheckRangeKinds(t *testing.T) {
 	}
 }
 
+// TestModelCheckMergeGroupKinds exhaustively enumerates commit-kind sequences
+// of length 0..5 over {SINGLE, MERGE} for merge-group mode (2^0+...+2^5 = 63
+// cases): merge commits are skipped and at least one non-merge commit must be
+// verified.
+func TestModelCheckMergeGroupKinds(t *testing.T) {
+	kinds := []string{"SINGLE", "MERGE"}
+	checked := 0
+	for n := 0; n <= 5; n++ {
+		total := 1
+		for i := 0; i < n; i++ {
+			total *= len(kinds)
+		}
+		for code := 0; code < total; code++ {
+			seq := make([]string, n)
+			x := code
+			for i := 0; i < n; i++ {
+				seq[i] = kinds[x%len(kinds)]
+				x /= len(kinds)
+			}
+			checked++
+			want := modelMergeGroupOutcome(seq)
+			got := mergeGroupOutcome(seq)
+			if want != got {
+				t.Fatalf("sequence %v: model=%s implementation=%s", seq, want, got)
+			}
+		}
+	}
+	if checked != 63 {
+		t.Fatalf("expected 63 cases, checked %d", checked)
+	}
+}
+
+func modelMergeGroupOutcome(seq []string) string {
+	if len(seq) == 0 {
+		return "NO_COMMITS"
+	}
+	verified := 0
+	for _, k := range seq {
+		if k == "MERGE" {
+			continue
+		}
+		verified++
+	}
+	if verified == 0 {
+		return "NO_COMMITS"
+	}
+	return "PASS"
+}
+
+func mergeGroupOutcome(seq []string) string {
+	if len(seq) == 0 {
+		return "NO_COMMITS"
+	}
+	verified := 0
+	for _, k := range seq {
+		parents := 1
+		if k == "MERGE" {
+			parents = 2
+		}
+		switch rangeCommitAction(parents, true) {
+		case "SKIP":
+			continue
+		default:
+			verified++
+		}
+	}
+	if verified == 0 {
+		return "NO_COMMITS"
+	}
+	return "PASS"
+}
+
 func modelRangeOutcome(seq []string, allow bool) string {
 	if len(seq) == 0 {
 		return "NO_COMMITS"

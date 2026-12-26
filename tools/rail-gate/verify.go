@@ -408,6 +408,101 @@ func VerifyRange(repoDir, baseRef, headRef string, allowMergeCommits bool) (Verd
 	return last, 0
 }
 
+// VerifyMergeGroupRange verifies every non-merge commit in base..head for a
+// GitHub merge_group range. Synthetic merge-queue merge commits are ignored by
+// git rev-list --no-merges; every remaining commit must independently pass the
+// single-commit gate (trailers, ledger pair, frozen specs, change manifest).
+// The cumulative base..head diff must be fully covered by the verified
+// non-merge commits (same paths and resulting blob ids), so an evil synthetic
+// merge that adds or alters files is rejected.
+func VerifyMergeGroupRange(repoDir, baseRef, headRef string) (Verdict, int) {
+	v := newVerdict()
+	baseHex, headHex, rerr := normalizeRangeRefs(baseRef, headRef)
+	if rerr != nil {
+		return rejectVerdict(v, rerr)
+	}
+	repo, err := OpenRepo(repoDir)
+	if err != nil {
+		return rejectVerdict(v, err)
+	}
+	head, err := repo.ResolveCommit(headHex)
+	if err != nil {
+		return rejectVerdict(v, err)
+	}
+	base, err := repo.ResolveCommit(baseHex)
+	if err != nil {
+		return rejectVerdict(v, err)
+	}
+	v.Base = base
+	v.Head = head
+	if base == head {
+		return rejectVerdict(v, gateErr("NO_COMMITS_IN_RANGE", "base and head are the same commit"))
+	}
+	ancestor, err := repo.IsAncestor(base, head)
+	if err != nil {
+		return rejectVerdict(v, err)
+	}
+	if !ancestor {
+		return rejectVerdict(v, gateErr("RANGE_NOT_ANCESTOR", "base is not an ancestor of head"))
+	}
+	commits, err := repo.RevListRangeNoMerges(base, head)
+	if err != nil {
+		return rejectVerdict(v, err)
+	}
+	if len(commits) == 0 {
+		return rejectVerdict(v, gateErr("NO_COMMITS_IN_RANGE", "range contains no non-merge commits"))
+	}
+	covered := map[string]string{}
+	verified := 0
+	var last Verdict
+	for _, commit := range commits {
+		info, ierr := repo.CommitInfo(commit)
+		if ierr != nil {
+			return rejectVerdict(v, ierr)
+		}
+		if len(info.Parents) > 1 {
+			return rejectVerdict(v, gateErr("MERGE_COMMIT", "non-merge range contains a merge commit: "+commit))
+		}
+		if len(info.Parents) == 0 {
+			return rejectVerdict(v, gateErr("BASE_REQUIRED", "non-merge commit has no parent: "+commit))
+		}
+		parent := info.Parents[0]
+		cv, code := VerifyCommit(repo.Dir, parent, commit)
+		if code != 0 {
+			return cv, code
+		}
+		changes, derr := repo.DiffChanges(parent, commit, false)
+		if derr != nil {
+			return rejectVerdict(v, derr)
+		}
+		for _, c := range changes {
+			covered[c.Path] = c.NewOID
+		}
+		last = cv
+		verified++
+	}
+	if verified == 0 {
+		return rejectVerdict(v, gateErr("NO_COMMITS_IN_RANGE", "range contains no verifiable commits"))
+	}
+	cumulative, err := repo.DiffChanges(base, head, false)
+	if err != nil {
+		return rejectVerdict(v, err)
+	}
+	for _, c := range cumulative {
+		oid, ok := covered[c.Path]
+		if !ok {
+			return rejectVerdict(v, gateErr("CUMULATIVE_MANIFEST_MISMATCH", "merge group change is not covered by verified commits: "+c.Path))
+		}
+		if oid != c.NewOID {
+			return rejectVerdict(v, gateErr("CUMULATIVE_MANIFEST_MISMATCH", "merge group change content is not covered by verified commits: "+c.Path))
+		}
+	}
+	last.Base = base
+	last.Head = head
+	last.CommitsChecked = verified
+	return last, 0
+}
+
 func countNonLedger(changes []ChangedFile) int {
 	n := 0
 	for _, c := range changes {

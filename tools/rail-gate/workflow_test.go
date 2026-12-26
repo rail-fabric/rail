@@ -103,9 +103,11 @@ func TestWorkflowRangeAndModulePaths(t *testing.T) {
 		t.Fatal("authoritative workflow must check out the default branch, build from trusted/tools/rail-gate, and resolve fork PRs")
 	}
 	if !strings.Contains(mg, "working-directory: trusted/tools/rail-gate") ||
-		!strings.Contains(mg, "--allow-merge-commits") ||
-		!strings.Contains(mg, "github.event.merge_group.base_sha") {
-		t.Fatal("merge-group workflow must verify the merge-group base range with merge commits allowed")
+		!strings.Contains(mg, "--merge-group") ||
+		!strings.Contains(mg, "git rev-list --no-merges") ||
+		!strings.Contains(mg, "github.event.merge_group.base_sha") ||
+		!strings.Contains(mg, "refs/pull/") {
+		t.Fatal("merge-group workflow must verify non-merge commits in the merge-group base range")
 	}
 }
 

@@ -49,10 +49,69 @@ jobs:
           cd candidate
           test "$(git rev-parse HEAD)" = "$MERGE_SHA"
           git merge-base --is-ancestor "$BASE_SHA" "$MERGE_SHA"
-          set +e
-          "$RUNNER_TEMP/rail-gate" verify-range --repo . --base "$BASE_SHA" --head "$MERGE_SHA" --allow-merge-commits --json > "$RUNNER_TEMP/verdict.json"
-          code=$?
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="$AUTH"
+          NONMERGE="$(git rev-list --no-merges --reverse "$BASE_SHA..$MERGE_SHA")"
+          MERGES="$(git rev-list --merges "$BASE_SHA..$MERGE_SHA")"
+          VERDICT="$RUNNER_TEMP/verdict.json"
+          code=0
+          if [ -n "$MERGES" ]; then
+            # Merge-method queue: synthetic merge commits are skipped by
+            # --no-merges; every non-merge PR commit and the cumulative diff are verified.
+            set +e
+            "$RUNNER_TEMP/rail-gate" verify-range --repo . --base "$BASE_SHA" --head "$MERGE_SHA" --merge-group --json > "$VERDICT"
+            code=$?
+            set -e
+          else
+            # Squash/rebase queue: the range contains synthetic single-parent commits
+            # whose subjects end with "(#N)". Verify the gated PR commits from each PR
+            # head and require the queue diff paths to be covered by those PR commits.
+            synthetic=1
+            pr_numbers=""
+            if [ -z "$NONMERGE" ]; then synthetic=0; fi
+            for commit in $NONMERGE; do
+              subject="$(git log -1 --format=%s "$commit")"
+              pr="$(printf '%s\n' "$subject" | sed -n 's/.*(#\([0-9][0-9]*\))$/\1/p')"
+              if [ -z "$pr" ]; then synthetic=0; break; fi
+              case " $pr_numbers " in *" $pr "*) ;; *) pr_numbers="$pr_numbers $pr";; esac
+            done
+            if [ "$synthetic" != "1" ]; then
+              set +e
+              "$RUNNER_TEMP/rail-gate" verify-range --repo . --base "$BASE_SHA" --head "$MERGE_SHA" --merge-group --json > "$VERDICT"
+              code=$?
+              set -e
+            else
+              : > "$RUNNER_TEMP/pr_paths.txt"
+              : > "$VERDICT"
+              for pr in $pr_numbers; do
+                PR_HEAD="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr}" --jq .head.sha)"
+                case "$PR_HEAD" in ''|*[!0-9a-f]*) echo "invalid PR head sha"; exit 1;; esac
+                git fetch --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" "+refs/pull/${pr}/head:refs/rail/pr/${pr}/head"
+                test "$(git rev-parse "refs/rail/pr/${pr}/head")" = "$PR_HEAD"
+                MB="$(git merge-base "$BASE_SHA" "$PR_HEAD")"
+                case "$MB" in ''|*[!0-9a-f]*) echo "invalid merge base"; exit 1;; esac
+                git merge-base --is-ancestor "$MB" "$PR_HEAD"
+                set +e
+                "$RUNNER_TEMP/rail-gate" verify-range --repo . --base "$MB" --head "$PR_HEAD" --merge-group --json > "$VERDICT"
+                pr_code=$?
+                set -e
+                if [ "$pr_code" -ne 0 ]; then code=$pr_code; break; fi
+                git diff --name-only -z "$MB" "$PR_HEAD" | tr '\0' '\n' >> "$RUNNER_TEMP/pr_paths.txt"
+              done
+              if [ "$code" -eq 0 ]; then
+                sort -u "$RUNNER_TEMP/pr_paths.txt" > "$RUNNER_TEMP/pr_paths.sorted"
+                git diff --name-only -z "$BASE_SHA" "$MERGE_SHA" | tr '\0' '\n' | sort -u > "$RUNNER_TEMP/queue_paths.sorted"
+                UNCOVERED="$(comm -23 "$RUNNER_TEMP/queue_paths.sorted" "$RUNNER_TEMP/pr_paths.sorted")"
+                if [ -n "$UNCOVERED" ]; then
+                  echo "merge group changes are not covered by verified PR commits: $UNCOVERED"
+                  code=1
+                fi
+              fi
+            fi
+          fi
           if [ "$code" -eq 0 ]; then state=success; else state=failure; fi
           gh api "repos/${GITHUB_REPOSITORY}/statuses/${MERGE_SHA}" -f state="$state" -f context="rail-gate/authoritative" -f description="rail-gate merge-group verify exit $code" >/dev/null
-          cat "$RUNNER_TEMP/verdict.json"
+          cat "$VERDICT"
           exit "$code"
