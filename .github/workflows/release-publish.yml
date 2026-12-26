@@ -32,7 +32,7 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.90.0
-      - name: Verify governance and package before publish
+      - name: Verify governance and packages before publish
         run: |
           set -euo pipefail
           cd tools/release-check
@@ -40,24 +40,27 @@ jobs:
           "$RUNNER_TEMP/rail-release-check" license --repo "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/rail-release-check" workflows --repo "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/rail-release-check" ruleset --repo "$GITHUB_WORKSPACE"
-          cd ../../packages/rust/rail-wire
-          cargo test --locked
-          cargo publish --dry-run --locked
-          cargo package --locked
+          for crate in packages/rust/rail-wire packages/rust/rail-verify packages/rust/rail-sdk; do
+            (cd "$crate" && cargo test --locked && cargo publish --dry-run --locked && cargo package --locked)
+          done
       - name: Attest crate provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: packages/rust/rail-wire/target/package/rail-wire-0.1.0.crate
+          subject-path: |
+            packages/rust/rail-wire/target/package/rail-wire-0.1.1.crate
+            packages/rust/rail-verify/target/package/rail-verify-0.1.1.crate
+            packages/rust/rail-sdk/target/package/rail-sdk-0.1.1.crate
       - name: Exchange GitHub OIDC token for crates.io publish token
         id: auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-      - name: Publish crate
+      - name: Publish crates
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
           set -euo pipefail
-          cd packages/rust/rail-wire
-          cargo publish --locked
+          for crate in packages/rust/rail-wire packages/rust/rail-verify packages/rust/rail-sdk; do
+            (cd "$crate" && cargo publish --locked)
+          done
 
   publish-npm:
     name: publish-npm
@@ -93,18 +96,28 @@ jobs:
           "$RUNNER_TEMP/rail-release-check" license --repo "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/rail-release-check" workflows --repo "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/rail-release-check" ruleset --repo "$GITHUB_WORKSPACE"
-      - name: Test and pack package
+      - name: Test and pack rail-wire npm package
         run: |
           set -euo pipefail
           cd packages/npm/rail-wire
           npm test
           npm pack
+      - name: Test and pack sdk npm package
+        run: |
+          set -euo pipefail
+          cd packages/npm/sdk
+          npm test
+          npm pack
       - name: Attest npm tarball provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: packages/npm/rail-wire/rail-fabric-rail-wire-0.1.0.tgz
-      - name: Publish npm package with provenance
+          subject-path: |
+            packages/npm/rail-wire/rail-fabric-rail-wire-0.1.1.tgz
+            packages/npm/sdk/rail-fabric-sdk-0.1.1.tgz
+      - name: Publish npm packages with provenance
         run: |
           set -euo pipefail
           cd packages/npm/rail-wire
-          npm publish ./rail-fabric-rail-wire-0.1.0.tgz --provenance --access public
+          npm publish ./rail-fabric-rail-wire-0.1.1.tgz --provenance --access public
+          cd ../sdk
+          npm publish ./rail-fabric-sdk-0.1.1.tgz --provenance --access public

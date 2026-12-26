@@ -55,6 +55,10 @@ func streamDigestBinds(bodyDigest, requestDigest [32]byte) bool {
 }
 
 func validateStreamRequest(req *StreamEgressRequest) *Error {
+	return validateStreamRequestWithMode(req, false)
+}
+
+func validateStreamRequestWithMode(req *StreamEgressRequest, allowPrivate bool) *Error {
 	if req == nil {
 		return errCode(ErrEgressRequestInvalid, "nil stream request")
 	}
@@ -69,7 +73,7 @@ func validateStreamRequest(req *StreamEgressRequest) *Error {
 	}
 	base := req.EgressRequest
 	base.Body = nil
-	if err := validateEgressRequest(&base); err != nil {
+	if err := validateEgressRequestWithMode(&base, allowPrivate); err != nil {
 		return err
 	}
 	if len(req.Headers) > EgressMaxHeaders {

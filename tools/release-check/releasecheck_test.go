@@ -184,7 +184,7 @@ func TestWorkflowRepositoryAndTamper(t *testing.T) {
 		{"go_package_path", "rail-gate-pr.yml", "        working-directory: tools/rail-gate\n        run: go build -trimpath -buildvcs=false -o \"$RUNNER_TEMP/rail-gate\" .", "        run: go build -trimpath -buildvcs=false -o \"$RUNNER_TEMP/rail-gate\" ./tools/rail-gate", "WORKFLOW_GO_PACKAGE_PATH"},
 		{"go_version_file", "ci.yml", "go-version-file: core/go.mod", "go-version-file: go.mod", "WORKFLOW_GO_VERSION_FILE_MISSING"},
 		{"gate_range", "rail-gate-pr.yml", "verify-range", "verify", "WORKFLOW_GATE_RANGE_MISSING rail-gate-pr.yml"},
-		{"merge_range", "rail-gate-merge-group.yml", " --allow-merge-commits", "", "WORKFLOW_MERGE_RANGE_MISSING rail-gate-merge-group.yml"},
+		{"merge_no_merges", "rail-gate-merge-group.yml", "git rev-list --no-merges", "git rev-list", "WORKFLOW_MERGE_RANGE_MISSING rail-gate-merge-group.yml"},
 		{"cargo_dir", "ci.yml", "(cd \"$crate\" && cargo fmt --check && cargo test --locked)", "cargo test --locked", "WORKFLOW_CARGO_DIR_INVALID"},
 		{"npm_dir", "ci.yml", "(cd packages/npm/sdk && npm test)", "npm test", "WORKFLOW_NPM_DIR_INVALID"},
 		{"python_dir", "ci.yml", "cd packages/python", "cd .", "WORKFLOW_PYTHON_DIR_INVALID"},
@@ -199,6 +199,22 @@ func TestWorkflowRepositoryAndTamper(t *testing.T) {
 			}
 		})
 	}
+	t.Run("merge_range", func(t *testing.T) {
+		root := makeWorkflowRepo(t)
+		p := filepath.Join(root, ".github", "workflows", "rail-gate-merge-group.yml")
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "--merge-group") {
+			t.Fatal("fixture missing --merge-group")
+		}
+		writeFile(t, p, strings.ReplaceAll(string(data), "--merge-group", ""))
+		res := checkWorkflows(root)
+		if res.Verdict != "REJECT" || !hasReason(res, "WORKFLOW_MERGE_RANGE_MISSING rail-gate-merge-group.yml") {
+			t.Fatalf("want WORKFLOW_MERGE_RANGE_MISSING, got %v", res.Reasons)
+		}
+	})
 	t.Run("attest", func(t *testing.T) {
 		root := makeWorkflowRepo(t)
 		p := filepath.Join(root, ".github", "workflows", "release-publish.yml")
@@ -511,8 +527,8 @@ func TestPackageRepositoryDryRun(t *testing.T) {
 
 func TestPackageFixtureRejects(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "packages", "rust", "rail-wire", "Cargo.toml"), "[package]\nname = \"rail-wire\"\nversion = \"0.1.0\"\nedition = \"2024\"\n")
-	writeFile(t, filepath.Join(root, "packages", "npm", "rail-wire", "package.json"), `{"name":"rail-fixture","version":"0.1.0"}`)
+	writeFile(t, filepath.Join(root, "packages", "rust", "rail-wire", "Cargo.toml"), "[package]\nname = \"rail-wire\"\nversion = \"0.1.1\"\nedition = \"2024\"\n")
+	writeFile(t, filepath.Join(root, "packages", "npm", "rail-wire", "package.json"), `{"name":"rail-fixture","version":"0.1.1"}`)
 	res := checkPackage(root, false)
 	if res.Verdict != "REJECT" || len(res.Reasons) == 0 {
 		t.Fatalf("incomplete package fixture not rejected: verdict=%s reasons=%v", res.Verdict, res.Reasons)

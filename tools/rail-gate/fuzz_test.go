@@ -102,3 +102,34 @@ func FuzzParseTrailers(f *testing.F) {
 		}
 	})
 }
+
+func FuzzRangeCommitAction(f *testing.F) {
+	f.Add(0, false)
+	f.Add(1, true)
+	f.Add(2, false)
+	f.Add(2, true)
+	f.Add(5, true)
+	f.Fuzz(func(t *testing.T, parents int, allow bool) {
+		a1 := rangeCommitAction(parents, allow)
+		a2 := rangeCommitAction(parents, allow)
+		if a1 != a2 {
+			t.Fatal("rangeCommitAction is nondeterministic")
+		}
+		switch a1 {
+		case "VERIFY":
+			if parents > 1 {
+				t.Fatalf("merge commit reached VERIFY: parents=%d", parents)
+			}
+		case "SKIP":
+			if parents <= 1 || !allow {
+				t.Fatalf("invalid SKIP: parents=%d allow=%v", parents, allow)
+			}
+		case "REJECT_MERGE":
+			if parents <= 1 || allow {
+				t.Fatalf("invalid REJECT_MERGE: parents=%d allow=%v", parents, allow)
+			}
+		default:
+			t.Fatalf("unknown action %q", a1)
+		}
+	})
+}

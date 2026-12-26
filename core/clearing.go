@@ -80,6 +80,10 @@ type ClearingStatement struct {
 // EncodeClearingStatement encodes the canonical 24-item deterministic CBOR
 // array into dst.
 func EncodeClearingStatement(s *ClearingStatement, dst []byte) (int, *Error) {
+	return encodeClearingStatementWithMode(s, dst, false)
+}
+
+func encodeClearingStatementWithMode(s *ClearingStatement, dst []byte, allowPrivate bool) (int, *Error) {
 	if s == nil {
 		return 0, errCode(ErrMalformed, "nil clearing statement")
 	}
@@ -89,7 +93,7 @@ func EncodeClearingStatement(s *ClearingStatement, dst []byte) (int, *Error) {
 	if s.ResourceID == 0 || s.Method < EgressMethodGET || s.Method > EgressMethodDELETE || s.Scheme != 1 || s.Port == 0 {
 		return 0, errCode(ErrMalformed, "clearing statement request fields")
 	}
-	if err := validateEgressHost(s.Host); err != nil {
+	if err := validateEgressHostWithMode(s.Host, allowPrivate); err != nil {
 		return 0, errCode(ErrMalformed, "clearing statement host")
 	}
 	if !validPath(s.Path) {
@@ -148,8 +152,14 @@ func EncodeClearingStatement(s *ClearingStatement, dst []byte) (int, *Error) {
 
 // EncodeClearingStatementAlloc encodes a statement into a new slice.
 func EncodeClearingStatementAlloc(s *ClearingStatement) ([]byte, *Error) {
+	return EncodeClearingStatementAllocWithMode(s, false)
+}
+
+// EncodeClearingStatementAllocWithMode encodes a statement with the explicit
+// development allow-private host opt-in used by rail serve.
+func EncodeClearingStatementAllocWithMode(s *ClearingStatement, allowPrivate bool) ([]byte, *Error) {
 	var buf [ClearingStatementMaxBytes]byte
-	n, err := EncodeClearingStatement(s, buf[:])
+	n, err := encodeClearingStatementWithMode(s, buf[:], allowPrivate)
 	if err != nil {
 		return nil, err
 	}
@@ -161,6 +171,12 @@ func EncodeClearingStatementAlloc(s *ClearingStatement) ([]byte, *Error) {
 // DecodeClearingStatement strictly decodes a canonical clearing statement and
 // rejects non-canonical encodings and trailing bytes.
 func DecodeClearingStatement(b []byte) (*ClearingStatement, *Error) {
+	return DecodeClearingStatementWithMode(b, false)
+}
+
+// DecodeClearingStatementWithMode decodes a statement with the explicit
+// development allow-private host opt-in.
+func DecodeClearingStatementWithMode(b []byte, allowPrivate bool) (*ClearingStatement, *Error) {
 	if len(b) == 0 || len(b) > ClearingStatementMaxBytes {
 		return nil, errCode(ErrReceiptMalformed, "clearing statement length")
 	}
@@ -261,7 +277,7 @@ func DecodeClearingStatement(b []byte) (*ClearingStatement, *Error) {
 	}
 	// Re-encode to enforce canonical deterministic CBOR.
 	var buf [ClearingStatementMaxBytes]byte
-	rn, rerr := EncodeClearingStatement(s, buf[:])
+	rn, rerr := encodeClearingStatementWithMode(s, buf[:], allowPrivate)
 	if rerr != nil {
 		return nil, rerr
 	}
@@ -344,11 +360,17 @@ func CanonicalHeadersDigest(headers []EgressHeader, credentialHeader string) ([3
 // CanonicalRequestBindingDigest hashes the canonical RAILREQ1 request binding
 // with domain separation "RAIL-REQBIND-V1".
 func CanonicalRequestBindingDigest(method uint8, scheme uint8, host string, port uint16, path string, headersDigest, contentDigest [32]byte, bodyLen uint64) ([32]byte, *Error) {
+	return CanonicalRequestBindingDigestWithMode(method, scheme, host, port, path, headersDigest, contentDigest, bodyLen, false)
+}
+
+// CanonicalRequestBindingDigestWithMode applies the explicit development
+// allow-private host opt-in when hashing the canonical RAILREQ1 binding.
+func CanonicalRequestBindingDigestWithMode(method uint8, scheme uint8, host string, port uint16, path string, headersDigest, contentDigest [32]byte, bodyLen uint64, allowPrivate bool) ([32]byte, *Error) {
 	var zero [32]byte
 	if method < EgressMethodGET || method > EgressMethodDELETE || scheme != 1 || port == 0 {
 		return zero, errCode(ErrEgressRequestInvalid, "clearing request fields")
 	}
-	if err := validateEgressHost(host); err != nil {
+	if err := validateEgressHostWithMode(host, allowPrivate); err != nil {
 		return zero, errCode(ErrEgressRequestInvalid, "clearing request host")
 	}
 	if !validPath(path) || len(host) > EgressMaxHostLen || len(path) > EgressMaxPathLen {
@@ -383,6 +405,12 @@ func CanonicalRequestBindingDigest(method uint8, scheme uint8, host string, port
 // RequestBindingDigest computes the request-bound clearing digest over an
 // egress request body and headers.
 func RequestBindingDigest(method uint8, scheme uint8, host string, port uint16, path string, headers []EgressHeader, body []byte, credentialHeader string) ([32]byte, *Error) {
+	return RequestBindingDigestWithMode(method, scheme, host, port, path, headers, body, credentialHeader, false)
+}
+
+// RequestBindingDigestWithMode computes the request-bound clearing digest with
+// the explicit development allow-private host opt-in.
+func RequestBindingDigestWithMode(method uint8, scheme uint8, host string, port uint16, path string, headers []EgressHeader, body []byte, credentialHeader string, allowPrivate bool) ([32]byte, *Error) {
 	if credentialHeader == "" {
 		credentialHeader = ClearingCredentialHeader
 	}
@@ -394,7 +422,7 @@ func RequestBindingDigest(method uint8, scheme uint8, host string, port uint16, 
 		return [32]byte{}, err
 	}
 	cd := sha256.Sum256(body)
-	return CanonicalRequestBindingDigest(method, scheme, host, port, path, hd, cd, uint64(len(body)))
+	return CanonicalRequestBindingDigestWithMode(method, scheme, host, port, path, hd, cd, uint64(len(body)), allowPrivate)
 }
 
 // ContentDigestHeader formats a SHA-256 digest as an RFC 9530 Content-Digest
@@ -470,10 +498,16 @@ func buildClearingCOSESign1(statement []byte, alg int64, sign func(msg []byte) (
 // ML-DSA signer it emits a single Ed25519 COSE_Sign1; with a signer it emits
 // a tag-399 hybrid [bstr(Ed25519 COSE_Sign1), bstr(ML-DSA-65 COSE_Sign1)].
 func BuildClearingReceipt(statement []byte, edSigner ed25519.PrivateKey, mldsaSigner *mldsa65.PrivateKey) ([]byte, *Error) {
+	return BuildClearingReceiptWithMode(statement, edSigner, mldsaSigner, false)
+}
+
+// BuildClearingReceiptWithMode signs a canonical clearing statement with the
+// explicit development allow-private host opt-in.
+func BuildClearingReceiptWithMode(statement []byte, edSigner ed25519.PrivateKey, mldsaSigner *mldsa65.PrivateKey, allowPrivate bool) ([]byte, *Error) {
 	if len(edSigner) != ed25519.PrivateKeySize {
 		return nil, errCode(ErrInvalidArgument, "clearing ed signer")
 	}
-	if _, err := DecodeClearingStatement(statement); err != nil {
+	if _, err := DecodeClearingStatementWithMode(statement, allowPrivate); err != nil {
 		return nil, err
 	}
 	edReceipt, err := buildClearingCOSESign1(statement, COSEAlgEd25519, func(msg []byte) ([]byte, *Error) {
@@ -592,6 +626,12 @@ func verifyClearingCOSESign1(raw []byte, edPub ed25519.PublicKey, mldsaPub *mlds
 // tag 399 when mldsaPub is supplied), enforces the suite policy, decodes the
 // embedded canonical statement, and returns the statement and raw payload.
 func VerifyClearingReceipt(receipt []byte, edPub ed25519.PublicKey, mldsaPub *mldsa65.PublicKey, policy SuitePolicy) (*ClearingStatement, []byte, *Error) {
+	return VerifyClearingReceiptWithMode(receipt, edPub, mldsaPub, policy, false)
+}
+
+// VerifyClearingReceiptWithMode verifies a clearing receipt with the explicit
+// development allow-private host opt-in.
+func VerifyClearingReceiptWithMode(receipt []byte, edPub ed25519.PublicKey, mldsaPub *mldsa65.PublicKey, policy SuitePolicy, allowPrivate bool) (*ClearingStatement, []byte, *Error) {
 	if len(edPub) != ed25519.PublicKeySize {
 		return nil, nil, errCode(ErrInvalidArgument, "clearing verify key")
 	}
@@ -641,7 +681,7 @@ func VerifyClearingReceipt(receipt []byte, edPub ed25519.PublicKey, mldsaPub *ml
 		if len(mlPC.signature) != mldsa65.SignatureSize || !mldsa65.Verify(mldsaPub, sigStruct[:sn], nil, mlPC.signature) {
 			return nil, nil, errCode(ErrReceiptSignature, "clearing mldsa signature invalid")
 		}
-		st, derr := DecodeClearingStatement(edPC.payload)
+		st, derr := DecodeClearingStatementWithMode(edPC.payload, allowPrivate)
 		if derr != nil {
 			return nil, nil, derr
 		}
@@ -654,7 +694,7 @@ func VerifyClearingReceipt(receipt []byte, edPub ed25519.PublicKey, mldsaPub *ml
 	if err != nil {
 		return nil, nil, err
 	}
-	st, derr := DecodeClearingStatement(pc.payload)
+	st, derr := DecodeClearingStatementWithMode(pc.payload, allowPrivate)
 	if derr != nil {
 		return nil, nil, derr
 	}

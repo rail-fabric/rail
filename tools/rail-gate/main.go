@@ -28,7 +28,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	case "help", "--help", "-h":
 		fmt.Fprintln(stdout, "rail-gate verify --repo <dir> [--base <commit>] [--head <commit>] [--json]")
-		fmt.Fprintln(stdout, "rail-gate verify-range --repo <dir> --base <commit> --head <commit> [--allow-merge-commits] [--json]")
+		fmt.Fprintln(stdout, "rail-gate verify-range --repo <dir> --base <commit> --head <commit> [--allow-merge-commits|--merge-group] [--json]")
 		fmt.Fprintln(stdout, "rail-gate verify-staged --repo <dir> [--json]")
 		fmt.Fprintln(stdout, "rail-gate verify-push --repo <dir> [--remote <name>] [--json]")
 		fmt.Fprintln(stdout, "rail-gate install-hooks --repo <dir> [--force] [--json]")
@@ -57,6 +57,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		base := fs.String("base", "", "base commit id")
 		head := fs.String("head", "", "head commit id")
 		allowMerges := fs.Bool("allow-merge-commits", false, "skip merge commits in the range")
+		mergeGroup := fs.Bool("merge-group", false, "verify non-merge commits in a GitHub merge_group range")
 		jsonOut := fs.Bool("json", false, "emit JSON verdict")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
@@ -69,7 +70,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "verify-range requires --base and --head")
 			return 2
 		}
-		v, code := VerifyRange(*repo, *base, *head, *allowMerges)
+		if *mergeGroup && *allowMerges {
+			fmt.Fprintln(stderr, "--merge-group and --allow-merge-commits are mutually exclusive")
+			return 2
+		}
+		var v Verdict
+		var code int
+		if *mergeGroup {
+			v, code = VerifyMergeGroupRange(*repo, *base, *head)
+		} else {
+			v, code = VerifyRange(*repo, *base, *head, *allowMerges)
+		}
 		return emit(v, code, *jsonOut, stdout, stderr)
 	case "verify-staged":
 		fs := flag.NewFlagSet("verify-staged", flag.ContinueOnError)

@@ -375,7 +375,7 @@ func checkOneWorkflow(repo string, doc *workflowDoc, res *result) {
 		if hasPR {
 			res.reject("WORKFLOW_MERGE_GROUP_HAS_PR_TRIGGER")
 		}
-		if !strings.Contains(joined, "verify-range") || !strings.Contains(joined, "--allow-merge-commits") {
+		if !strings.Contains(joined, "verify-range") || !strings.Contains(joined, "--merge-group") || !strings.Contains(joined, "git rev-list --no-merges") {
 			res.reject("WORKFLOW_MERGE_RANGE_MISSING rail-gate-merge-group.yml")
 		}
 	case "rail-gate-pr.yml":

@@ -576,6 +576,17 @@ func (r *GitRepo) RevListRange(remote, local string) ([]string, error) {
 	return splitLines(out), nil
 }
 
+// RevListRangeNoMerges enumerates every non-merge commit in base..head using
+// git rev-list --no-merges --reverse. GitHub's merge_queue synthetic merge
+// commits are excluded while every queued PR commit is returned.
+func (r *GitRepo) RevListRangeNoMerges(remote, local string) ([]string, error) {
+	out, err := r.runGitOK("rev-list", "--no-merges", "--reverse", "--topo-order", remote+".."+local)
+	if err != nil {
+		return nil, err
+	}
+	return splitLines(out), nil
+}
+
 func (r *GitRepo) RevListNew(local string) ([]string, error) {
 	out, err := r.runGitOK("rev-list", "--reverse", "--topo-order", local, "--not", "--remotes")
 	if err != nil {

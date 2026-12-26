@@ -202,6 +202,10 @@ type CustodianConfig struct {
 	// required to register production secret classes (SPEC-007 §8).
 	ExternalIsolation bool
 	BootTimeClock     bool
+	// AllowPrivateHosts is an explicit development opt-in that permits
+	// loopback and private IP literals or localhost for secret hosts. It is
+	// false by default and never enabled by rail exec.
+	AllowPrivateHosts bool
 }
 
 type LeaseRequest struct {
@@ -247,6 +251,7 @@ type Custodian struct {
 	requireHardware   bool
 	externalIsolation bool
 	bootTimeClock     bool
+	allowPrivateHosts bool
 }
 
 func NewCustodian(cfg CustodianConfig) (*Custodian, *Error) {
@@ -284,6 +289,7 @@ func NewCustodian(cfg CustodianConfig) (*Custodian, *Error) {
 		requireHardware:   cfg.RequireHardwareAttestation,
 		externalIsolation: cfg.ExternalIsolation,
 		bootTimeClock:     cfg.BootTimeClock,
+		allowPrivateHosts: cfg.AllowPrivateHosts,
 	}
 	if cfg.LeaseKey != ([32]byte{}) {
 		c.leaseKey = cfg.LeaseKey
@@ -392,7 +398,7 @@ func (c *Custodian) registerSecretWithClass(id [16]byte, material []byte, header
 	hostCopy := make([]string, 0, len(hosts))
 	seen := make(map[string]struct{}, len(hosts))
 	for _, h := range hosts {
-		if err := validateEgressHost(h); err != nil {
+		if err := validateEgressHostWithMode(h, c.allowPrivateHosts); err != nil {
 			return errCode(ErrCustodianDenied, "secret host invalid")
 		}
 		if _, dup := seen[h]; dup {
@@ -451,7 +457,7 @@ func (c *Custodian) rotateSecret(id [16]byte, material []byte, headerName, prefi
 		hostCopy = make([]string, 0, len(hosts))
 		seen := make(map[string]struct{}, len(hosts))
 		for _, h := range hosts {
-			if err := validateEgressHost(h); err != nil {
+			if err := validateEgressHostWithMode(h, c.allowPrivateHosts); err != nil {
 				return errCode(ErrCustodianDenied, "rotate secret host invalid")
 			}
 			if _, dup := seen[h]; dup {
@@ -759,10 +765,11 @@ func (c *Custodian) UseLease(token []byte, req *EgressRequest, sender EgressSend
 	copy(scratch.Bytes(), rec.buf.data)
 	headerName := rec.headerName
 	prefix := rec.prefix
+	allowPrivate := c.allowPrivateHosts
 	lr.used = true
 	c.mu.Unlock()
 	defer scratch.Zeroize()
-	out, err = jitInject(headerName, prefix, scratch.Bytes(), req, sender)
+	out, err = jitInjectWithMode(headerName, prefix, scratch.Bytes(), req, sender, allowPrivate)
 	return out, err
 }
 
@@ -774,7 +781,7 @@ func (c *Custodian) UseLeaseStream(token []byte, req *StreamEgressRequest, sende
 	if req == nil || sender == nil {
 		return out, errCode(ErrCustodianDenied, "jit stream arguments")
 	}
-	if err := validateStreamRequest(req); err != nil {
+	if err := validateStreamRequestWithMode(req, c.allowPrivateHosts); err != nil {
 		return out, err
 	}
 	c.mu.Lock()

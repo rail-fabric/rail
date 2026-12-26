@@ -4,10 +4,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -47,6 +50,7 @@ type workspaceConfig struct {
 	ResourceID                 uint64            `json:"resource_id,omitempty"`
 	AmountMinor                int64             `json:"amount_minor,omitempty"`
 	ServeAddr                  string            `json:"serve_addr,omitempty"`
+	AllowPrivateHosts          bool              `json:"allow_private_hosts,omitempty"`
 	ServeTools                 []serveToolConfig `json:"serve_tools,omitempty"`
 	ServeTLSCertFile           string            `json:"serve_tls_cert_file,omitempty"`
 	ServeTLSKeyFile            string            `json:"serve_tls_key_file,omitempty"`
@@ -196,14 +200,15 @@ func equalBytes(a, b []byte) bool {
 	return v == 0
 }
 
-// loadCompiledPolicy reads either a canonical binary policy (RAILPOL1) or a
-// TOML/JSON policy source. Diagnostics are returned for source files.
+// loadCompiledPolicy reads either a canonical binary policy (RAILPOL1 or
+// RAILPOL2) or a TOML/JSON policy source. Diagnostics are returned for source
+// files.
 func loadCompiledPolicy(path string) (*core.CompiledPolicy, []byte, []policyfile.Diagnostic, *core.Error) {
 	raw, rerr := readLimited(path, core.PolicyHardCapBytes)
 	if rerr != nil {
 		return nil, nil, nil, rerr
 	}
-	if len(raw) >= 8 && string(raw[:8]) == "RAILPOL1" {
+	if len(raw) >= 8 && (string(raw[:8]) == "RAILPOL1" || string(raw[:8]) == "RAILPOL2") {
 		p, perr := core.ParsePolicy(raw)
 		if perr != nil {
 			return nil, nil, nil, perr
@@ -242,13 +247,31 @@ func opList(mask uint16) string {
 	return "[" + strings.Join(names, ",") + "]"
 }
 
+// policyRuleAt returns rule i for either RAILPOL1 (fixed 64-rule array) or
+// RAILPOL2 (dynamic arena) without indexing past the fixed array.
+func policyRuleAt(p *core.CompiledPolicy, i int) (core.PolicyRule, bool) {
+	if p == nil || i < 0 || i >= p.RuleCount {
+		return core.PolicyRule{}, false
+	}
+	if p.V2 != nil {
+		if i >= len(p.V2.Rules) {
+			return core.PolicyRule{}, false
+		}
+		return p.V2.Rules[i].PolicyRule, true
+	}
+	if i >= core.MaxPolicyRules {
+		return core.PolicyRule{}, false
+	}
+	return p.Rules[i], true
+}
+
 func describeRule(p *core.CompiledPolicy, resourceID uint64) string {
 	if p == nil {
 		return ""
 	}
 	for i := 0; i < p.RuleCount; i++ {
-		r := p.Rules[i]
-		if r.ResourceID != resourceID {
+		r, ok := policyRuleAt(p, i)
+		if !ok || r.ResourceID != resourceID {
 			continue
 		}
 		return fmt.Sprintf("resource_id=%d ops=%s max_amount_minor=%d spend_limit_minor=%d rate_limit=%d escrow_threshold_minor=%d require_escrow=%v",
@@ -258,15 +281,234 @@ func describeRule(p *core.CompiledPolicy, resourceID uint64) string {
 	return fmt.Sprintf("no rule for resource_id=%d (deny by default)", resourceID)
 }
 
-// launchAuthority bundles the ephemeral receipt log, authority, and keys used
-// for one CLI invocation.
+// launchAuthority bundles the durable receipt log, authority, keys, and
+// operation journal used by one CLI invocation. State is reconstructed from
+// .rail/cli.ops and .rail/cli.wal on every invocation.
 type launchAuthority struct {
-	auth      *core.MutationAuthority
-	log       *core.ReceiptLog
-	logPriv   ed25519.PrivateKey
-	mldsaSeed [32]byte
-	hasMldsa  bool
-	approvers map[[16]byte]ed25519.PublicKey
+	auth        *core.MutationAuthority
+	log         *core.ReceiptLog
+	wal         *core.WAL
+	sink        *cliReplaySink
+	logPriv     ed25519.PrivateKey
+	mldsaSeed   [32]byte
+	hasMldsa    bool
+	approvers   map[[16]byte]ed25519.PublicKey
+	opsPath     string
+	opsSize     int64
+	seenIdem    map[[16]byte]uint8
+	usedEscrows map[[16]byte]bool
+	holdSeq     map[[16]byte]uint64
+	nextSeq     uint64
+}
+
+// nextSequence returns the next per-workload envelope sequence. Sequences
+// must strictly increase across CLI invocations for the same workload.
+func (la *launchAuthority) nextSequence() uint64 {
+	if la.nextSeq == 0 {
+		la.nextSeq = 1
+	}
+	return la.nextSeq
+}
+
+func (la *launchAuthority) observeSequence(seq uint64) {
+	if seq >= la.nextSeq {
+		la.nextSeq = seq + 1
+	}
+}
+
+func (la *launchAuthority) Close() {
+	if la != nil && la.wal != nil {
+		_ = la.wal.Close()
+		la.wal = nil
+	}
+}
+
+func (la *launchAuthority) recordSeen(env []byte, resp core.DecisionResponse) {
+	view, code := core.ParseEnvelope(env)
+	if code != core.ReasonOK {
+		return
+	}
+	if resp.Decision() == core.DecisionDeny {
+		return
+	}
+	la.seenIdem[view.IdempotencyKey] = resp.Decision()
+	la.observeSequence(view.Sequence)
+	if view.Opcode == core.OpcodeEscrowRelease {
+		la.usedEscrows[view.IdempotencyKey] = true
+	}
+	if view.Opcode == core.OpcodeAuthorizeMutation {
+		la.holdSeq[view.IdempotencyKey] = view.Sequence
+	}
+}
+
+const (
+	cliOpMagic   = "RAILOP1"
+	cliOpDomain  = "RAIL-CLI-OP-V1"
+	cliOpsMaxLen = 64 << 20
+)
+
+type cliOp struct {
+	kind string
+	data []byte
+}
+
+var errCLIStateMismatch = errors.New("cli state mismatch")
+
+// cliReplaySink compares receipt entries generated during operation replay
+// against the durable WAL records. A missing trailing WAL record is recovered
+// by appending it (crash between op-journal append and WAL append). After
+// replay the sink switches to live WAL appends.
+type cliReplaySink struct {
+	wal       *core.WAL
+	records   []core.WALRecord
+	next      int
+	live      bool
+	mismatch  bool
+	recovered int
+}
+
+func (s *cliReplaySink) Append(b []byte) error {
+	if s.live {
+		return s.wal.Append(b)
+	}
+	if s.next < len(s.records) {
+		if !bytes.Equal(s.records[s.next].Payload, b) {
+			s.mismatch = true
+			return errCLIStateMismatch
+		}
+		s.next++
+		return nil
+	}
+	if err := s.wal.Append(b); err != nil {
+		return err
+	}
+	s.recovered++
+	s.next++
+	return nil
+}
+
+func cliOpHash(kind string, data []byte) [32]byte {
+	h := sha256.New()
+	h.Write([]byte(cliOpDomain))
+	h.Write([]byte(kind))
+	h.Write([]byte(":"))
+	h.Write([]byte(hex.EncodeToString(data)))
+	var out [32]byte
+	h.Sum(out[:0])
+	return out
+}
+
+func appendCLIOp(path, kind string, data []byte) (int64, *core.Error) {
+	if kind != "submit" && kind != "approve" {
+		return 0, errOf(core.ErrInvalidArgument, "unknown cli op")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return 0, errOf("IO_ERROR", "cannot create journal directory")
+	}
+	sum := cliOpHash(kind, data)
+	line := cliOpMagic + " " + kind + " " + hex.EncodeToString(data) + " " + hex.EncodeToString(sum[:]) + "\n"
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return 0, errOf("IO_ERROR", "cannot open cli journal")
+	}
+	if _, werr := f.WriteString(line); werr != nil {
+		_ = f.Close()
+		return 0, errOf("IO_ERROR", "cannot append cli journal")
+	}
+	if serr := f.Sync(); serr != nil {
+		_ = f.Close()
+		return 0, errOf("IO_ERROR", "cannot sync cli journal")
+	}
+	if cerr := f.Close(); cerr != nil {
+		return 0, errOf("IO_ERROR", "cannot close cli journal")
+	}
+	fi, serr := os.Stat(path)
+	if serr != nil {
+		return 0, errOf("IO_ERROR", "cannot stat cli journal")
+	}
+	return fi.Size(), nil
+}
+
+func loadCLIOps(path string) ([]cliOp, int64, *core.Error) {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, errOf("IO_ERROR", "cannot read cli journal")
+	}
+	if len(raw) > cliOpsMaxLen {
+		return nil, 0, errOf(core.ErrResourceExhausted, "cli journal too large")
+	}
+	ops := []cliOp{}
+	validEnd := 0
+	for validEnd < len(raw) {
+		nl := bytes.IndexByte(raw[validEnd:], '\n')
+		if nl < 0 {
+			// Torn trailing write: truncate to the last complete line.
+			if terr := os.Truncate(path, int64(validEnd)); terr != nil {
+				return nil, 0, errOf("IO_ERROR", "cannot truncate torn cli journal")
+			}
+			return ops, int64(validEnd), nil
+		}
+		line := string(raw[validEnd : validEnd+nl])
+		fields := strings.Fields(line)
+		if len(fields) != 4 || fields[0] != cliOpMagic {
+			return nil, 0, errOf("CLI_STATE_CORRUPT", "cli journal line malformed")
+		}
+		kind := fields[1]
+		if kind != "submit" && kind != "approve" {
+			return nil, 0, errOf("CLI_STATE_CORRUPT", "cli journal op invalid")
+		}
+		data, derr := hex.DecodeString(fields[2])
+		if derr != nil {
+			return nil, 0, errOf("CLI_STATE_CORRUPT", "cli journal payload invalid")
+		}
+		want := cliOpHash(kind, data)
+		if !strings.EqualFold(fields[3], hex.EncodeToString(want[:])) {
+			return nil, 0, errOf("CLI_STATE_CORRUPT", "cli journal hash mismatch")
+		}
+		ops = append(ops, cliOp{kind: kind, data: data})
+		validEnd += nl + 1
+	}
+	return ops, int64(validEnd), nil
+}
+
+func (la *launchAuthority) submitNew(env []byte) (core.DecisionResponse, *core.Error) {
+	var zero core.DecisionResponse
+	before := la.opsSize
+	newSize, jerr := appendCLIOp(la.opsPath, "submit", env)
+	if jerr != nil {
+		return zero, jerr
+	}
+	resp, serr := la.auth.Submit(env)
+	if serr != nil {
+		_ = os.Truncate(la.opsPath, before)
+		return resp, serr
+	}
+	if resp.Decision() == core.DecisionDeny {
+		// A denial has no durable effect; drop the journal line so replay does
+		// not depend on a transient denial.
+		if terr := os.Truncate(la.opsPath, before); terr != nil {
+			return resp, errOf("IO_ERROR", "cannot rollback cli journal")
+		}
+		return resp, nil
+	}
+	la.opsSize = newSize
+	la.recordSeen(env, resp)
+	return resp, nil
+}
+
+func (la *launchAuthority) approveNew(approval []byte) *core.Error {
+	if aerr := la.auth.Approve(approval); aerr != nil {
+		return aerr
+	}
+	newSize, jerr := appendCLIOp(la.opsPath, "approve", approval)
+	if jerr != nil {
+		return jerr
+	}
+	la.opsSize = newSize
+	return nil
 }
 
 func ensureSeed32(path string) ([32]byte, *core.Error) {
@@ -308,13 +550,39 @@ func loadSeed32(path string) ([32]byte, bool, *core.Error) {
 }
 
 func setupLaunchAuthority(baseDir string, cfg *workspaceConfig, policy *core.CompiledPolicy, policyBytes []byte) (*launchAuthority, *core.Error) {
-	logKeyPath := filepath.Join(baseDir, ".rail", "log.key")
+	railDir := filepath.Join(baseDir, ".rail")
+	if err := os.MkdirAll(railDir, 0o700); err != nil {
+		return nil, errOf("IO_ERROR", "cannot create .rail directory")
+	}
+	logKeyPath := filepath.Join(railDir, "log.key")
 	logPriv, _, kerr := ensureHexKey(logKeyPath)
 	if kerr != nil {
 		return nil, kerr
 	}
+	walPath := filepath.Join(railDir, "cli.wal")
+	wal, _, werr := core.OpenWAL(walPath, core.WALOptions{})
+	if werr != nil {
+		return nil, werr
+	}
+	cleanupWal := true
+	defer func() {
+		if cleanupWal {
+			_ = wal.Close()
+		}
+	}()
+	records, _, rerr := wal.ReadRecords()
+	if rerr != nil {
+		return nil, rerr
+	}
+	opsPath := filepath.Join(railDir, "cli.ops")
+	ops, opsSize, oerr := loadCLIOps(opsPath)
+	if oerr != nil {
+		return nil, oerr
+	}
+	sink := &cliReplaySink{wal: wal, records: records}
 	rl, lerr := core.NewReceiptLog(core.ReceiptLogConfig{
-		Sink: &core.MemorySink{}, LogSigner: logPriv, Suite: core.DefaultSuitePolicy(),
+		Sink: sink, LogSigner: logPriv, Suite: core.DefaultSuitePolicy(),
+		CheckpointEntries: 1 << 30, MaxBytes: 64 << 20,
 	})
 	if lerr != nil {
 		return nil, lerr
@@ -331,7 +599,7 @@ func setupLaunchAuthority(baseDir string, cfg *workspaceConfig, policy *core.Com
 	}
 	auth, auerr := core.NewMutationAuthority(core.AuthorityConfig{
 		Tick: core.FuncTick(func() uint64 { return launchTick }), Log: rl, Approvers: approvers,
-		MaxIdempotency: 64, MaxEscrows: 64,
+		MaxIdempotency: 4096, MaxEscrows: 4096,
 	})
 	if auerr != nil {
 		return nil, auerr
@@ -339,11 +607,47 @@ func setupLaunchAuthority(baseDir string, cfg *workspaceConfig, policy *core.Com
 	if err := auth.ApplyPolicy(policyBytes, launchTick); err != nil {
 		return nil, err
 	}
-	seed, hasMldsa, serr := loadSeed32(filepath.Join(baseDir, ".rail", "mldsa.key"))
+	seed, hasMldsa, serr := loadSeed32(filepath.Join(railDir, "mldsa.key"))
 	if serr != nil {
 		return nil, serr
 	}
-	return &launchAuthority{auth: auth, log: rl, logPriv: logPriv, mldsaSeed: seed, hasMldsa: hasMldsa, approvers: approvers}, nil
+	la := &launchAuthority{
+		auth: auth, log: rl, wal: wal, sink: sink, logPriv: logPriv,
+		mldsaSeed: seed, hasMldsa: hasMldsa, approvers: approvers,
+		opsPath: opsPath, opsSize: opsSize,
+		seenIdem: map[[16]byte]uint8{}, usedEscrows: map[[16]byte]bool{},
+		holdSeq: map[[16]byte]uint64{}, nextSeq: 1,
+	}
+	for _, op := range ops {
+		switch op.kind {
+		case "submit":
+			view, vcode := core.ParseEnvelope(op.data)
+			if vcode != core.ReasonOK {
+				return nil, errOf("CLI_STATE_CORRUPT", "replay envelope malformed")
+			}
+			resp, serr := auth.Submit(op.data)
+			if serr != nil {
+				return nil, errOf("CLI_STATE_CORRUPT", "replay submit failed: "+serr.Code)
+			}
+			la.recordSeen(op.data, resp)
+			if resp.Decision() != core.DecisionDeny && view.Sequence >= la.nextSeq {
+				la.nextSeq = view.Sequence + 1
+			}
+		case "approve":
+			if aerr := auth.Approve(op.data); aerr != nil {
+				return nil, errOf("CLI_STATE_CORRUPT", "replay approve failed: "+aerr.Code)
+			}
+		}
+		if sink.mismatch {
+			return nil, errOf("CLI_STATE_CORRUPT", "receipt WAL does not match operation journal")
+		}
+	}
+	if sink.next != len(records) {
+		return nil, errOf("CLI_STATE_CORRUPT", "receipt WAL has entries without journal operations")
+	}
+	sink.live = true
+	cleanupWal = false
+	return la, nil
 }
 
 type receiptArtifacts struct {

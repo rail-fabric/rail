@@ -33,6 +33,9 @@ type EgressPipelineConfig struct {
 	Coordinator    *CheckpointCoordinator
 	Tick           TickSource
 	MaxIdempotency int
+	// AllowPrivateHosts is an explicit development opt-in for loopback and
+	// private egress destinations (rail serve --allow-private-hosts).
+	AllowPrivateHosts bool
 	// CrashHook is a deterministic test-only crash-injection hook. Production
 	// callers MUST leave it nil.
 	CrashHook func(step PipelineStep) *Error
@@ -166,6 +169,10 @@ func PipelineRequestBytes(req *PipelineRequest) int {
 }
 
 func validatePipelineRequest(req *PipelineRequest) *Error {
+	return validatePipelineRequestWithMode(req, false)
+}
+
+func validatePipelineRequestWithMode(req *PipelineRequest, allowPrivate bool) *Error {
 	if req == nil {
 		return errCode(ErrInvalidArgument, "nil pipeline request")
 	}
@@ -181,7 +188,7 @@ func validatePipelineRequest(req *PipelineRequest) *Error {
 		return errCode(ErrSecretLeaseInvalid, "pipeline lease token length")
 	}
 	if req.Stream != nil {
-		if err := validateStreamRequest(req.Stream); err != nil {
+		if err := validateStreamRequestWithMode(req.Stream, allowPrivate); err != nil {
 			return err
 		}
 		if req.Stream.WorkloadID != req.WorkloadID || req.Stream.SecretID != req.SecretID ||
@@ -203,7 +210,7 @@ func validatePipelineRequest(req *PipelineRequest) *Error {
 		req.Egress.IdempotencyKey != req.IdempotencyKey || req.Egress.RequestDigest != req.RequestDigest {
 		return errCode(ErrEgressRequestInvalid, "pipeline egress binding mismatch")
 	}
-	if err := validateEgressRequest(req.Egress); err != nil {
+	if err := validateEgressRequestWithMode(req.Egress, allowPrivate); err != nil {
 		return err
 	}
 	return nil
@@ -293,7 +300,7 @@ func (p *EgressPipeline) failLocked(err *Error) {
 // gating, durable WAL append+sync, JIT egress, and in-memory receipt commit.
 func (p *EgressPipeline) Submit(req *PipelineRequest) (PipelineResponse, *Error) {
 	var resp PipelineResponse
-	if err := validatePipelineRequest(req); err != nil {
+	if err := validatePipelineRequestWithMode(req, p.cfg.AllowPrivateHosts); err != nil {
 		return resp, err
 	}
 	if err := bindEnvelope(req); err != nil {
@@ -609,8 +616,14 @@ func (p *EgressPipeline) Close() {
 // SignClearing signs a canonical clearing statement with the receipt log key
 // (and optional ML-DSA-65 key) for request-bound clearing receipts (SPEC-009).
 func (p *EgressPipeline) SignClearing(statement []byte) ([]byte, *Error) {
+	return p.SignClearingWithMode(statement, false)
+}
+
+// SignClearingWithMode signs a clearing statement with the explicit
+// development allow-private host opt-in.
+func (p *EgressPipeline) SignClearingWithMode(statement []byte, allowPrivate bool) ([]byte, *Error) {
 	if p == nil || p.cfg.Log == nil {
 		return nil, errCode(ErrInvalidArgument, "pipeline clearing signer")
 	}
-	return p.cfg.Log.SignClearing(statement)
+	return p.cfg.Log.SignClearingWithMode(statement, allowPrivate)
 }

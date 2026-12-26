@@ -45,3 +45,10 @@ func BenchmarkParseLedgerSmall(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkRangeCommitAction(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = rangeCommitAction(2, i%2 == 0)
+	}
+}

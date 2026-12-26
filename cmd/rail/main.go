@@ -449,19 +449,21 @@ func verifyEntry(args []string) int {
 }
 
 type selftestOutput struct {
-	Substrate          string               `json:"substrate"`
-	Declaration        core.Declaration     `json:"declaration"`
-	Passed             bool                 `json:"passed"`
-	Error              string               `json:"error,omitempty"`
-	DurationTicks      uint64               `json:"duration_ticks"`
-	I1BoundaryVerified bool                 `json:"i1_boundary_verified"`
-	I4Verified         bool                 `json:"i4_verified"`
-	MemoryLocked       bool                 `json:"memory_locked"`
-	ExternalIsolation  bool                 `json:"external_isolation"`
-	RequireI1          bool                 `json:"require_i1"`
-	I1Enforced         bool                 `json:"i1_enforced"`
-	MultiNodeVerified  bool                 `json:"multi_node_verified"`
-	Checks             []core.SelfTestCheck `json:"checks"`
+	Substrate                 string               `json:"substrate"`
+	Declaration               core.Declaration     `json:"declaration"`
+	Passed                    bool                 `json:"passed"`
+	Error                     string               `json:"error,omitempty"`
+	DurationTicks             uint64               `json:"duration_ticks"`
+	I1BoundaryVerified        bool                 `json:"i1_boundary_verified"`
+	I4Verified                bool                 `json:"i4_verified"`
+	MemoryLocked              bool                 `json:"memory_locked"`
+	ExternalIsolation         bool                 `json:"external_isolation"`
+	ExternalIsolationVerified bool                 `json:"external_isolation_verified"`
+	I1SelfDeclared            bool                 `json:"i1_self_declared"`
+	RequireI1                 bool                 `json:"require_i1"`
+	I1Enforced                bool                 `json:"i1_enforced"`
+	MultiNodeVerified         bool                 `json:"multi_node_verified"`
+	Checks                    []core.SelfTestCheck `json:"checks"`
 }
 
 func runSelftest(args []string) int {
@@ -489,11 +491,17 @@ func runSelftest(args []string) int {
 	report, serr := adapter.SelfTest(context.Background(), core.SelfTestConfig{
 		ExternalIsolation: *external, ForceMemoryLockFailure: *forceMemFail, NowTick: 1000,
 	})
+	verifiedIsolation := false
+	if *external {
+		verifiedIsolation, _ = hostiso.ExternalIsolationEvidence(adapter.Name())
+	}
 	out := selftestOutput{
 		Substrate: adapter.Name(), Declaration: adapter.Declaration(), Passed: report.Passed,
 		DurationTicks: report.DurationTicks, I1BoundaryVerified: report.I1BoundaryVerified,
 		I4Verified: report.I4Verified, MemoryLocked: report.MemoryLocked,
-		ExternalIsolation: *external, RequireI1: *requireI1, Checks: report.Checks,
+		ExternalIsolation: *external, ExternalIsolationVerified: verifiedIsolation,
+		I1SelfDeclared: *external && !verifiedIsolation,
+		RequireI1:      *requireI1, Checks: report.Checks,
 	}
 	if *multiNode {
 		mnChecks, mnOK := runMultiNodeSelftest()
@@ -516,7 +524,11 @@ func runSelftest(args []string) int {
 			code = exitVerify
 		}
 	} else if *requireI1 {
-		if err := core.EnforceI1(&report, *external); err != nil {
+		if *external && !verifiedIsolation {
+			out.Passed = false
+			out.Error = core.ErrUnsupportedSubstrate + ": external isolation is self-declared without verifiable substrate evidence"
+			code = exitUnsupported
+		} else if err := core.EnforceI1(&report, *external && verifiedIsolation); err != nil {
 			out.Passed = false
 			out.Error = err.Code + ": " + err.Detail
 			code = exitUnsupported

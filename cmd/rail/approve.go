@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -14,11 +15,17 @@ import (
 	"rail/core"
 )
 
+type pendingEscrowMeta struct {
+	Command   []string `json:"command"`
+	Namespace bool     `json:"namespace"`
+}
+
 func runApprove(args []string) int {
 	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	workspace := fs.String("workspace", ".", "workspace directory")
 	escrowID := fs.String("escrow-id", "", "pending escrow id (32 hex)")
+	noExec := fs.Bool("no-exec", false, "write the approval receipt without executing the held workload")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	if ok, code := parse(fs, args); !ok {
 		return code
@@ -81,6 +88,18 @@ func runApprove(args []string) int {
 		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": escrow id must be 32 hex chars")
 		return exitUsage
 	}
+	var idem [16]byte
+	copy(idem[:], idBytes)
+	la, serr := setupLaunchAuthority(baseDir, cfg, policy, policyBytes)
+	if serr != nil {
+		fmt.Fprintln(os.Stderr, serr.Code+": "+sanitizeTerminal(serr.Detail))
+		return exitVerify
+	}
+	defer la.Close()
+	if la.usedEscrows[idem] {
+		fmt.Fprintln(os.Stderr, "ESCROW_ALREADY_RELEASED: escrow has already been released in this workspace")
+		return exitVerify
+	}
 	envHex, rerr := readLimited(filepath.Join(pendingDir, id+".env"), 20000)
 	if rerr != nil {
 		fmt.Fprintln(os.Stderr, "FILE_NOT_FOUND: pending escrow envelope missing")
@@ -100,6 +119,13 @@ func runApprove(args []string) int {
 		fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending envelope id mismatch")
 		return exitVerify
 	}
+	var pmeta pendingEscrowMeta
+	if metaRaw, merr := readLimited(filepath.Join(pendingDir, id+".json"), 1<<20); merr == nil {
+		if jerr := json.Unmarshal(metaRaw, &pmeta); jerr != nil {
+			fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending metadata malformed")
+			return exitVerify
+		}
+	}
 	apprPriv, apprID, aerr := loadApprover(baseDir, cfg)
 	if aerr != nil {
 		fmt.Fprintln(os.Stderr, aerr.Code+": "+sanitizeTerminal(aerr.Detail))
@@ -107,11 +133,6 @@ func runApprove(args []string) int {
 	}
 	if apprPriv == nil {
 		fmt.Fprintln(os.Stderr, core.ErrApprovalInvalid+": approver key missing")
-		return exitVerify
-	}
-	la, serr := setupLaunchAuthority(baseDir, cfg, policy, policyBytes)
-	if serr != nil {
-		fmt.Fprintln(os.Stderr, serr.Code+": "+sanitizeTerminal(serr.Detail))
 		return exitVerify
 	}
 	resp, subErr := la.auth.Submit(envBytes)
@@ -141,7 +162,7 @@ func runApprove(args []string) int {
 		return exitVerify
 	}
 	apprRaw := core.EncodeApproval(appr)
-	if err := la.auth.Approve(apprRaw[:]); err != nil {
+	if err := la.approveNew(apprRaw[:]); err != nil {
 		printGuidance(guidance{
 			title: "escrow approval failed", reasonCode: uint16(core.ReasonCodeOf(err)), reason: core.ReasonName(core.ReasonCodeOf(err)),
 			resourceID: fmt.Sprintf("%d", view.ResourceID), policyRule: describeRule(policy, view.ResourceID),
@@ -149,13 +170,13 @@ func runApprove(args []string) int {
 		})
 		return exitVerify
 	}
-	relEnv, berr := core.BuildEnvelope(core.OpcodeEscrowRelease, 0, policy.PolicyEpoch, resp.FencingToken(), 2,
+	relEnv, berr := core.BuildEnvelope(core.OpcodeEscrowRelease, 0, policy.PolicyEpoch, resp.FencingToken(), la.nextSequence(),
 		view.AmountMinor, view.WorkloadID, view.ResourceID, view.IdempotencyKey, view.Payload)
 	if berr != nil {
 		fmt.Fprintln(os.Stderr, berr.Code+": "+sanitizeTerminal(berr.Detail))
 		return exitVerify
 	}
-	relResp, relErr := la.auth.Submit(relEnv)
+	relResp, relErr := la.submitNew(relEnv)
 	if relErr != nil || relResp.Decision() != core.DecisionAllow {
 		code := relResp.Reason()
 		if relErr != nil {
@@ -184,11 +205,26 @@ func runApprove(args []string) int {
 	}
 	_ = os.Remove(filepath.Join(pendingDir, id+".env"))
 	_ = os.Remove(filepath.Join(pendingDir, id+".json"))
+
+	executed := false
+	childExit := exitOK
+	if !*noExec && len(pmeta.Command) > 0 {
+		executed = true
+		stdout := os.Stdout
+		if *jsonOut {
+			// Keep stdout as a single JSON document; child diagnostics go to stderr.
+			stdout = os.Stderr
+		}
+		childExit = runChildWorkload(baseDir, cfg, hex.EncodeToString(view.WorkloadID[:]), pmeta.Command, false, false, pmeta.Namespace, stdout, nil)
+	}
 	if *jsonOut {
 		emitJSON(map[string]any{
 			"approved": true, "decision": "ALLOW", "escrow_id": id, "sequence": relResp.ReceiptSeq(),
-			"receipt": artifacts,
+			"receipt": artifacts, "executed": executed, "child_exit_code": childExit,
 		})
+		if childExit != exitOK {
+			return childExit
+		}
 		return exitOK
 	}
 	printPrettyHeader("RAIL ESCROW APPROVED")
@@ -198,5 +234,11 @@ func runApprove(args []string) int {
 	printPrettyKV("receipt", artifacts.ReceiptFile)
 	printPrettyKV("entry", artifacts.EntryFile)
 	printPrettyKV("next", artifacts.VerifyCommand)
+	if executed {
+		printPrettyKV("executed", "true")
+	}
+	if childExit != exitOK {
+		return childExit
+	}
 	return exitOK
 }

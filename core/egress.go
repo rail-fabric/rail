@@ -256,7 +256,35 @@ func validateResponseHeaders(headers []EgressHeader) *Error {
 	return nil
 }
 
-func validateEgressRequest(req *EgressRequest) *Error {
+// validateEgressHostWithMode applies strict egress host validation by
+// default. When allowPrivate is true (an explicit development opt-in such as
+// `rail serve --allow-private-hosts`), loopback and RFC 1918/ULA literals and
+// the localhost name are also accepted; link-local, metadata, unspecified, and
+// multicast destinations remain denied.
+func validateEgressHostWithMode(host string, allowPrivate bool) *Error {
+	if !allowPrivate {
+		return validateEgressHost(host)
+	}
+	if len(host) == 0 || len(host) > EgressMaxHostLen {
+		return errCode(ErrEgressRequestInvalid, "host length")
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		if !ip.IsValid() || ip.Zone() != "" {
+			return errCode(ErrEgressHostDenied, "host ip literal")
+		}
+		if ip.IsLoopback() || ip.IsPrivate() {
+			return nil
+		}
+		return errCode(ErrEgressHostDenied, "host ip literal")
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return nil
+	}
+	return validateEgressHost(host)
+}
+
+func validateEgressRequestWithMode(req *EgressRequest, allowPrivate bool) *Error {
 	if req == nil {
 		return errCode(ErrEgressRequestInvalid, "nil request")
 	}
@@ -272,7 +300,7 @@ func validateEgressRequest(req *EgressRequest) *Error {
 	if isZero16(req.WorkloadID) || isZero16(req.SecretID) || isZero16(req.IdempotencyKey) || isZero32(req.RequestDigest) {
 		return errCode(ErrEgressRequestInvalid, "request identifiers")
 	}
-	if err := validateEgressHost(req.Host); err != nil {
+	if err := validateEgressHostWithMode(req.Host, allowPrivate); err != nil {
 		return err
 	}
 	if !validPath(req.Path) {
@@ -292,6 +320,10 @@ func validateEgressRequest(req *EgressRequest) *Error {
 		return errCode(ErrEgressRequestInvalid, "request too large")
 	}
 	return nil
+}
+
+func validateEgressRequest(req *EgressRequest) *Error {
+	return validateEgressRequestWithMode(req, false)
 }
 
 func EncodeEgressRequest(req *EgressRequest) ([]byte, *Error) {
@@ -545,11 +577,15 @@ func redactBytes(data []byte, needles [][]byte) []byte {
 // header inside a locked scratch buffer, calls the sender, refuses redirects,
 // drops sensitive/hop-by-hop response headers, and redacts any echoed secret.
 func jitInject(headerName, prefix string, secret []byte, req *EgressRequest, sender EgressSender) (EgressResult, *Error) {
+	return jitInjectWithMode(headerName, prefix, secret, req, sender, false)
+}
+
+func jitInjectWithMode(headerName, prefix string, secret []byte, req *EgressRequest, sender EgressSender, allowPrivate bool) (EgressResult, *Error) {
 	var out EgressResult
 	if req == nil || sender == nil || len(secret) == 0 || !validSecretHeaderName(headerName) || !validSecretPrefix(prefix) {
 		return out, errCode(ErrCustodianDenied, "jit arguments")
 	}
-	if err := validateEgressRequest(req); err != nil {
+	if err := validateEgressRequestWithMode(req, allowPrivate); err != nil {
 		return out, err
 	}
 	credBuf, lerr := AllocLockedBuffer(len(prefix) + len(secret))
