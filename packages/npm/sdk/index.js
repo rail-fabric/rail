@@ -2362,7 +2362,14 @@ export function canonicalClearingHeadersDigest(headers, credentialHeader = 'auth
     const name = String(rawName).trim().toLowerCase();
     if (!name) continue;
     if (name === cred || name.startsWith('rail-') || CLEARING_EXCLUDED_HEADERS.has(name)) continue;
-    const value = String(rawValue).replace(/^[ \t]+|[ \t]+$/g, '');
+    // Linear-time trim of leading/trailing SP and HTAB (CodeQL js/polynomial-redos):
+    // no alternation and no backtracking.
+    const rawText = String(rawValue);
+    let vStart = 0;
+    let vEnd = rawText.length;
+    while (vStart < vEnd && (rawText.charCodeAt(vStart) === 0x20 || rawText.charCodeAt(vStart) === 0x09)) vStart++;
+    while (vEnd > vStart && (rawText.charCodeAt(vEnd - 1) === 0x20 || rawText.charCodeAt(vEnd - 1) === 0x09)) vEnd--;
+    const value = rawText.slice(vStart, vEnd);
     if (!name || name.length > 64 || value.length > 1024) throw err('INVALID_ARGUMENT', 'clearing header bounds');
     if (!/^[!#$%&'*+\-.^_`|~0-9a-z]+$/.test(name)) throw err('INVALID_ARGUMENT', 'clearing header name');
     for (let i = 0; i < value.length; i++) {

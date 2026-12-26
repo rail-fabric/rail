@@ -1,6 +1,19 @@
 # Rail
 
 [![Rail CI](https://github.com/rail-fabric/rail/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rail-fabric/rail/actions/workflows/ci.yml)
+[![GitHub](https://img.shields.io/badge/GitHub-rail--fabric%2Frail-181717?logo=github)](https://github.com/rail-fabric/rail)
+[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](https://github.com/rail-fabric/rail/blob/main/LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/rail-fabric/rail/blob/main/LICENSE-APACHE-2.0)
+
+[![crates.io rail-wire](https://img.shields.io/crates/v/rail-wire.svg?label=crates.io%20rail-wire)](https://crates.io/crates/rail-wire)
+[![crates.io rail-verify](https://img.shields.io/crates/v/rail-verify.svg?label=crates.io%20rail-verify)](https://crates.io/crates/rail-verify)
+[![crates.io rail-sdk](https://img.shields.io/crates/v/rail-sdk.svg?label=crates.io%20rail-sdk)](https://crates.io/crates/rail-sdk)
+[![npm @rail-fabric/rail-wire](https://img.shields.io/npm/v/@rail-fabric/rail-wire.svg?label=npm%20rail-wire)](https://www.npmjs.com/package/@rail-fabric/rail-wire)
+[![npm @rail-fabric/sdk](https://img.shields.io/npm/v/@rail-fabric/sdk.svg?label=npm%20sdk)](https://www.npmjs.com/package/@rail-fabric/sdk)
+
+[![docs.rs rail-wire](https://img.shields.io/docsrs/rail-wire?label=docs.rs%20rail-wire)](https://docs.rs/rail-wire)
+[![docs.rs rail-verify](https://img.shields.io/docsrs/rail-verify?label=docs.rs%20rail-verify)](https://docs.rs/rail-verify)
+[![docs.rs rail-sdk](https://img.shields.io/docsrs/rail-sdk?label=docs.rs%20rail-sdk)](https://docs.rs/rail-sdk)
 
 **Deterministic secretless execution and cryptographic clearing for autonomous agents.**
 

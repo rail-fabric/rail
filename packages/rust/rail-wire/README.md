@@ -1,8 +1,15 @@
 # rail-wire
 
+[![crates.io](https://img.shields.io/crates/v/rail-wire.svg?label=crates.io)](https://crates.io/crates/rail-wire)
+[![docs.rs](https://img.shields.io/docsrs/rail-wire?label=docs.rs)](https://docs.rs/rail-wire)
+[![GitHub](https://img.shields.io/badge/GitHub-rail--fabric%2Frail-181717?logo=github)](https://github.com/rail-fabric/rail)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/rail-fabric/rail/blob/main/LICENSE-APACHE-2.0)
+
+Part of the [Rail](https://github.com/rail-fabric/rail) ecosystem: [GitHub](https://github.com/rail-fabric/rail) · crates.io [rail-wire](https://crates.io/crates/rail-wire), [rail-verify](https://crates.io/crates/rail-verify), [rail-sdk](https://crates.io/crates/rail-sdk) ([docs.rs rail-wire](https://docs.rs/rail-wire), [rail-verify](https://docs.rs/rail-verify), [rail-sdk](https://docs.rs/rail-sdk)) · npm [@rail-fabric/rail-wire](https://www.npmjs.com/package/@rail-fabric/rail-wire), [@rail-fabric/sdk](https://www.npmjs.com/package/@rail-fabric/sdk) · licenses [AGPL-3.0-only](https://github.com/rail-fabric/rail/blob/main/LICENSE) (core) and [Apache-2.0](https://github.com/rail-fabric/rail/blob/main/LICENSE-APACHE-2.0) (packages).
+
 Apache-2.0 wire-format library implementing the SPEC-003 durable receipt WAL
 frame layout and the SPEC-007 RAILPOL2 compiled-policy arena for Rust
-ecosystems.
+ecosystems. It has one cryptographic dependency (`sha2`).
 
 ```rust
 use rail_wire::{decode_wal_frame, encode_wal_frame};

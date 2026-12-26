@@ -1,7 +1,15 @@
 # rail-sdk
 
-Apache-2.0 zero-dependency Rust SDK for Rail (SPEC-005, SPEC-006). It vendors
-the `rail-verify` 0.1.1 modules verbatim (deterministic ActionEnvelope
+[![crates.io](https://img.shields.io/crates/v/rail-sdk.svg?label=crates.io)](https://crates.io/crates/rail-sdk)
+[![docs.rs](https://img.shields.io/docsrs/rail-sdk?label=docs.rs)](https://docs.rs/rail-sdk)
+[![GitHub](https://img.shields.io/badge/GitHub-rail--fabric%2Frail-181717?logo=github)](https://github.com/rail-fabric/rail)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/rail-fabric/rail/blob/main/LICENSE-APACHE-2.0)
+
+Part of the [Rail](https://github.com/rail-fabric/rail) ecosystem: [GitHub](https://github.com/rail-fabric/rail) · crates.io [rail-wire](https://crates.io/crates/rail-wire), [rail-verify](https://crates.io/crates/rail-verify), [rail-sdk](https://crates.io/crates/rail-sdk) ([docs.rs rail-wire](https://docs.rs/rail-wire), [rail-verify](https://docs.rs/rail-verify), [rail-sdk](https://docs.rs/rail-sdk)) · npm [@rail-fabric/rail-wire](https://www.npmjs.com/package/@rail-fabric/rail-wire), [@rail-fabric/sdk](https://www.npmjs.com/package/@rail-fabric/sdk) · licenses [AGPL-3.0-only](https://github.com/rail-fabric/rail/blob/main/LICENSE) (core) and [Apache-2.0](https://github.com/rail-fabric/rail/blob/main/LICENSE-APACHE-2.0) (packages).
+
+Apache-2.0 Rust SDK for Rail (SPEC-005, SPEC-006) with three minimal
+cryptographic dependencies (`sha2`, `ed25519-dalek`, `ml-dsa`). It vendors the
+`rail-verify` 0.1.1 modules verbatim (deterministic ActionEnvelope
 construction, canonical receipt-entry CBOR, RFC 9162 Merkle proofs, RFC 9942
 COSE receipt and checkpoint verification, SHA-256/SHA-512/Ed25519) and adds
 RAILJIT1/RAILRSP1 egress codecs, a RAILCIP1 custodian IPC client, canonical
