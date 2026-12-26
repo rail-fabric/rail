@@ -114,6 +114,16 @@ func ByName(name string, externalIsolation bool) (Adapter, *core.Error) {
 	}
 }
 
+// ExternalIsolationEvidence reports whether the named substrate provides
+// verifiable hardware or sandbox evidence for an external isolation boundary.
+// The local unix/vsock adapters cannot prove a separate trust domain, so this
+// returns false and callers must report a self-declared override as
+// unverified rather than i1_enforced. Future TEE providers can extend this
+// function with attestation-backed checks.
+func ExternalIsolationEvidence(name string) (bool, string) {
+	return false, "no verifiable hardware or sandbox isolation evidence for substrate " + name
+}
+
 func errCode(code, detail string) *core.Error {
 	return &core.Error{Code: code, Detail: detail}
 }

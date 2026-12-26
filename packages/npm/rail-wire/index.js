@@ -107,3 +107,22 @@ export function decodeWalFrame(frame, expectedSequence, expectedPrev) {
     frameHash: Buffer.from(want),
   };
 }
+
+export {
+  POLICY2_HEADER_SIZE,
+  POLICY2_INDEX_SIZE,
+  POLICY2_RULE_SIZE,
+  POLICY2_MAX_RULES,
+  POLICY2_MAX_PATH_BYTES,
+  POLICY2_HARD_CAP_BYTES,
+  POLICY2_MAX_LEASE_TTL,
+  POLICY2_DEFAULT_LEASE_TTL,
+  POLICY2_MAX_ESCROW,
+  POLICY2_DEFAULT_MAX_ESCROW,
+  POLICY2_MAX_STREAM_BODY,
+  POLICY2_RULE_FLAG_REQUIRE_ESCROW,
+  policy2Hash,
+  encodePolicy2,
+  decodePolicy2,
+  lookupPolicy2Rule,
+} from './policy2.js';

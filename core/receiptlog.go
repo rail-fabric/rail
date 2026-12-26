@@ -654,11 +654,17 @@ func (l *ReceiptLog) FindEntry(idem [16]byte, actionDigest [32]byte, fencingToke
 // optional ML-DSA-65 key, producing a single Ed25519 COSE_Sign1 or a tag-399
 // hybrid clearing receipt (SPEC-009).
 func (l *ReceiptLog) SignClearing(statement []byte) ([]byte, *Error) {
+	return l.SignClearingWithMode(statement, false)
+}
+
+// SignClearingWithMode signs a clearing statement with the explicit
+// development allow-private host opt-in.
+func (l *ReceiptLog) SignClearingWithMode(statement []byte, allowPrivate bool) ([]byte, *Error) {
 	l.mu.Lock()
 	ed := l.cfg.LogSigner
 	ml := l.cfg.MLDSASigner
 	l.mu.Unlock()
-	return BuildClearingReceipt(statement, ed, ml)
+	return BuildClearingReceiptWithMode(statement, ed, ml, allowPrivate)
 }
 
 // LogPublicKey returns a copy of the receipt log Ed25519 public key.

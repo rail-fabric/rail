@@ -35,6 +35,9 @@ type ProxyConfig struct {
 	PathPrefix   string
 	MaxBodyBytes int
 	TLSConfig    *tls.Config
+	// AllowPrivateHosts is an explicit development opt-in for loopback and
+	// private proxy destinations (rail serve --allow-private-hosts).
+	AllowPrivateHosts bool
 }
 
 // ProxyHandler is an http.Handler implementing the Rail forward proxy.
@@ -68,7 +71,7 @@ func NewProxyHandler(cfg ProxyConfig) (*ProxyHandler, *Error) {
 			return nil, errCode(ErrInvalidArgument, "proxy allowed host")
 		}
 		if host != "*" {
-			if verr := validateEgressHost(host); verr != nil {
+			if verr := validateEgressHostWithMode(host, cfg.AllowPrivateHosts); verr != nil {
 				return nil, errCode(ErrInvalidArgument, "proxy allowed host")
 			}
 		}

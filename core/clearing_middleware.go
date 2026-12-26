@@ -49,6 +49,10 @@ type ClearingMiddlewareConfig struct {
 	Now func() time.Time
 	// OnDeny optionally overrides the default JSON denial response.
 	OnDeny func(http.ResponseWriter, *http.Request, *Error)
+	// AllowPrivateHosts permits loopback and private IP literal hosts in
+	// clearing statements for local development middleware tests. False by
+	// default.
+	AllowPrivateHosts bool
 }
 
 type replayEntry struct {
@@ -351,7 +355,7 @@ func (m *ClearingVerifier) verifyRequest(r *http.Request, body []byte) (*Clearin
 	if rerr != nil {
 		return nil, [32]byte{}, rerr
 	}
-	stmt, _, verr := VerifyClearingReceipt(receipt, trust.LogPub, trust.MLDSAPub, policy)
+	stmt, _, verr := VerifyClearingReceiptWithMode(receipt, trust.LogPub, trust.MLDSAPub, policy, m.cfg.AllowPrivateHosts)
 	if verr != nil {
 		return nil, [32]byte{}, verr
 	}
@@ -385,7 +389,7 @@ func (m *ClearingVerifier) verifyRequest(r *http.Request, body []byte) (*Clearin
 	if hd != stmt.HeadersDigest {
 		return nil, [32]byte{}, errCode(ErrClearingDenied, "clearing headers mismatch")
 	}
-	binding, berr := CanonicalRequestBindingDigest(stmt.Method, stmt.Scheme, stmt.Host, stmt.Port, stmt.Path, hd, bodyDigest, stmt.BodyLen)
+	binding, berr := CanonicalRequestBindingDigestWithMode(stmt.Method, stmt.Scheme, stmt.Host, stmt.Port, stmt.Path, hd, bodyDigest, stmt.BodyLen, m.cfg.AllowPrivateHosts)
 	if berr != nil {
 		return nil, [32]byte{}, berr
 	}

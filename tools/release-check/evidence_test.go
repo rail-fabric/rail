@@ -334,7 +334,7 @@ func TestMetadataWarningDetection(t *testing.T) {
 		out  string
 		want bool
 	}{
-		{"Packaging rail-wire v0.1.0\n", false},
+		{"Packaging rail-wire v0.1.1\n", false},
 		{"warning: manifest has no description, license or repository\n", true},
 		{"warning: missing description\n", true},
 		{"warning: unused manifest key: foo\n", false},

@@ -346,8 +346,15 @@ func TestMCPGatewayHeaderAndBodyRejections(t *testing.T) {
 		if resp.Result != nil {
 			t.Fatalf("%s: unexpected result", c.name)
 		}
-		if string(resp.ID) != "null" {
-			t.Fatalf("%s: error id %s", c.name, resp.ID)
+		wantID := "null"
+		switch c.name {
+		case "session_header", "protocol_version", "missing_method_header", "wrong_method_header",
+			"missing_name_header", "name_header_mismatch", "unknown_tool", "wrong_jsonrpc",
+			"body_method_mismatch", "params_array", "arguments_array":
+			wantID = "1"
+		}
+		if string(resp.ID) != wantID {
+			t.Fatalf("%s: error id %s want %s", c.name, resp.ID, wantID)
 		}
 	}
 	if env.pipe.sender.Calls() != 0 {

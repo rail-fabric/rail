@@ -70,7 +70,7 @@ func validateCrateFileList(crateFiles []string) []string {
 
 func validateNpmFileList(files []string) []string {
 	reasons := []string{}
-	allowed := map[string]bool{"package.json": true, "index.js": true, "index.d.ts": true, "mldsa65.js": true, "agent.js": true, "agent.d.ts": true, "clearing.js": true, "clearing.d.ts": true, "LICENSE": true, "NOTICE": true, "README.md": true}
+	allowed := map[string]bool{"package.json": true, "index.js": true, "index.d.ts": true, "policy2.js": true, "policy2.d.ts": true, "mldsa65.js": true, "agent.js": true, "agent.d.ts": true, "clearing.js": true, "clearing.d.ts": true, "LICENSE": true, "NOTICE": true, "README.md": true}
 	required := map[string]bool{"package.json": false, "index.js": false, "index.d.ts": false, "LICENSE": false, "NOTICE": false, "README.md": false}
 	for _, f := range files {
 		f = strings.ReplaceAll(f, "\\", "/")
@@ -136,7 +136,7 @@ func checkPackage(repo string, allowDirty bool) *result {
 	}
 
 	// npm packages: @rail-fabric/rail-wire (existing) and @rail-fabric/sdk (SPEC-005).
-	railWireSmoke := `import { encodeWalFrame, decodeWalFrame } from '@rail-fabric/rail-wire';
+	railWireSmoke := `import { encodeWalFrame, decodeWalFrame, encodePolicy2, decodePolicy2, lookupPolicy2Rule, policy2Hash } from '@rail-fabric/rail-wire';
 const prev = new Uint8Array(32);
 const payload = new TextEncoder().encode('rail-smoke');
 const frame = encodeWalFrame(1, prev, payload);
@@ -147,6 +147,10 @@ bad[70] ^= 1;
 let rejected = false;
 try { decodeWalFrame(bad, 1, prev); } catch { rejected = true; }
 if (!rejected) throw new Error('tamper accepted');
+const policy = encodePolicy2({ policyEpoch: 1n, authorityEpoch: 1n, rules: [{ resourceId: 1, allowedOps: 7, maxAmountMinor: 1000, pathPrefix: '/v1/echo' }] });
+const decodedPolicy = decodePolicy2(policy);
+if (lookupPolicy2Rule(decodedPolicy, 1).pathPrefix !== '/v1/echo') throw new Error('policy2 roundtrip');
+if (policy2Hash(policy).length !== 32) throw new Error('policy2 hash');
 `
 	sdkSmoke := `import { buildEnvelope, parseEnvelope, encodeCustodianFrame, decodeCustodianFrame, canonicalRequestBindingDigest, canonicalClearingHeadersDigest } from '@rail-fabric/sdk';
 const env = buildEnvelope(1, 0, 1n, 0n, 2n, 600n, new Uint8Array(16).fill(0x11), 7n, new Uint8Array(16).fill(0x22), new TextEncoder().encode('effect'));

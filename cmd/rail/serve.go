@@ -513,7 +513,10 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 	if len(secret) == 0 {
 		return nil, serveErr(core.ErrCustodianDenied, "serve secret is empty")
 	}
-	cust, cerr := core.NewCustodian(core.CustodianConfig{RequireHardwareAttestation: cfg.RequireHardwareAttestation})
+	cust, cerr := core.NewCustodian(core.CustodianConfig{
+		RequireHardwareAttestation: cfg.RequireHardwareAttestation,
+		AllowPrivateHosts:          cfg.AllowPrivateHosts,
+	})
 	if cerr != nil {
 		return nil, cerr
 	}
@@ -599,6 +602,7 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 	}
 	pipeline, _, pipeErr := core.OpenEgressPipeline(core.EgressPipelineConfig{
 		Log: receiptLog, WAL: wal, Injector: cust, Sender: sender, StreamSender: streamSender, Tick: core.BootClock{},
+		AllowPrivateHosts: cfg.AllowPrivateHosts,
 	})
 	if pipeErr != nil {
 		return nil, pipeErr
@@ -624,7 +628,7 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 		WorkloadID: workload, FencingToken: 1, PolicyEpoch: 1, AuthorityEpoch: 1,
 		Tick: core.BootClock{}, Policy: snap,
 		CredentialHeader: credentialHeader, EscrowApprover: escrowApprover,
-		OnClearing: rt.recordClearing,
+		OnClearing: rt.recordClearing, AllowPrivateHosts: cfg.AllowPrivateHosts,
 	}
 	bindings := make([]core.MCPToolBinding, 0, len(cfg.ServeTools))
 	for _, t := range cfg.ServeTools {
@@ -652,7 +656,9 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 			Method: em, Path: t.Path, SecretID: secretID, IdempotencyClass: class, ArgumentsSchema: schema,
 		})
 	}
-	gateway, gerr := core.NewMCPGateway(core.MCPGatewayConfig{Agent: agentCfg, Tools: bindings})
+	gateway, gerr := core.NewMCPGateway(core.MCPGatewayConfig{
+		Agent: agentCfg, Tools: bindings, AllowPrivateHosts: cfg.AllowPrivateHosts,
+	})
 	if gerr != nil {
 		return nil, gerr
 	}
@@ -674,6 +680,7 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 	proxy, perr2 := core.NewProxyHandler(core.ProxyConfig{
 		Agent: agentCfg, AllowedHosts: cfg.Hosts, SecretID: secretID, ResourceID: resourceID,
 		PathPrefix: cfg.PathPrefix, MaxBodyBytes: cfg.MaxBodyBytes, TLSConfig: tlsCfg,
+		AllowPrivateHosts: cfg.AllowPrivateHosts,
 	})
 	if perr2 != nil {
 		return nil, perr2
@@ -893,12 +900,13 @@ func serve(ctx context.Context, args []string) int {
 	fs.SetOutput(os.Stderr)
 	cfgPath := fs.String("config", "", "serve config JSON (default rail.workspace.json when present)")
 	listenFlag := fs.String("listen", "", "listen address (overrides serve_addr)")
+	allowPrivate := fs.Bool("allow-private-hosts", false, "allow loopback and private upstream hosts for local development")
 	jsonOut := fs.Bool("json", false, "emit JSON startup diagnostics")
 	if ok, code := parse(fs, args); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "USAGE: serve [--config F] [--listen ADDR] [--json]")
+		fmt.Fprintln(os.Stderr, "USAGE: serve [--config F] [--listen ADDR] [--allow-private-hosts] [--json]")
 		return exitUsage
 	}
 	configPath := *cfgPath
@@ -908,7 +916,7 @@ func serve(ctx context.Context, args []string) int {
 		}
 	}
 	if configPath == "" {
-		fmt.Fprintln(os.Stderr, "USAGE: serve [--config F] [--listen ADDR] [--json]")
+		fmt.Fprintln(os.Stderr, "USAGE: serve [--config F] [--listen ADDR] [--allow-private-hosts] [--json]")
 		return exitUsage
 	}
 	cfg, cerr := loadWorkspaceConfig(configPath)
@@ -917,6 +925,9 @@ func serve(ctx context.Context, args []string) int {
 		return exitUsage
 	}
 	baseDir := filepath.Dir(configPath)
+	if *allowPrivate {
+		cfg.AllowPrivateHosts = true
+	}
 	addr := strings.TrimSpace(*listenFlag)
 	if addr == "" {
 		addr = strings.TrimSpace(cfg.ServeAddr)
@@ -937,7 +948,23 @@ func serve(ctx context.Context, args []string) int {
 			return exitUsage
 		}
 	}
-	sender, terr := transport.New(transport.Config{RootCAs: roots})
+	ports := []uint16{443}
+	if cfg.AllowPrivateHosts {
+		seenPort := map[uint16]bool{443: true}
+		for _, t := range cfg.ServeTools {
+			p := t.Port
+			if p == 0 {
+				p = 443
+			}
+			if !seenPort[p] {
+				seenPort[p] = true
+				ports = append(ports, p)
+			}
+		}
+	}
+	sender, terr := transport.New(transport.Config{
+		RootCAs: roots, AllowPrivateHosts: cfg.AllowPrivateHosts, AllowPorts: ports,
+	})
 	if terr != nil {
 		fmt.Fprintln(os.Stderr, sanitizeTerminal(terr.Error()))
 		return exitUsage

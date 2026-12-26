@@ -117,7 +117,7 @@ func policyCheck(args []string) int {
 	}
 	kind := "binary"
 	policyBytes := raw
-	if !(len(raw) >= 8 && string(raw[:8]) == "RAILPOL1") {
+	if !(len(raw) >= 8 && (string(raw[:8]) == "RAILPOL1" || string(raw[:8]) == "RAILPOL2")) {
 		kind = "source"
 		res := policyfile.CompileAuto(filepath.Base(*file), raw)
 		if len(res.Diagnostics) > 0 {
@@ -181,6 +181,27 @@ type explainRule struct {
 	RateLimit            uint64 `json:"rate_limit"`
 	EscrowThresholdMinor int64  `json:"escrow_threshold_minor"`
 	RequireEscrow        bool   `json:"require_escrow"`
+	AllowedMethods       uint32 `json:"allowed_methods,omitempty"`
+	MaxBodyBytes         uint32 `json:"max_body_bytes,omitempty"`
+	PathPrefix           string `json:"path_prefix,omitempty"`
+}
+
+func explainRuleAt(p *core.CompiledPolicy, i int, labels map[uint64]string) (explainRule, bool) {
+	r, ok := policyRuleAt(p, i)
+	if !ok {
+		return explainRule{}, false
+	}
+	out := explainRule{
+		ResourceID: r.ResourceID, Label: labels[r.ResourceID], AllowedOps: r.AllowedOps,
+		MaxAmountMinor: r.MaxAmountMinor, SpendLimitMinor: r.SpendLimitMinor, RateLimit: r.RateLimit,
+		EscrowThresholdMinor: r.EscrowThresholdMinor, RequireEscrow: r.Flags&core.PolicyRuleFlagRequireEscrow != 0,
+	}
+	if p.V2 != nil && i < len(p.V2.Rules) {
+		out.AllowedMethods = p.V2.Rules[i].AllowedMethods
+		out.MaxBodyBytes = p.V2.Rules[i].MaxBodyBytes
+		out.PathPrefix = p.V2.Rules[i].PathPrefix
+	}
+	return out, true
 }
 
 type explainOutput struct {
@@ -271,12 +292,9 @@ func policyExplain(args []string) int {
 		if *jsonOut {
 			rules := make([]explainRule, 0, p.RuleCount)
 			for i := 0; i < p.RuleCount; i++ {
-				r := p.Rules[i]
-				rules = append(rules, explainRule{
-					ResourceID: r.ResourceID, Label: labels[r.ResourceID], AllowedOps: r.AllowedOps,
-					MaxAmountMinor: r.MaxAmountMinor, SpendLimitMinor: r.SpendLimitMinor, RateLimit: r.RateLimit,
-					EscrowThresholdMinor: r.EscrowThresholdMinor, RequireEscrow: r.Flags&core.PolicyRuleFlagRequireEscrow != 0,
-				})
+				if r, ok := explainRuleAt(p, i, labels); ok {
+					rules = append(rules, r)
+				}
 			}
 			emitJSON(map[string]any{
 				"policy_hash": hashHex, "policy_epoch": p.PolicyEpoch, "authority_epoch": p.AuthorityEpoch,
@@ -295,7 +313,10 @@ func policyExplain(args []string) int {
 		printPrettyKV("default_allowed_ops", opList(p.DefaultAllowedOps))
 		printPrettyKV("rule_count", fmt.Sprintf("%d", p.RuleCount))
 		for i := 0; i < p.RuleCount; i++ {
-			r := p.Rules[i]
+			r, ok := policyRuleAt(p, i)
+			if !ok {
+				continue
+			}
 			line := describeRule(p, r.ResourceID)
 			if lbl := labels[r.ResourceID]; lbl != "" {
 				line += " label=" + lbl
@@ -340,12 +361,14 @@ func policyExplain(args []string) int {
 	}
 	var matched *explainRule
 	for i := 0; i < p.RuleCount; i++ {
-		r := p.Rules[i]
+		r, ok := policyRuleAt(p, i)
+		if !ok {
+			continue
+		}
 		if r.ResourceID == *resource {
-			matched = &explainRule{
-				ResourceID: r.ResourceID, Label: labels[r.ResourceID], AllowedOps: r.AllowedOps,
-				MaxAmountMinor: r.MaxAmountMinor, SpendLimitMinor: r.SpendLimitMinor, RateLimit: r.RateLimit,
-				EscrowThresholdMinor: r.EscrowThresholdMinor, RequireEscrow: r.Flags&core.PolicyRuleFlagRequireEscrow != 0,
+			m, mok := explainRuleAt(p, i, labels)
+			if mok {
+				matched = &m
 			}
 			break
 		}

@@ -21,11 +21,22 @@ pub const WAL_MAX_PAYLOAD: usize = 4096;
 pub const WAL_MAX_FRAME: usize = WAL_FRAME_HEADER_SIZE + WAL_MAX_PAYLOAD + WAL_FRAME_TRAILER_SIZE;
 pub const WAL_FRAME_DOMAIN: &[u8] = b"RAIL-WAL-FRAME-V1";
 
+pub mod policy2;
+pub use policy2::{
+    CompiledPolicy2, POLICY2_DEFAULT_LEASE_TTL, POLICY2_DEFAULT_MAX_ESCROW, POLICY2_HARD_CAP_BYTES,
+    POLICY2_HEADER_SIZE, POLICY2_INDEX_SIZE, POLICY2_MAX_ESCROW, POLICY2_MAX_LEASE_TTL,
+    POLICY2_MAX_PATH_BYTES, POLICY2_MAX_RULES, POLICY2_MAX_STREAM_BODY,
+    POLICY2_RULE_FLAG_REQUIRE_ESCROW, POLICY2_RULE_SIZE, Policy2IndexEntry, PolicyRule2,
+    decode_policy2, encode_policy2, lookup_policy2_rule, policy2_hash,
+};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WireError {
     TornTail,
     Corrupt(&'static str),
     InvalidArgument(&'static str),
+    Malformed(&'static str),
+    ResourceExhausted(&'static str),
 }
 
 impl fmt::Display for WireError {
@@ -34,6 +45,8 @@ impl fmt::Display for WireError {
             WireError::TornTail => write!(f, "WAL_TORN_TAIL"),
             WireError::Corrupt(reason) => write!(f, "WAL_CORRUPT: {reason}"),
             WireError::InvalidArgument(reason) => write!(f, "INVALID_ARGUMENT: {reason}"),
+            WireError::Malformed(reason) => write!(f, "MALFORMED: {reason}"),
+            WireError::ResourceExhausted(reason) => write!(f, "RESOURCE_EXHAUSTED: {reason}"),
         }
     }
 }

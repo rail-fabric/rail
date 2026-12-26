@@ -60,6 +60,9 @@ type AgentEgressConfig struct {
 	// OnClearing, when set, receives each committed request-bound clearing
 	// receipt keyed by receipt sequence for proof export.
 	OnClearing func(sequence uint64, receipt []byte, statement *ClearingStatement, attestation *AttestationResult)
+	// AllowPrivateHosts mirrors the explicit development opt-in used by
+	// rail serve --allow-private-hosts. It is false by default.
+	AllowPrivateHosts bool
 }
 
 func (c *AgentEgressConfig) validate() *Error {
@@ -165,7 +168,7 @@ func (c *AgentEgressConfig) executeEgressWithApproval(secretID [16]byte, resourc
 	if hderr != nil {
 		return out, hderr
 	}
-	bindingDigest, bderr := CanonicalRequestBindingDigest(method, 1, host, port, path, headersDigest, bodyDigest, uint64(len(body)))
+	bindingDigest, bderr := CanonicalRequestBindingDigestWithMode(method, 1, host, port, path, headersDigest, bodyDigest, uint64(len(body)), c.AllowPrivateHosts)
 	if bderr != nil {
 		return out, bderr
 	}
@@ -209,11 +212,11 @@ func (c *AgentEgressConfig) executeEgressWithApproval(secretID [16]byte, resourc
 		AttestationResultDigest: resultDigest, CredentialHeader: credHeader,
 		EscrowApprovalDigest: approvalDigest, RequestDigest: digest, RequestBindingDigest: bindingDigest,
 	}
-	statementRaw, sterr := EncodeClearingStatementAlloc(statement)
+	statementRaw, sterr := EncodeClearingStatementAllocWithMode(statement, c.AllowPrivateHosts)
 	if sterr != nil {
 		return out, sterr
 	}
-	clearingReceipt, rerr := c.Pipeline.SignClearing(statementRaw)
+	clearingReceipt, rerr := c.Pipeline.SignClearingWithMode(statementRaw, c.AllowPrivateHosts)
 	if rerr != nil {
 		return out, rerr
 	}
@@ -266,7 +269,7 @@ func (c *AgentEgressConfig) executeEgressWithApproval(secretID [16]byte, resourc
 		sreq := &StreamEgressRequest{EgressRequest: *req, BodyDigest: bodyDigest}
 		sreq.Body = body
 		sreq.RequestDigest = digest
-		if serr := validateStreamRequest(sreq); serr != nil {
+		if serr := validateStreamRequestWithMode(sreq, c.AllowPrivateHosts); serr != nil {
 			return out, serr
 		}
 		preq.Stream = sreq
@@ -300,9 +303,10 @@ type MCPToolBinding struct {
 
 // MCPGatewayConfig configures the stateless MCP gateway.
 type MCPGatewayConfig struct {
-	Agent      AgentEgressConfig
-	Tools      []MCPToolBinding
-	MaxRequest int
+	Agent             AgentEgressConfig
+	Tools             []MCPToolBinding
+	MaxRequest        int
+	AllowPrivateHosts bool
 }
 
 // MCPGateway serves stateless MCP tools/call requests.
@@ -336,7 +340,7 @@ func NewMCPGateway(cfg MCPGatewayConfig) (*MCPGateway, *Error) {
 		if t.ResourceID == 0 || t.Host == "" || t.Path == "" || t.Method < EgressMethodGET || t.Method > EgressMethodDELETE || isZero16(t.SecretID) {
 			return nil, errCode(ErrInvalidArgument, "mcp tool binding")
 		}
-		if verr := validateEgressHost(t.Host); verr != nil {
+		if verr := validateEgressHostWithMode(t.Host, cfg.AllowPrivateHosts); verr != nil {
 			return nil, errCode(ErrInvalidArgument, "mcp tool host")
 		}
 		if !validPath(t.Path) {
@@ -430,6 +434,38 @@ func mcpHeader(r *http.Request, name string) string {
 	return strings.TrimSpace(r.Header.Get(name))
 }
 
+// extractMCPRequestID returns the JSON-RPC request id when the body is a
+// strict JSON object with a valid string, number, or null id. It is used to
+// echo the request id on validation errors per JSON-RPC 2.0 section 5.
+func extractMCPRequestID(body []byte) json.RawMessage {
+	val, err := parseStrictJSON(body)
+	if err != nil {
+		return nil
+	}
+	obj, ok := val.(map[string]any)
+	if !ok {
+		return nil
+	}
+	raw, ok := obj["id"]
+	if !ok {
+		return nil
+	}
+	switch v := raw.(type) {
+	case string:
+		b, merr := json.Marshal(v)
+		if merr != nil {
+			return nil
+		}
+		return json.RawMessage(b)
+	case json.Number:
+		return json.RawMessage(v.String())
+	case nil:
+		return json.RawMessage("null")
+	default:
+		return nil
+	}
+}
+
 // ServeHTTP implements the stateless Streamable HTTP endpoint. All requests
 // are POST /mcp (any path is accepted for compatibility with mount points).
 func (g *MCPGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -439,23 +475,24 @@ func (g *MCPGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if r.Header.Get("Mcp-Session-Id") != "" {
-		g.writeError(w, nil, -32600, "MCP sessions are not supported (stateless 2026-07-28)")
-		return
-	}
-	if pv := strings.TrimSpace(r.Header.Get("MCP-Protocol-Version")); pv != "" && pv != MCPProtocolVersion {
-		g.writeError(w, nil, -32600, "unsupported MCP protocol version")
-		return
-	}
 	limited := io.LimitReader(r.Body, int64(g.cfg.MaxRequest)+1)
 	body, err := io.ReadAll(limited)
 	if err != nil || len(body) > g.cfg.MaxRequest {
 		g.writeError(w, nil, -32600, "request body too large")
 		return
 	}
+	reqID := extractMCPRequestID(body)
+	if r.Header.Get("Mcp-Session-Id") != "" {
+		g.writeError(w, reqID, -32600, "MCP sessions are not supported (stateless 2026-07-28)")
+		return
+	}
+	if pv := strings.TrimSpace(r.Header.Get("MCP-Protocol-Version")); pv != "" && pv != MCPProtocolVersion {
+		g.writeError(w, reqID, -32600, "unsupported MCP protocol version")
+		return
+	}
 	req, perr := g.ParseRequest(r.Header, body)
 	if perr != nil {
-		g.writeError(w, nil, -32600, perr.Detail)
+		g.writeError(w, reqID, -32600, perr.Detail)
 		return
 	}
 	resp := g.ExecuteRequest(req, g.cfg.Agent.Tick.NowTick())

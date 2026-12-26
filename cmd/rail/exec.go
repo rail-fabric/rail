@@ -14,6 +14,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -133,6 +134,18 @@ func runExec(args []string) int {
 		return exitUsage
 	}
 
+	// Honest I1 substrate check: a bare --external-isolation flag is a
+	// self-declaration without verifiable hardware or sandbox evidence, so
+	// --require-i1 refuses before any durable launch authorization is written.
+	verifiedIsolation := false
+	if *external {
+		verifiedIsolation, _ = hostiso.ExternalIsolationEvidence("unix-socket-custodian")
+	}
+	if *requireI1 && *external && !verifiedIsolation {
+		fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": external isolation is self-declared without verifiable substrate evidence")
+		return exitUnsupported
+	}
+
 	// Launch authorization and receipt (SPEC-006 §3.2). Runs before the
 	// child starts so a durable receipt always precedes the launched effect.
 	var artifacts *receiptArtifacts
@@ -185,12 +198,46 @@ func runExec(args []string) int {
 			fmt.Fprintln(os.Stderr, aerr.Code+": "+sanitizeTerminal(aerr.Detail))
 			return exitVerify
 		}
-		env, berr := core.BuildEnvelope(core.OpcodeAuthorizeMutation, 0, p.PolicyEpoch, 0, 1, amount, workload, resourceID, idem, []byte("rail-exec-launch"))
+		defer la.Close()
+		if dec, seen := la.seenIdem[idem]; seen {
+			if dec == core.DecisionEscrow && !la.usedEscrows[idem] {
+				pendingDir := resolvePath(baseDir, cfg.PendingDir)
+				if pendingDir == "" {
+					pendingDir = filepath.Join(baseDir, ".rail", "pending")
+				}
+				pendingEnv := filepath.Join(pendingDir, hex.EncodeToString(idem[:])+".env")
+				if _, serr := os.Stat(pendingEnv); serr != nil {
+					seq := la.holdSeq[idem]
+					if seq == 0 {
+						seq = la.nextSequence()
+					}
+					env, berr := core.BuildEnvelope(core.OpcodeAuthorizeMutation, 0, p.PolicyEpoch, 0, seq, amount, workload, resourceID, idem, []byte("rail-exec-launch"))
+					if berr != nil {
+						fmt.Fprintln(os.Stderr, berr.Code+": "+sanitizeTerminal(berr.Detail))
+						return exitVerify
+					}
+					if werr := writePendingEscrow(baseDir, cfg, p, idem, env, wlHex, resourceID, amount, 0, childArgs, *namespace); werr != nil {
+						fmt.Fprintln(os.Stderr, werr.Code+": "+sanitizeTerminal(werr.Detail))
+						return exitVerify
+					}
+				}
+				idHex := hex.EncodeToString(idem[:])
+				printGuidance(guidance{
+					title: "action held in escrow", reasonCode: uint16(core.ReasonEscrowRequired), reason: core.ReasonName(core.ReasonEscrowRequired),
+					resourceID: fmt.Sprintf("%d", resourceID), policyRule: describeRule(p, resourceID), requestID: idHex,
+					next: "rail approve --workspace " + shellQuote(baseDir) + " --escrow-id " + idHex,
+				})
+				return exitVerify
+			}
+			fmt.Fprintln(os.Stderr, "REPLAY_DETECTED: launch idempotency key already used in this workspace; pass a new --idempotency-key for a new launch")
+			return exitVerify
+		}
+		env, berr := core.BuildEnvelope(core.OpcodeAuthorizeMutation, 0, p.PolicyEpoch, 0, la.nextSequence(), amount, workload, resourceID, idem, []byte("rail-exec-launch"))
 		if berr != nil {
 			fmt.Fprintln(os.Stderr, berr.Code+": "+sanitizeTerminal(berr.Detail))
 			return exitVerify
 		}
-		resp, subErr := la.auth.Submit(env)
+		resp, subErr := la.submitNew(env)
 		if subErr != nil {
 			code := core.ReasonCodeOf(subErr)
 			printGuidance(guidance{
@@ -210,24 +257,11 @@ func runExec(args []string) int {
 			})
 			return exitVerify
 		case core.DecisionEscrow:
-			pendingDir := resolvePath(baseDir, cfg.PendingDir)
-			if pendingDir == "" {
-				pendingDir = filepath.Join(baseDir, ".rail", "pending")
+			if werr := writePendingEscrow(baseDir, cfg, p, idem, env, wlHex, resourceID, amount, resp.FencingToken(), childArgs, *namespace); werr != nil {
+				fmt.Fprintln(os.Stderr, werr.Code+": "+sanitizeTerminal(werr.Detail))
+				return exitVerify
 			}
 			idHex := hex.EncodeToString(idem[:])
-			if werr := writeFileAtomic(filepath.Join(pendingDir, idHex+".env"), []byte(hex.EncodeToString(env)+"\n"), 0o600); werr != nil {
-				fmt.Fprintln(os.Stderr, "IO_ERROR: cannot write pending envelope")
-				return exitVerify
-			}
-			meta := map[string]any{
-				"escrow_id": idHex, "workload_id": wlHex, "resource_id": resourceID, "amount_minor": amount,
-				"policy_hash": hex.EncodeToString(p.Hash[:]), "fencing_token": resp.FencingToken(),
-			}
-			metaBytes, _ := json.MarshalIndent(meta, "", "  ")
-			if werr := writeFileAtomic(filepath.Join(pendingDir, idHex+".json"), append(metaBytes, '\n'), 0o600); werr != nil {
-				fmt.Fprintln(os.Stderr, "IO_ERROR: cannot write pending metadata")
-				return exitVerify
-			}
 			printGuidance(guidance{
 				title: "action held in escrow", reasonCode: uint16(core.ReasonEscrowRequired), reason: core.ReasonName(core.ReasonEscrowRequired),
 				resourceID: fmt.Sprintf("%d", resourceID), policyRule: describeRule(p, resourceID), requestID: idHex,
@@ -259,6 +293,50 @@ func runExec(args []string) int {
 		}
 	}
 
+	beforeRun := func(sockPath string) {
+		if !*jsonOut {
+			return
+		}
+		m := map[string]any{
+			"workload_id":                 wlHex,
+			"ipc_socket":                  sockPath,
+			"external_isolation":          *external,
+			"external_isolation_verified": verifiedIsolation,
+			"i1_self_declared":            *external && !verifiedIsolation,
+			"i1_enforced":                 *requireI1 && *external && verifiedIsolation,
+		}
+		if artifacts != nil {
+			m["receipt"] = artifacts
+			m["verify_command"] = artifacts.VerifyCommand
+		}
+		emitJSON(m)
+	}
+	return runChildWorkload(baseDir, cfg, wlHex, childArgs, *external, *requireI1, *namespace, os.Stdout, beforeRun)
+}
+
+func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPolicy, idem [16]byte, env []byte, wlHex string, resourceID uint64, amount int64, fencing uint64, childArgs []string, namespace bool) *core.Error {
+	pendingDir := resolvePath(baseDir, cfg.PendingDir)
+	if pendingDir == "" {
+		pendingDir = filepath.Join(baseDir, ".rail", "pending")
+	}
+	idHex := hex.EncodeToString(idem[:])
+	if werr := writeFileAtomic(filepath.Join(pendingDir, idHex+".env"), []byte(hex.EncodeToString(env)+"\n"), 0o600); werr != nil {
+		return errOf("IO_ERROR", "cannot write pending envelope")
+	}
+	cmdCopy := append([]string(nil), childArgs...)
+	meta := map[string]any{
+		"escrow_id": idHex, "workload_id": wlHex, "resource_id": resourceID, "amount_minor": amount,
+		"policy_hash": hex.EncodeToString(p.Hash[:]), "fencing_token": fencing,
+		"command": cmdCopy, "namespace": namespace,
+	}
+	metaBytes, _ := json.MarshalIndent(meta, "", "  ")
+	if werr := writeFileAtomic(filepath.Join(pendingDir, idHex+".json"), append(metaBytes, '\n'), 0o600); werr != nil {
+		return errOf("IO_ERROR", "cannot write pending metadata")
+	}
+	return nil
+}
+
+func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childArgs []string, external, requireI1, namespace bool, stdout io.Writer, beforeRun func(sockPath string)) int {
 	secretPath := resolvePath(baseDir, cfg.SecretFile)
 	secretBuf, secretLen, serr := core.ReadLockedFile(secretPath, core.MaxSecretBytes)
 	if serr != nil {
@@ -280,14 +358,14 @@ func runExec(args []string) int {
 	}
 
 	ctx := context.Background()
-	adapter := hostiso.NewUnixSocketAdapter(*external)
+	adapter := hostiso.NewUnixSocketAdapter(external)
 	if err := adapter.Start(ctx, hostiso.StartConfig{
-		ExternalIsolation: *external, RequireI1: *requireI1, NowTick: 1000,
+		ExternalIsolation: external, RequireI1: requireI1, NowTick: 1000,
 	}); err != nil {
 		fmt.Fprintln(os.Stderr, sanitizeTerminal(err.Error()))
 		return exitUnsupported
 	}
-	if *namespace {
+	if namespace {
 		nsAdapter := hostiso.NewNamespaceAdapter()
 		if err := nsAdapter.Probe(ctx); err != nil {
 			fmt.Fprintln(os.Stderr, sanitizeTerminal(err.Error()))
@@ -409,6 +487,10 @@ func runExec(args []string) int {
 	}
 	defer ipcServer.Close()
 
+	if len(childArgs) == 0 {
+		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": missing child command")
+		return exitUsage
+	}
 	cmd := exec.CommandContext(ctx, childArgs[0], childArgs[1:]...)
 	childExtra := map[string]string{
 		"RAIL_IPC_SOCKET":  sockPath,
@@ -419,27 +501,20 @@ func runExec(args []string) int {
 	}
 	cmd.Env = buildChildEnv(os.Environ(), childExtra)
 	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+	cmd.Stdout = stdout
 	cmd.Stderr = os.Stderr
 	cmd.ExtraFiles = nil
-	if *namespace {
+	if namespace {
 		if err := applyIsolation(cmd); err != nil {
 			fmt.Fprintln(os.Stderr, sanitizeTerminal(err.Error()))
 			return exitUnsupported
 		}
 	}
-	if *jsonOut {
-		m := map[string]any{
-			"workload_id":        wlHex,
-			"ipc_socket":         sockPath,
-			"external_isolation": *external,
-			"i1_enforced":        *requireI1 && *external,
-		}
-		if artifacts != nil {
-			m["receipt"] = artifacts
-			m["verify_command"] = artifacts.VerifyCommand
-		}
-		emitJSON(m)
+	if beforeRun != nil {
+		beforeRun(sockPath)
 	}
 	err := cmd.Run()
 	if err == nil {

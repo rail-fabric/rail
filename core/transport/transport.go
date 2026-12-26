@@ -59,6 +59,10 @@ type Config struct {
 	RootCAs               *x509.CertPool
 	AllowHosts            []string
 	AllowPorts            []uint16
+	// AllowPrivateHosts is an explicit development opt-in that permits
+	// loopback and private destinations (for example a local downstream
+	// verifier middleware). It is false by default.
+	AllowPrivateHosts bool
 
 	// dial is a test-only seam. When nil, Sender dials the pinned literal IP
 	// with net.Dialer.Control destination verification.
@@ -258,6 +262,36 @@ func mustPrefixes(items ...string) []netip.Prefix {
 // ValidateHost enforces the SPEC-003/SPEC-005 egress host rules without
 // allocating. Denied hosts return shared immutable sentinel errors.
 func ValidateHost(host string) *core.Error {
+	return ValidateHostWithMode(host, false)
+}
+
+// ValidateHostWithMode applies strict egress host validation by default. With
+// allowPrivate, loopback and private IP literals and localhost are accepted;
+// link-local, metadata, unspecified, and multicast destinations remain denied.
+func ValidateHostWithMode(host string, allowPrivate bool) *core.Error {
+	if !allowPrivate {
+		return validateHostStrict(host)
+	}
+	if len(host) == 0 || len(host) > core.EgressMaxHostLen {
+		return errHostLength
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		if !ip.IsValid() || ip.Zone() != "" {
+			return errHostIPLiteral
+		}
+		if ip.IsLoopback() || ip.IsPrivate() {
+			return nil
+		}
+		return errHostIPLiteral
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return nil
+	}
+	return validateHostStrict(host)
+}
+
+func validateHostStrict(host string) *core.Error {
 	n := len(host)
 	if n == 0 || n > core.EgressMaxHostLen {
 		return errHostLength
@@ -325,6 +359,17 @@ func ValidateHost(host string) *core.Error {
 		return errHostNumeric
 	}
 	return nil
+}
+
+func (s *Sender) resolvedAllowed(ip netip.Addr) bool {
+	if !s.cfg.AllowPrivateHosts {
+		return IsPublicIP(ip)
+	}
+	ip = ip.Unmap()
+	if !ip.IsValid() || ip.Zone() != "" {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate()
 }
 
 func (s *Sender) hostAllowed(host string) bool {
@@ -473,7 +518,7 @@ func (s *Sender) Send(req core.UpstreamRequest) (core.UpstreamResponse, *core.Er
 	if !ok {
 		return zero, s.fail(errInvalidMethod)
 	}
-	if err := ValidateHost(req.Host); err != nil {
+	if err := ValidateHostWithMode(req.Host, s.cfg.AllowPrivateHosts); err != nil {
 		return zero, s.fail(err)
 	}
 	if !s.hostAllowed(req.Host) {
@@ -694,7 +739,7 @@ func (s *Sender) execute(method string, req core.UpstreamRequest) (core.Upstream
 		return zero, errResolveTooMany
 	}
 	for _, a := range addrs {
-		if !IsPublicIP(a) {
+		if !s.resolvedAllowed(a) {
 			return zero, errResolvedDenied
 		}
 	}

@@ -1,7 +1,7 @@
 # rail-sdk
 
 Apache-2.0 zero-dependency Rust SDK for Rail (SPEC-005, SPEC-006). It vendors
-the `rail-verify` 0.1.0 modules verbatim (deterministic ActionEnvelope
+the `rail-verify` 0.1.1 modules verbatim (deterministic ActionEnvelope
 construction, canonical receipt-entry CBOR, RFC 9162 Merkle proofs, RFC 9942
 COSE receipt and checkpoint verification, SHA-256/SHA-512/Ed25519) and adds
 RAILJIT1/RAILRSP1 egress codecs, a RAILCIP1 custodian IPC client, canonical

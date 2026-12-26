@@ -511,8 +511,8 @@ func TestPackageRepositoryDryRun(t *testing.T) {
 
 func TestPackageFixtureRejects(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "packages", "rust", "rail-wire", "Cargo.toml"), "[package]\nname = \"rail-wire\"\nversion = \"0.1.0\"\nedition = \"2024\"\n")
-	writeFile(t, filepath.Join(root, "packages", "npm", "rail-wire", "package.json"), `{"name":"rail-fixture","version":"0.1.0"}`)
+	writeFile(t, filepath.Join(root, "packages", "rust", "rail-wire", "Cargo.toml"), "[package]\nname = \"rail-wire\"\nversion = \"0.1.1\"\nedition = \"2024\"\n")
+	writeFile(t, filepath.Join(root, "packages", "npm", "rail-wire", "package.json"), `{"name":"rail-fixture","version":"0.1.1"}`)
 	res := checkPackage(root, false)
 	if res.Verdict != "REJECT" || len(res.Reasons) == 0 {
 		t.Fatalf("incomplete package fixture not rejected: verdict=%s reasons=%v", res.Verdict, res.Reasons)
