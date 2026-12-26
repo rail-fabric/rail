@@ -65,6 +65,10 @@ jobs:
           (cd cmd/rail && go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail" .)
           "$RUNNER_TEMP/rail" selftest --json
           "$RUNNER_TEMP/rail" selftest --multi-node --json
+      - name: Black-box gateway seal replay
+        run: |
+          set -euo pipefail
+          bash tools/blackbox/gateway_seal.sh
       - name: Rust format and tests
         run: |
           set -euo pipefail
