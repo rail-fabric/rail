@@ -39,8 +39,7 @@ jobs:
             "$RUNNER_TEMP/rail-bench-base" decision -rate 5000 -duration 3 -burst-rate 10000 -burst-duration 1 -tight-ops 2000000 > "$RUNNER_TEMP/bench/base-$i.json"
             "$RUNNER_TEMP/rail-bench-head" decision -rate 5000 -duration 3 -burst-rate 10000 -burst-duration 1 -tight-ops 2000000 > "$RUNNER_TEMP/bench/head-$i.json"
           done
-          cd tools/release-check
-          go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail-release-check" .
+          (cd tools/release-check && go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail-release-check" .)
           "$RUNNER_TEMP/rail-release-check" benchdiff \
             --baseline "$RUNNER_TEMP/bench/base-1.json,$RUNNER_TEMP/bench/base-2.json,$RUNNER_TEMP/bench/base-3.json" \
             --candidate "$RUNNER_TEMP/bench/head-1.json,$RUNNER_TEMP/bench/head-2.json,$RUNNER_TEMP/bench/head-3.json" \

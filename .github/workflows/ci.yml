@@ -40,23 +40,10 @@ jobs:
       - name: Run static checks and race tests
         run: |
           set -euo pipefail
-          cd core
-          test -z "$(gofmt -l .)"
-          go vet ./...
-          go test -race ./... -count=1
-          cd ../cmd/rail
-          test -z "$(gofmt -l .)"
-          go vet ./...
-          go test -race ./... -count=1
-          cd ../../tools/rail-gate
-          test -z "$(gofmt -l .)"
-          go vet ./...
-          go test -race ./... -count=1
-          cd ../release-check
-          test -z "$(gofmt -l .)"
-          go vet ./...
-          go test -race ./... -count=1
-          go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail-release-check" .
+          (cd core && test -z "$(gofmt -l .)" && go vet ./... && go test -race ./... -count=1)
+          (cd cmd/rail && test -z "$(gofmt -l .)" && go vet ./... && go test -race ./... -count=1)
+          (cd tools/rail-gate && test -z "$(gofmt -l .)" && go vet ./... && go test -race ./... -count=1)
+          (cd tools/release-check && test -z "$(gofmt -l .)" && go vet ./... && go test -race ./... -count=1 && go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail-release-check" .)
           "$RUNNER_TEMP/rail-release-check" license --repo "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/rail-release-check" workflows --repo "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/rail-release-check" ruleset --repo "$GITHUB_WORKSPACE"
@@ -75,8 +62,7 @@ jobs:
       - name: Linux runtime and multi-node self-test
         run: |
           set -euo pipefail
-          cd cmd/rail
-          go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail" .
+          (cd cmd/rail && go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail" .)
           "$RUNNER_TEMP/rail" selftest --json
           "$RUNNER_TEMP/rail" selftest --multi-node --json
       - name: Rust format and tests
@@ -93,8 +79,7 @@ jobs:
       - name: Python adapter tests
         run: |
           set -euo pipefail
-          cd packages/python
-          python3 -m unittest -v test_rail_agent
+          (cd packages/python && python3 -m unittest -v test_rail_agent)
       - name: Verify contributor terms
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Rail Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Vendored rail-verify 0.1.1 modules (Apache-2.0, verbatim). The crate root
+//! Vendored rail-verify 0.1.2 modules (Apache-2.0, verbatim). The crate root
 //! re-exports `cbor`, `ed25519`, `envelope`, `receipt`, `sha256`, and
 //! `sha512` so the modules' `crate::` paths resolve unchanged.
 

@@ -3,7 +3,7 @@
 
 [package]
 name = "rail-wire"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "Apache-2.0"
 description = "Strict wire-format codec for Rail durable receipt WAL frames (SPEC-003)"
