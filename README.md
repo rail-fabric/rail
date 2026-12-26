@@ -36,7 +36,8 @@ insurer can verify offline. "Un-bypassable" in this repository always means
 relative to the threat model, assets, and trust boundaries in
 [`specs/SPEC-000.md`](specs/SPEC-000.md); the out-of-scope list and residual
 risks are recorded there and in `specs/SPEC-008.md`, `specs/SPEC-009.md`,
-`specs/SPEC-011.md`, `specs/SPEC-012.md`, and `specs/SPEC-013.md`.
+`specs/SPEC-011.md`, `specs/SPEC-012.md`, `specs/SPEC-013.md`, and `specs/SPEC-017.md`.
+Post-MVP work is tracked in [`ROADMAP.md`](ROADMAP.md).
 
 ## What Rail solves and core invariants
 
@@ -158,6 +159,13 @@ discovery URL, proxy URL, tool count, policy hash). The starter workspace binds
 one example tool (`echo`) to `api.example.com:443` and listens on
 `127.0.0.1:8787`; edit `rail.workspace.json` (`hosts`, `serve_tools`,
 `serve_addr`) and `rail.toml` for your upstreams before production use.
+Every MCP and proxy mutation is routed through `MutationAuthority`:
+`max_amount_minor`, cumulative `spend_limit_minor`, `escrow_threshold_minor`,
+and `rate_limit` are enforced identically to `rail exec`. A `serve_tools` entry
+may set an explicit `amount_field` (argument name carrying minor units) or a
+fixed `amount`; otherwise integer `amount` / `amount_minor` arguments are
+auto-detected, and a missing or malformed amount fails closed (`AMOUNT_INVALID`)
+when the policy sets amount, spend, escrow, or rate limits.
 
 Private and loopback upstreams are refused by default (SSRF protection). For
 local development only, opt in explicitly with `--allow-private-hosts`:
@@ -210,13 +218,17 @@ const env = railProxyEnv('http://127.0.0.1:8787');
 ### Verify receipts at the downstream API
 
 Every mediated egress call carries `Rail-Clearing-Receipt` (a COSE_Sign1 or
-tag-399 hybrid Ed25519 + ML-DSA-65 receipt embedding a canonical 24-item
-statement) and RFC 9530 `Content-Digest`. The statement binds request method,
-scheme, host, port, path, headers digest, content digest, policy hash,
+tag-399 hybrid Ed25519 + ML-DSA-65 receipt embedding a canonical 26-item
+version 2 statement) and RFC 9530 `Content-Digest`. The statement binds request
+method, scheme, host, port, path, headers digest, content digest, policy hash,
 attestation level/measurement/result digest, escrow approval digest, action
-digest, idempotency key, fencing token, and epochs. Verification is offline and
-needs only the trust-bundle keys. Reserved `rail-*`, `Content-Digest`, and
-`X-Rail-Approval` headers are rejected from clients and stripped by the proxy.
+digest, idempotency key, fencing token, epochs, and issuance/expiry timestamps
+(`issued_at_ms`, `exp_ms`). Verification is offline and needs only the
+trust-bundle keys. Receipts older than `replay_window_ms`, expired receipts,
+and future timestamps beyond 5 seconds of clock skew are rejected with
+`RECEIPT_EXPIRED` (`403`), including after a replay-cache entry is evicted.
+Reserved `rail-*`, `Content-Digest`, and `X-Rail-Approval` headers are rejected
+from clients and stripped by the proxy.
 
 ```go
 // Go net/http (core.ClearingMiddleware):
@@ -264,22 +276,28 @@ let verified = verifier.verify_parts(
 
 Middleware denial semantics: missing receipt `401`; malformed input `400`;
 exhausted body or replay cache `413`; replay `REPLAY_DETECTED` (`409`);
-idempotency conflict `IDEMPOTENCY_CONFLICT` (`409`); other policy, attestation,
-escrow, or signature failures `403`. Hybrid receipts are required by default
-when the trust bundle publishes an ML-DSA-65 key; `allowClassicalDowngrade` is
-an explicit opt-out. Replay caches are per verifier instance.
+idempotency conflict `IDEMPOTENCY_CONFLICT` (`409`); expired or future-skewed
+receipts `RECEIPT_EXPIRED` (`403`); other policy, attestation, escrow, or
+signature failures `403`. Hybrid receipts are required by default when the
+trust bundle publishes an ML-DSA-65 key; `allowClassicalDowngrade` is an
+explicit opt-out. Replay caches are per verifier instance; receipt lifetime is
+bound independently of cache retention.
 
 ### Export and verify a proof bundle offline
 
 ```bash
-# With rail serve running in the demo workspace, export the proof bundle for
-# sequence 1 and verify it offline with the served trust keys.
+# With rail serve running (start it with --allow-private-hosts when the tool
+# targets a loopback upstream), export the proof bundle for sequence 1 and
+# verify it offline with the served trust keys. Exported development bundles
+# record "allow_private_hosts": true; verification requires the explicit
+# --allow-private-hosts opt-in. --pub is mandatory unless the development-only
+# --allow-embedded-keys flag is passed.
 curl -fsS http://127.0.0.1:8787/.well-known/rail-trust-bundle.json -o /tmp/rail-trust-bundle.json
 LOG_PUB=$(python -c "import json;print(json.load(open('/tmp/rail-trust-bundle.json'))['log_public_key'])")
 MLDSA_PUB=$(python -c "import json;print(json.load(open('/tmp/rail-trust-bundle.json'))['mldsa65_public_key'])")
 /tmp/rail verify trust-bundle --bundle /tmp/rail-trust-bundle.json --pub "$LOG_PUB" --mldsa-pub "$MLDSA_PUB" --json
 /tmp/rail proof export --url http://127.0.0.1:8787 --sequence 1 --out /tmp/rail-proof-1.json --json
-/tmp/rail verify bundle --bundle /tmp/rail-proof-1.json --pub "$LOG_PUB" --mldsa-pub "$MLDSA_PUB" --pretty
+/tmp/rail verify bundle --bundle /tmp/rail-proof-1.json --pub "$LOG_PUB" --mldsa-pub "$MLDSA_PUB" --allow-private-hosts --pretty
 ```
 
 ## CLI reference
@@ -305,24 +323,36 @@ rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX
 rail verify checkpoint  --body F --bundle F --log-pub HEX --witness-pubs HEX,HEX[,HEX]
                         [--alg 8|19|both] [--json] [--pretty]
 rail verify entry       --entry F [--json] [--pretty]
-rail verify bundle      --bundle F [--pub HEX] [--mldsa-pub HEX] [--require-hardware]
-                        [--json] [--pretty]
-rail verify trust-bundle --bundle F --pub HEX [--mldsa-pub HEX] [--json]
+                        (structural canonical-CBOR decode only; no signature check)
+rail verify bundle      --bundle F --pub HEX [--mldsa-pub HEX] [--require-hardware]
+                        [--allow-private-hosts] [--allow-embedded-keys] [--json] [--pretty]
+rail verify trust-bundle --bundle F --pub HEX [--mldsa-pub HEX]
+                        [--allow-embedded-keys] [--json]
 rail selftest           [--json] [--substrate unix|vsock|namespace|ebpf]
                         [--require-i1] [--external-isolation] [--multi-node]
 ```
 
 `rail verify bundle --require-hardware` fails closed with
 `ATTESTATION_REQUIRED` (exit `2`) when the bundle carries only software-level
-attestation. `rail proof export` fetches `/rail/proof/<sequence>` from a
-running `rail serve` and writes a self-contained JSON bundle for offline
-verification with `rail verify bundle`. `rail approve` releases an escrowed
+attestation. `rail verify bundle` and `rail verify trust-bundle` require
+`--pub` (and reject an unpinned invocation with `INVALID_ARGUMENT`) unless the
+development-only `--allow-embedded-keys` flag is explicitly passed. Proof
+bundles exported by `rail serve --allow-private-hosts` record
+`allow_private_hosts: true`; verifying their loopback statements requires
+`rail verify bundle --allow-private-hosts`. `rail verify entry` is a structural
+canonical-CBOR decoding check only: it validates entry fields and encoding but
+does not verify any signature, inclusion proof, or checkpoint, so it must not
+be used as authorization evidence. `rail proof export` fetches
+`/rail/proof/<sequence>` from a running `rail serve` and writes a self-contained
+JSON bundle for offline verification with `rail verify bundle`. `rail approve` releases an escrowed
 launch exactly once and executes the held child command (with the same
 custodian boundary and sanitized environment as `rail exec`); pass `--no-exec`
-to write only the approval receipt. `rail policy compile`, `check`, and
-`explain` accept both `RAILPOL1` and `RAILPOL2` (up to 100,000 rules), and
-`@rail-fabric/rail-wire` (Node.js) and `rail-wire` (Rust) decode and validate
-the same `RAILPOL2` wire format.
+to write only the approval receipt. `rail policy compile` always emits the
+canonical `RAILPOL2` arena (up to 100,000 rules), so `policy compile` and
+`rail serve` report the same policy hash for single-rule and multi-rule
+policies; `policy check` and `policy explain` accept both `RAILPOL1` and
+`RAILPOL2`, and `@rail-fabric/rail-wire` (Node.js) and `rail-wire` (Rust)
+decode and validate the same `RAILPOL2` wire format.
 
 ## Architecture and cross-OS / hardware attestation matrix
 
@@ -368,7 +398,7 @@ the same `RAILPOL2` wire format.
 
   Offline verification (no network, no secrets):
     rail verify receipt --pretty  ·  rail verify bundle / trust-bundle / checkpoint
-    rail-verify 0.1.2 (Rust)  ·  @rail-fabric/sdk 0.1.2 (Node)  ·  rail-sdk 0.1.2 (Rust)
+    rail-verify 0.1.3 (Rust)  ·  @rail-fabric/sdk 0.1.3 (Node)  ·  rail-sdk 0.1.3 (Rust)
     COSE_Sign1 inclusion/consistency receipts (RFC 9942/9162) + 2-of-3 checkpoint bundles
 ```
 
@@ -494,14 +524,15 @@ provenance attestations are produced by GitHub Actions for published packages.
 |------|----------|---------|
 | `core/` | Go 1.26 standard-library-only core: decision kernel, mutation authority, wire formats, receipts, WAL, custodian, egress, clearing, trust bundle, proof bundles, middleware, `policyfile/` (strict TOML/JSON compiler), `transport/` (DNS-pinned TLS 1.3 sender), `localipc/` (Unix-domain-socket IPC; Linux `SO_PEERCRED` peer-UID checks), `hostiso/` (isolation adapters and cross-OS matrix) | `AGPL-3.0-only` |
 | `cmd/rail/` | Unified `rail` CLI (`init`, `serve`, `exec`, `approve`, `verify`, `proof`, `policy`, `platforms`, `selftest`) | `Apache-2.0` source; combined binary distributed as `AGPL-3.0-only` |
-| `specs/` | Frozen specifications `SPEC-000`–`SPEC-013` and the hash-chained gate ledger `specs/gates/LEDGER.md` | `Apache-2.0` |
+| `specs/` | Frozen specifications `SPEC-000`–`SPEC-017` and the hash-chained gate ledger `specs/gates/LEDGER.md` | `Apache-2.0` |
 | `tools/rail-gate/` | Deterministic offline commit gatekeeper: verifies trailers, ledger hash chain, frozen spec hashes, change manifests, and multi-commit ranges | `Apache-2.0` |
 | `tools/release-check/` | License/SPDX, workflow, ruleset, DCO/CLA, benchmark-diff, and five-package registry dry-run verifier | `Apache-2.0` |
-| `packages/rust/rail-wire/` | `0.1.2` crate: `RAILWAL1` WAL frame codec and `RAILPOL2` compiled-policy codec; one crypto dependency (`sha2`) | `Apache-2.0` |
-| `packages/rust/rail-verify/`, `rail-sdk/` | `0.1.2` crates: offline verification SDK, client helpers, and `rail_sdk::middleware` clearing verifier; three minimal crypto dependencies (`sha2`, `ed25519-dalek`, `ml-dsa`) | `Apache-2.0` |
-| `packages/npm/rail-wire/` | `0.1.2` npm package `@rail-fabric/rail-wire`: `RAILWAL1` WAL frame codec and `RAILPOL2` compiled-policy codec, zero runtime dependencies | `Apache-2.0` |
-| `packages/npm/sdk/` | `0.1.2` npm package `@rail-fabric/sdk`: verification incl. pure-JS ML-DSA-65, RAILCIP1 frames, `CustodianClient`, egress codecs, `createRail`/`wrapTool`, `./agent` MCP client, `./clearing` downstream middleware, zero runtime dependencies | `Apache-2.0` |
+| `packages/rust/rail-wire/` | `0.1.3` crate: `RAILWAL1` WAL frame codec and `RAILPOL2` compiled-policy codec; one crypto dependency (`sha2`) | `Apache-2.0` |
+| `packages/rust/rail-verify/`, `rail-sdk/` | `0.1.3` crates: offline verification SDK, client helpers, and `rail_sdk::middleware` clearing verifier; three minimal crypto dependencies (`sha2`, `ed25519-dalek`, `ml-dsa`) | `Apache-2.0` |
+| `packages/npm/rail-wire/` | `0.1.3` npm package `@rail-fabric/rail-wire`: `RAILWAL1` WAL frame codec and `RAILPOL2` compiled-policy codec, zero runtime dependencies | `Apache-2.0` |
+| `packages/npm/sdk/` | `0.1.3` npm package `@rail-fabric/sdk`: verification incl. pure-JS ML-DSA-65, RAILCIP1 frames, `CustodianClient`, egress codecs, `createRail`/`wrapTool`, `./agent` MCP client, `./clearing` downstream middleware, zero runtime dependencies | `Apache-2.0` |
 | `packages/python/` | Stdlib-only agent adapter (`rail_agent.py`, `MCP_PROTOCOL_VERSION = "2026-07-28"`) with unit tests | `Apache-2.0` |
+| `ROADMAP.md` | Post-January-7 roadmap: `SPEC-014` autonomy track, streaming, KMS/Vault plugins, distributed state, and open-core/commercial boundaries | `Apache-2.0` |
 | `.github/` | Workflows, ruleset, issue/PR templates, CODEOWNERS | `Apache-2.0` |
 
 **Dual-licensing.** `core/**` is `AGPL-3.0-only` (`LICENSE`,
@@ -555,6 +586,10 @@ and change manifest offline.
   services need sticky routing or a shared idempotency store for global replay
   prevention. CLI replay and spend state is local to one workspace
   (`.rail/cli.wal` + `.rail/cli.ops`) and assumes a single-writer workspace.
+  `rail serve` enforces amount, cumulative spend, escrow threshold, and rate
+  limits through an in-process `MutationAuthority`; its authority state resets
+  when the server process restarts while egress receipts remain durable in
+  `serve.wal`. Distributed shared state is tracked in `ROADMAP.md`.
 - On macOS and Windows, `SO_PEERCRED` is unavailable; custodian IPC relies on
   the socket path and filesystem permissions. Linux-specific isolation
   substrates are unavailable there.

@@ -80,9 +80,11 @@ func usage() {
   rail verify receipt --receipt F --entry F --pub HEX [--alg 8|19] [--json|--pretty]
   rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX [--json|--pretty]
   rail verify checkpoint --body F --bundle F --log-pub HEX --witness-pubs HEX[,HEX] [--json|--pretty]
-  rail verify entry --entry F [--json|--pretty]
-  rail verify bundle --bundle F [--pub HEX] [--mldsa-pub HEX] [--require-hardware] [--json|--pretty]
-  rail verify trust-bundle --bundle F --pub HEX [--mldsa-pub HEX] [--json]
+  rail verify entry --entry F [--json|--pretty]   (structural canonical-CBOR decode only; no signature check)
+  rail verify bundle --bundle F --pub HEX [--mldsa-pub HEX] [--require-hardware]
+                     [--allow-private-hosts] [--allow-embedded-keys] [--json|--pretty]
+  rail verify trust-bundle --bundle F --pub HEX [--mldsa-pub HEX]
+                           [--allow-embedded-keys] [--json]
   rail platforms [--json]
   rail serve [--config F] [--listen ADDR] [--json]
   rail proof export --url URL --sequence N --out F [--json]
@@ -443,7 +445,7 @@ func verifyEntry(args []string) int {
 	} else if out.pretty {
 		printPrettyEntry(res, *entryPath)
 	} else {
-		fmt.Printf("valid entry sequence=%d fencing_token=%d outcome=%d\n", entry.Sequence, entry.FencingToken, entry.OutcomeCode)
+		fmt.Printf("valid entry (structural canonical-CBOR decode only, no signature verification) sequence=%d fencing_token=%d outcome=%d\n", entry.Sequence, entry.FencingToken, entry.OutcomeCode)
 	}
 	return exitOK
 }

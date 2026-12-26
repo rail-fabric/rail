@@ -73,6 +73,7 @@ type idemRecord struct {
 	PolicyEpoch     uint64
 	AuthorityEpoch  uint64
 	Applied         bool
+	Envelope        []byte
 }
 
 type escrowRecord struct {
@@ -352,19 +353,41 @@ func (a *MutationAuthority) Submit(env []byte) (DecisionResponse, *Error) {
 		return denyFor(&req, snap, ReasonResourceExhausted), errCode(ErrResourceExhausted, "workload table full")
 	}
 
+	var outResp DecisionResponse
+	var outErr *Error
 	switch req.Opcode {
 	case OpcodeAuthorizeRead:
 		return resp, nil
 	case OpcodeEscrowRelease:
-		return a.handleReleaseLocked(&req, actionDigest, snap, now, resp)
+		outResp, outErr = a.handleReleaseLocked(&req, actionDigest, snap, now, resp)
 	case OpcodeAuthorizeMutation:
 		if resp.Decision() == DecisionEscrow {
-			return a.handleEscrowLocked(&req, actionDigest, snap, now, resp)
+			outResp, outErr = a.handleEscrowLocked(&req, actionDigest, snap, now, resp)
+		} else {
+			outResp, outErr = a.handleAllowLocked(&req, actionDigest, snap, now, resp)
 		}
-		return a.handleAllowLocked(&req, actionDigest, snap, now, resp)
 	default:
 		return denyFor(&req, snap, ReasonUnknownOpcode), errCode(ErrMalformed, "unknown opcode")
 	}
+	if outErr == nil && outResp.Decision() != DecisionDeny {
+		if rec := a.idem[req.IdempotencyKey]; rec != nil {
+			rec.Envelope = append([]byte(nil), env...)
+		}
+	}
+	return outResp, outErr
+}
+
+// EnvelopeFor returns a copy of the last committed ActionEnvelope bound to an
+// idempotency key. It lets gateway and proxy paths replay the exact authority
+// envelope through the egress pipeline without generating a conflicting one.
+func (a *MutationAuthority) EnvelopeFor(idem [16]byte) ([]byte, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rec := a.idem[idem]
+	if rec == nil || len(rec.Envelope) == 0 {
+		return nil, false
+	}
+	return append([]byte(nil), rec.Envelope...), true
 }
 
 func (a *MutationAuthority) handleAllowLocked(req *EnvelopeView, actionDigest [32]byte, snap *Snapshot, now uint64, resp DecisionResponse) (DecisionResponse, *Error) {

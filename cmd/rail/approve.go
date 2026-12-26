@@ -4,6 +4,8 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -15,9 +17,115 @@ import (
 	"rail/core"
 )
 
+const pendingEscrowDomain = "RAIL-PENDING-ESCROW-V1"
+
 type pendingEscrowMeta struct {
-	Command   []string `json:"command"`
-	Namespace bool     `json:"namespace"`
+	EscrowID         string   `json:"escrow_id"`
+	WorkloadID       string   `json:"workload_id"`
+	ResourceID       uint64   `json:"resource_id"`
+	AmountMinor      int64    `json:"amount_minor"`
+	PolicyHash       string   `json:"policy_hash"`
+	FencingToken     uint64   `json:"fencing_token"`
+	Command          []string `json:"command"`
+	Namespace        bool     `json:"namespace"`
+	WorkingDir       string   `json:"working_dir"`
+	WorkingDirSHA256 string   `json:"working_dir_sha256"`
+	Signer           string   `json:"signer"`
+	Signature        string   `json:"signature,omitempty"`
+}
+
+func pendingWorkingDirDigest(dir string) string {
+	sum := sha256.Sum256([]byte("RAIL-PENDING-CWD-V1" + dir))
+	return hex.EncodeToString(sum[:])
+}
+
+func pendingEscrowSigningBytes(m *pendingEscrowMeta) []byte {
+	cp := *m
+	cp.Signature = ""
+	raw, _ := json.Marshal(&cp)
+	return append([]byte(pendingEscrowDomain), raw...)
+}
+
+func loadExistingKeyPub(path string) (ed25519.PublicKey, *core.Error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, errOf(core.ErrEscrowInvalid, "pending signer key unavailable")
+	}
+	seed, derr := hex.DecodeString(strings.TrimSpace(string(data)))
+	if derr != nil || len(seed) != ed25519.SeedSize {
+		return nil, errOf(core.ErrEscrowInvalid, "pending signer key invalid")
+	}
+	return ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey), nil
+}
+
+func signPendingEscrow(baseDir string, cfg *workspaceConfig, m *pendingEscrowMeta) *core.Error {
+	var priv ed25519.PrivateKey
+	var signer string
+	approverPriv, _, aerr := loadApprover(baseDir, cfg)
+	if aerr != nil {
+		return aerr
+	}
+	if approverPriv != nil {
+		priv = approverPriv
+		signer = "approver"
+	} else {
+		attestPath := resolvePath(baseDir, cfg.AttestKeyFile)
+		if attestPath == "" {
+			attestPath = filepath.Join(baseDir, ".rail", "attest.key")
+		}
+		attestPriv, _, kerr := ensureHexKey(attestPath)
+		if kerr != nil {
+			return kerr
+		}
+		priv = attestPriv
+		signer = "attest"
+	}
+	m.Signer = signer
+	m.Signature = ""
+	sig := ed25519.Sign(priv, pendingEscrowSigningBytes(m))
+	m.Signature = hex.EncodeToString(sig)
+	return nil
+}
+
+func verifyPendingEscrow(baseDir string, cfg *workspaceConfig, m *pendingEscrowMeta) *core.Error {
+	if m == nil || m.Signer == "" || m.Signature == "" {
+		return errOf(core.ErrEscrowInvalid, "pending metadata unsigned")
+	}
+	sig, derr := hex.DecodeString(m.Signature)
+	if derr != nil || len(sig) != ed25519.SignatureSize {
+		return errOf(core.ErrEscrowInvalid, "pending metadata signature malformed")
+	}
+	var pub ed25519.PublicKey
+	switch m.Signer {
+	case "approver":
+		priv, _, aerr := loadApprover(baseDir, cfg)
+		if aerr != nil {
+			return errOf(core.ErrEscrowInvalid, "pending approver key invalid")
+		}
+		if priv == nil {
+			return errOf(core.ErrEscrowInvalid, "pending approver key unavailable")
+		}
+		pub = priv.Public().(ed25519.PublicKey)
+	case "attest":
+		attestPath := resolvePath(baseDir, cfg.AttestKeyFile)
+		if attestPath == "" {
+			attestPath = filepath.Join(baseDir, ".rail", "attest.key")
+		}
+		var kerr *core.Error
+		pub, kerr = loadExistingKeyPub(attestPath)
+		if kerr != nil {
+			return errOf(core.ErrEscrowInvalid, "pending attest key unavailable")
+		}
+	default:
+		return errOf(core.ErrEscrowInvalid, "pending signer unknown")
+	}
+	if !ed25519.Verify(pub, pendingEscrowSigningBytes(m), sig) {
+		return errOf(core.ErrEscrowInvalid, "pending metadata signature invalid")
+	}
+	if m.WorkingDir == "" || m.WorkingDirSHA256 != pendingWorkingDirDigest(m.WorkingDir) {
+		return errOf(core.ErrEscrowInvalid, "pending working directory digest mismatch")
+	}
+	return nil
 }
 
 func runApprove(args []string) int {
@@ -120,11 +228,22 @@ func runApprove(args []string) int {
 		return exitVerify
 	}
 	var pmeta pendingEscrowMeta
-	if metaRaw, merr := readLimited(filepath.Join(pendingDir, id+".json"), 1<<20); merr == nil {
-		if jerr := json.Unmarshal(metaRaw, &pmeta); jerr != nil {
-			fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending metadata malformed")
-			return exitVerify
-		}
+	metaRaw, merr := readLimited(filepath.Join(pendingDir, id+".json"), 1<<20)
+	if merr != nil {
+		fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending metadata missing")
+		return exitVerify
+	}
+	if jerr := json.Unmarshal(metaRaw, &pmeta); jerr != nil {
+		fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending metadata malformed")
+		return exitVerify
+	}
+	if pmeta.EscrowID != id {
+		fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending metadata escrow id mismatch")
+		return exitVerify
+	}
+	if verr := verifyPendingEscrow(baseDir, cfg, &pmeta); verr != nil {
+		fmt.Fprintln(os.Stderr, verr.Code+": "+sanitizeTerminal(verr.Detail))
+		return exitVerify
 	}
 	apprPriv, apprID, aerr := loadApprover(baseDir, cfg)
 	if aerr != nil {
@@ -215,7 +334,7 @@ func runApprove(args []string) int {
 			// Keep stdout as a single JSON document; child diagnostics go to stderr.
 			stdout = os.Stderr
 		}
-		childExit = runChildWorkload(baseDir, cfg, hex.EncodeToString(view.WorkloadID[:]), pmeta.Command, false, false, pmeta.Namespace, stdout, nil)
+		childExit = runChildWorkload(baseDir, cfg, hex.EncodeToString(view.WorkloadID[:]), pmeta.Command, false, false, pmeta.Namespace, pmeta.WorkingDir, stdout, nil)
 	}
 	if *jsonOut {
 		emitJSON(map[string]any{

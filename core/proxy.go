@@ -38,6 +38,9 @@ type ProxyConfig struct {
 	// AllowPrivateHosts is an explicit development opt-in for loopback and
 	// private proxy destinations (rail serve --allow-private-hosts).
 	AllowPrivateHosts bool
+	// AmountMinor is the default monetary amount (minor units) when a proxy
+	// request body does not declare amount or amount_minor.
+	AmountMinor int64
 }
 
 // ProxyHandler is an http.Handler implementing the Rail forward proxy.
@@ -60,6 +63,9 @@ func NewProxyHandler(cfg ProxyConfig) (*ProxyHandler, *Error) {
 	}
 	if cfg.MaxBodyBytes < 1 || cfg.MaxBodyBytes > MaxStreamBodyBytes {
 		return nil, errCode(ErrInvalidArgument, "proxy body bound")
+	}
+	if cfg.AmountMinor < 0 {
+		return nil, errCode(ErrInvalidArgument, "proxy amount")
 	}
 	if cfg.TLSConfig != nil && len(cfg.TLSConfig.Certificates) == 0 {
 		return nil, errCode(ErrInvalidArgument, "proxy tls config requires certificates")
@@ -212,6 +218,48 @@ func parseApprovalHeader(v string) ([]byte, *Error) {
 	return raw, nil
 }
 
+// proxyAmountMinor resolves the monetary amount from a JSON request body
+// ("amount" or "amount_minor", which must agree when both are present) and
+// falls back to the configured default for non-JSON or amount-less bodies.
+func (p *ProxyHandler) proxyAmountMinor(body []byte) (int64, *Error) {
+	if len(body) == 0 || body[0] != '{' {
+		return p.cfg.AmountMinor, nil
+	}
+	val, jerr := parseStrictJSON(body)
+	if jerr != nil {
+		return p.cfg.AmountMinor, nil
+	}
+	obj, ok := val.(map[string]any)
+	if !ok {
+		return p.cfg.AmountMinor, nil
+	}
+	rawAmount, hasAmount := obj["amount"]
+	rawMinor, hasMinor := obj["amount_minor"]
+	if hasAmount && hasMinor {
+		a, aok := jsonIntegerMinor(rawAmount)
+		b, bok := jsonIntegerMinor(rawMinor)
+		if !aok || !bok || a != b {
+			return 0, errCode(ErrAmountInvalid, "amount and amount_minor disagree or are invalid")
+		}
+		return a, nil
+	}
+	if hasAmount {
+		amt, iok := jsonIntegerMinor(rawAmount)
+		if !iok {
+			return 0, errCode(ErrAmountInvalid, "amount must be a non-negative integer")
+		}
+		return amt, nil
+	}
+	if hasMinor {
+		amt, iok := jsonIntegerMinor(rawMinor)
+		if !iok {
+			return 0, errCode(ErrAmountInvalid, "amount_minor must be a non-negative integer")
+		}
+		return amt, nil
+	}
+	return p.cfg.AmountMinor, nil
+}
+
 func (p *ProxyHandler) call(method string, host string, port uint16, path string, headers http.Header, body []byte, idemHeader string, approval []byte) (EgressResult, *Error) {
 	var out EgressResult
 	em, ok := egressMethodOf(method)
@@ -241,8 +289,12 @@ func (p *ProxyHandler) call(method string, host string, port uint16, path string
 			idemKey[0] = 1
 		}
 	}
-	return p.cfg.Agent.executeEgressWithApproval(p.cfg.SecretID, p.cfg.ResourceID, em, host, port, path,
-		proxyRequestHeaders(headers), body, idemKey, IdempotencyClassIdempotentSafe, approval)
+	amountMinor, aerr := p.proxyAmountMinor(body)
+	if aerr != nil {
+		return out, aerr
+	}
+	return p.cfg.Agent.executeEgressWithApprovalAmount(p.cfg.SecretID, p.cfg.ResourceID, em, host, port, path,
+		proxyRequestHeaders(headers), body, idemKey, IdempotencyClassIdempotentSafe, approval, amountMinor)
 }
 
 // ServeHTTP dispatches CONNECT and plain HTTP forward-proxy requests.
@@ -311,8 +363,10 @@ func (p *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (p *ProxyHandler) writeProxyError(w http.ResponseWriter, err *Error) {
 	status := http.StatusForbidden
 	switch err.Code {
-	case ErrEgressHostDenied, ErrCapabilityDenied, ErrEscrowRequired, ErrEscrowInvalid, ErrApprovalInvalid, ErrApprovalExpired:
+	case ErrEgressHostDenied, ErrCapabilityDenied, ErrEscrowRequired, ErrEscrowInvalid, ErrApprovalInvalid, ErrApprovalExpired, ErrAmountInvalid, ErrSpendLimitExceeded, ErrReceiptExpired:
 		status = http.StatusForbidden
+	case ErrRateLimitExceeded:
+		status = http.StatusTooManyRequests
 	case ErrEgressRequestInvalid, ErrMalformed, ErrInvalidArgument:
 		status = http.StatusBadRequest
 	case ErrResourceExhausted:

@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -79,6 +80,9 @@ type serveRuntime struct {
 	escrowApprover   ed25519.PublicKey
 	escrowRequired   bool
 	closed           bool
+	auth             *core.MutationAuthority
+	authMu           sync.Mutex
+	seq              atomic.Uint64
 
 	proofMu  sync.Mutex
 	clearing map[uint64]serveClearingProof
@@ -103,6 +107,12 @@ func (rt *serveRuntime) Close() {
 	if rt.custodian != nil {
 		_ = rt.custodian.Close()
 	}
+}
+
+// nextSequence returns a strictly increasing per-workload envelope sequence
+// for MutationAuthority submissions on the MCP and proxy paths.
+func (rt *serveRuntime) nextSequence() uint64 {
+	return rt.seq.Add(1)
 }
 
 // attest produces a fresh software attestation for each egress call so the
@@ -281,6 +291,7 @@ func (rt *serveRuntime) exportProof(seq uint64) ([]byte, *core.Error) {
 		CheckpointBody: body, CheckpointBundle: bundle,
 		Attestation: att, AttestationEvidence: evidence,
 		AttestationPublicKey: attPub, AttestationProvider: "software-ed25519",
+		AllowPrivateHosts: rt.cfg != nil && rt.cfg.AllowPrivateHosts,
 	}
 	return core.BuildProofBundle(input)
 }
@@ -614,13 +625,42 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 		}
 	}()
 
+	// In-memory authority enforces policy amount, cumulative spend, escrow
+	// threshold, and rate limits on every MCP and proxy mutation. Egress
+	// receipts remain durable in serve.wal; authority state is per process.
+	authLog, alerr := core.NewReceiptLog(core.ReceiptLogConfig{
+		Sink: &core.MemorySink{}, LogSigner: logPriv, Suite: core.DefaultSuitePolicy(),
+		CheckpointEntries: 1 << 30, MaxBytes: 64 << 20,
+	})
+	if alerr != nil {
+		return nil, alerr
+	}
+	approvers := map[[16]byte]ed25519.PublicKey{}
+	if len(escrowApprover) == ed25519.PublicKeySize {
+		var aid [16]byte
+		if rawID, idErr := parseHex(strings.TrimSpace(cfg.ApproverID), 16); idErr == nil {
+			copy(aid[:], rawID)
+		}
+		approvers[aid] = escrowApprover
+	}
+	auth, auerr := core.NewMutationAuthority(core.AuthorityConfig{
+		Tick: core.BootClock{}, Log: authLog, Approvers: approvers,
+		MaxIdempotency: 4096, MaxEscrows: 4096,
+	})
+	if auerr != nil {
+		return nil, auerr
+	}
+	if aerr := auth.ApplyPolicy(policyBytes, tick); aerr != nil {
+		return nil, aerr
+	}
+
 	rt := &serveRuntime{
 		cfg: cfg, baseDir: baseDir, custodian: cust, wal: wal, log: receiptLog, pipeline: pipeline,
 		tools: cfg.ServeTools, workloadID: workload, secretID: secretID, measurement: measurement,
 		attestKey: attestPriv, verifier: verifier, policyHash: snap.PolicyHash,
 		policyBytes: policyBytes, logPriv: logPriv,
 		mldsaSigner: mldsaSigner, mldsaPub: mldsaPub, credentialHeader: credentialHeader,
-		escrowApprover: escrowApprover, escrowRequired: escrowRequired,
+		escrowApprover: escrowApprover, escrowRequired: escrowRequired, auth: auth,
 		clearing: map[uint64]serveClearingProof{}, evidence: map[[32]byte][]byte{},
 	}
 	agentCfg := core.AgentEgressConfig{
@@ -629,6 +669,7 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 		Tick: core.BootClock{}, Policy: snap,
 		CredentialHeader: credentialHeader, EscrowApprover: escrowApprover,
 		OnClearing: rt.recordClearing, AllowPrivateHosts: cfg.AllowPrivateHosts,
+		Authority: auth, NextSequence: rt.nextSequence, AuthorityMu: &rt.authMu,
 	}
 	bindings := make([]core.MCPToolBinding, 0, len(cfg.ServeTools))
 	for _, t := range cfg.ServeTools {
@@ -651,9 +692,16 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 		default:
 			return nil, serveErr(core.ErrInvalidArgument, "serve tool idempotency_class invalid")
 		}
+		if t.AmountField != "" && t.Amount != nil {
+			return nil, serveErr(core.ErrInvalidArgument, "serve tool amount and amount_field are mutually exclusive")
+		}
+		if t.Amount != nil && *t.Amount < 0 {
+			return nil, serveErr(core.ErrInvalidArgument, "serve tool amount must be non-negative")
+		}
 		bindings = append(bindings, core.MCPToolBinding{
 			Name: t.Name, ResourceID: t.ResourceID, Host: t.Host, Port: t.Port,
 			Method: em, Path: t.Path, SecretID: secretID, IdempotencyClass: class, ArgumentsSchema: schema,
+			AmountField: t.AmountField, Amount: t.Amount,
 		})
 	}
 	gateway, gerr := core.NewMCPGateway(core.MCPGatewayConfig{
@@ -680,7 +728,7 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 	proxy, perr2 := core.NewProxyHandler(core.ProxyConfig{
 		Agent: agentCfg, AllowedHosts: cfg.Hosts, SecretID: secretID, ResourceID: resourceID,
 		PathPrefix: cfg.PathPrefix, MaxBodyBytes: cfg.MaxBodyBytes, TLSConfig: tlsCfg,
-		AllowPrivateHosts: cfg.AllowPrivateHosts,
+		AllowPrivateHosts: cfg.AllowPrivateHosts, AmountMinor: cfg.AmountMinor,
 	})
 	if perr2 != nil {
 		return nil, perr2

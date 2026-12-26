@@ -24,10 +24,17 @@ import (
 // digest, content digest, policy hash, attestation result, escrow approval,
 // and receipt-chain action digest. Downstream APIs verify it offline.
 const (
-	ClearingStatementVersion  = 1
+	ClearingStatementVersion  = 2
 	ClearingStatementMaxBytes = 1024
-	ClearingReceiptMaxBytes   = 16384
-	ClearingReceiptHardCap    = 16384
+	// ClearingReceiptTTLMs is the default receipt validity bound (5 minutes).
+	ClearingReceiptTTLMs = 300000
+	// ClearingMaxClockSkewMs is the maximum tolerated downstream clock skew
+	// for a receipt issuance timestamp (5 seconds).
+	ClearingMaxClockSkewMs = 5000
+	// MaxClearingReceiptTTLMs bounds any issuer-declared expiry interval.
+	MaxClearingReceiptTTLMs = 24 * 60 * 60 * 1000
+	ClearingReceiptMaxBytes = 16384
+	ClearingReceiptHardCap  = 16384
 
 	ClearingHeaderReceipt       = "Rail-Clearing-Receipt"
 	ClearingHeaderContentDigest = "Content-Digest"
@@ -75,6 +82,8 @@ type ClearingStatement struct {
 	EscrowApprovalDigest    [32]byte
 	RequestDigest           [32]byte
 	RequestBindingDigest    [32]byte
+	IssuedAtMs              uint64
+	ExpMs                   uint64
 }
 
 // EncodeClearingStatement encodes the canonical 24-item deterministic CBOR
@@ -115,8 +124,11 @@ func encodeClearingStatementWithMode(s *ClearingStatement, dst []byte, allowPriv
 	if s.BodyLen > uint64(MaxStreamBodyBytes) {
 		return 0, errCode(ErrMalformed, "clearing statement body length")
 	}
+	if s.IssuedAtMs == 0 || s.ExpMs < s.IssuedAtMs || s.ExpMs-s.IssuedAtMs > MaxClearingReceiptTTLMs {
+		return 0, errCode(ErrMalformed, "clearing statement lifetime")
+	}
 	w := newCBORWriter(dst)
-	ok := w.ArrayHeader(24) &&
+	ok := w.ArrayHeader(26) &&
 		w.Uint(uint64(s.Version)) &&
 		w.Uint(s.ResourceID) &&
 		w.Uint(uint64(s.Method)) &&
@@ -140,7 +152,9 @@ func encodeClearingStatementWithMode(s *ClearingStatement, dst []byte, allowPriv
 		w.Text(s.CredentialHeader) &&
 		w.Bstr(s.EscrowApprovalDigest[:]) &&
 		w.Bstr(s.RequestDigest[:]) &&
-		w.Bstr(s.RequestBindingDigest[:])
+		w.Bstr(s.RequestBindingDigest[:]) &&
+		w.Uint(s.IssuedAtMs) &&
+		w.Uint(s.ExpMs)
 	if !ok {
 		return 0, errCode(ErrReceiptTooLarge, "clearing statement buffer")
 	}
@@ -181,8 +195,8 @@ func DecodeClearingStatementWithMode(b []byte, allowPrivate bool) (*ClearingStat
 		return nil, errCode(ErrReceiptMalformed, "clearing statement length")
 	}
 	d := &cborDecoder{b: b}
-	n, err := d.ArrayLen(24)
-	if err != nil || n != 24 {
+	n, err := d.ArrayLen(26)
+	if err != nil || n != 26 {
 		return nil, errCode(ErrReceiptMalformed, "clearing statement array")
 	}
 	s := &ClearingStatement{}
@@ -272,6 +286,12 @@ func DecodeClearingStatementWithMode(b []byte, allowPrivate bool) (*ClearingStat
 	if !take32(&s.EscrowApprovalDigest) || !take32(&s.RequestDigest) || !take32(&s.RequestBindingDigest) {
 		return fail()
 	}
+	if s.IssuedAtMs, e = d.Uint(); e != nil {
+		return fail()
+	}
+	if s.ExpMs, e = d.Uint(); e != nil {
+		return fail()
+	}
 	if ferr := d.Finish(); ferr != nil {
 		return nil, errCode(ErrReceiptMalformed, "clearing statement trailing bytes")
 	}
@@ -285,6 +305,37 @@ func DecodeClearingStatementWithMode(b []byte, allowPrivate bool) (*ClearingStat
 		return nil, errCode(ErrReceiptMalformed, "clearing statement non-canonical")
 	}
 	return s, nil
+}
+
+// CheckClearingReceiptLifetime enforces the receipt issuance/expiry window
+// against a verifier clock. A zero replayWindowMs uses the 5-minute default;
+// a negative value disables only the replay-age bound while still enforcing
+// the issuer-declared exp_ms and future-clock-skew bound.
+func CheckClearingReceiptLifetime(stmt *ClearingStatement, nowMs int64, replayWindowMs int64) *Error {
+	if stmt == nil || stmt.IssuedAtMs == 0 || stmt.ExpMs < stmt.IssuedAtMs {
+		return errCode(ErrReceiptMalformed, "clearing statement lifetime")
+	}
+	if nowMs < 0 {
+		return errCode(ErrReceiptExpired, "receipt verifier clock invalid")
+	}
+	now := uint64(nowMs)
+	if stmt.IssuedAtMs > now+ClearingMaxClockSkewMs {
+		return errCode(ErrReceiptExpired, "receipt issued in future")
+	}
+	if now > stmt.ExpMs {
+		return errCode(ErrReceiptExpired, "receipt expired")
+	}
+	if replayWindowMs < 0 {
+		return nil
+	}
+	window := replayWindowMs
+	if window == 0 {
+		window = ClearingReceiptTTLMs
+	}
+	if now > stmt.IssuedAtMs && now-stmt.IssuedAtMs > uint64(window) {
+		return errCode(ErrReceiptExpired, "receipt outside replay window")
+	}
+	return nil
 }
 
 // clearingHeaderExcluded reports whether an HTTP header is excluded from the
@@ -834,4 +885,20 @@ func PolicyRequiresEscrow(snap *Snapshot, resourceID uint64) bool {
 		return false
 	}
 	return rule.Flags&PolicyRuleFlagRequireEscrow != 0
+}
+
+// PolicyRuleLimits returns the effective policy rule for resourceID.
+func PolicyRuleLimits(snap *Snapshot, resourceID uint64) (PolicyRule, bool) {
+	if snap == nil || resourceID == 0 {
+		return PolicyRule{}, false
+	}
+	rule, _, _, ok := snap.lookupRule(resourceID)
+	return rule, ok
+}
+
+// PolicyRuleHasAmountLimits reports whether a rule constrains monetary
+// amounts or escrow thresholds and therefore requires a declared amount.
+func PolicyRuleHasAmountLimits(rule PolicyRule) bool {
+	return rule.MaxAmountMinor > 0 || rule.SpendLimitMinor > 0 ||
+		rule.EscrowThresholdMinor > 0 || rule.Flags&PolicyRuleFlagRequireEscrow != 0
 }

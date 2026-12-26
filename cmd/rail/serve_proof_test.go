@@ -228,9 +228,15 @@ func TestServeTrustBundleAndProofExport(t *testing.T) {
 	if werr := os.WriteFile(proofFile, proofRaw, 0o600); werr != nil {
 		t.Fatal(werr)
 	}
-	code, stdout, stderr := captureRun(t, "verify", "bundle", "--bundle", proofFile, "--json")
+	code, stdout, stderr := captureRun(t, "verify", "bundle", "--bundle", proofFile, "--pub", hex.EncodeToString(ks.LogPub), "--json")
 	if code != exitOK {
 		t.Fatalf("verify bundle exit %d: %s %s", code, stdout, stderr)
+	}
+	if code, _, _ := captureRun(t, "verify", "bundle", "--bundle", proofFile, "--json"); code != exitVerify {
+		t.Fatalf("verify bundle without pinned key exit %d", code)
+	}
+	if code, _, stderr := captureRun(t, "verify", "bundle", "--bundle", proofFile, "--allow-embedded-keys", "--json"); code != exitOK {
+		t.Fatalf("verify bundle embedded keys exit %d: %s", code, stderr)
 	}
 	var cliResult core.ProofBundleResult
 	if jerr := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &cliResult); jerr != nil {
@@ -254,13 +260,19 @@ func TestServeTrustBundleAndProofExport(t *testing.T) {
 	if !strings.Contains(stdout, `"verified":true`) || !strings.Contains(stdout, `"witness_epochs":1`) {
 		t.Fatalf("verify trust-bundle output: %s", stdout)
 	}
+	if code, _, _ := captureRun(t, "verify", "trust-bundle", "--bundle", trustFile, "--json"); code != exitVerify {
+		t.Fatalf("verify trust-bundle without pinned key exit %d", code)
+	}
+	if code, _, stderr := captureRun(t, "verify", "trust-bundle", "--bundle", trustFile, "--allow-embedded-keys", "--json"); code != exitOK {
+		t.Fatalf("verify trust-bundle embedded keys exit %d: %s", code, stderr)
+	}
 	// Tampered proof bundle is rejected offline.
 	tampered := bytes.Replace(proofRaw, []byte(`"version": 1`), []byte(`"version": 2`), 1)
 	badFile := filepath.Join(t.TempDir(), "bad-proof.json")
 	if werr := os.WriteFile(badFile, tampered, 0o600); werr != nil {
 		t.Fatal(werr)
 	}
-	if code, _, _ := captureRun(t, "verify", "bundle", "--bundle", badFile, "--json"); code != exitVerify {
+	if code, _, _ := captureRun(t, "verify", "bundle", "--bundle", badFile, "--pub", hex.EncodeToString(ks.LogPub), "--json"); code != exitVerify {
 		t.Fatalf("tampered proof bundle exit %d", code)
 	}
 

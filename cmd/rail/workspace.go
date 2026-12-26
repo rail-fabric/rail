@@ -70,6 +70,10 @@ type serveToolConfig struct {
 	Path             string `json:"path"`
 	ArgumentsSchema  string `json:"arguments_schema,omitempty"`
 	IdempotencyClass string `json:"idempotency_class,omitempty"`
+	// AmountField names the tool argument carrying monetary minor units.
+	AmountField string `json:"amount_field,omitempty"`
+	// Amount fixes the monetary minor-unit amount for every call.
+	Amount *int64 `json:"amount,omitempty"`
 }
 
 func errOf(code, detail string) *core.Error {

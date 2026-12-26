@@ -36,6 +36,7 @@ func verifyTrustBundle(args []string) int {
 	bundlePath := fs.String("bundle", "", "trust bundle JSON file")
 	pubHex := fs.String("pub", "", "pinned Ed25519 log public key hex")
 	mldsaPubHex := fs.String("mldsa-pub", "", "pinned ML-DSA-65 public key hex (optional)")
+	allowEmbedded := fs.Bool("allow-embedded-keys", false, "development only: trust keys embedded in the bundle")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	if ok, code := parse(fs, args); !ok {
 		return code
@@ -48,12 +49,19 @@ func verifyTrustBundle(args []string) int {
 		}
 		return exitVerify
 	}
-	if *bundlePath == "" || strings.TrimSpace(*pubHex) == "" {
-		return fail(core.ErrInvalidArgument, "missing bundle or pub")
+	if *bundlePath == "" {
+		return fail(core.ErrInvalidArgument, "missing bundle")
 	}
-	pubRaw, perr := parseHex(*pubHex, ed25519.PublicKeySize)
-	if perr != nil {
-		return fail(perr.Code, perr.Detail)
+	if strings.TrimSpace(*pubHex) == "" && !*allowEmbedded {
+		return fail(core.ErrInvalidArgument, "missing --pub (or explicit --allow-embedded-keys)")
+	}
+	var pubRaw []byte
+	if strings.TrimSpace(*pubHex) != "" {
+		var perr *core.Error
+		pubRaw, perr = parseHex(*pubHex, ed25519.PublicKeySize)
+		if perr != nil {
+			return fail(perr.Code, perr.Detail)
+		}
 	}
 	var mlPub []byte
 	if strings.TrimSpace(*mldsaPubHex) != "" {
@@ -89,9 +97,11 @@ func verifyBundle(args []string) int {
 	fs := flag.NewFlagSet("verify bundle", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	bundlePath := fs.String("bundle", "", "clearing proof bundle JSON file")
-	pubHex := fs.String("pub", "", "pinned Ed25519 log public key hex (optional)")
+	pubHex := fs.String("pub", "", "pinned Ed25519 log public key hex (required unless --allow-embedded-keys)")
 	mldsaPubHex := fs.String("mldsa-pub", "", "pinned ML-DSA-65 public key hex (optional)")
 	requireHardware := fs.Bool("require-hardware", false, "require hardware-rooted attestation")
+	allowEmbedded := fs.Bool("allow-embedded-keys", false, "development only: trust keys embedded in the bundle")
+	allowPrivate := fs.Bool("allow-private-hosts", false, "allow loopback/private hosts recorded in a development bundle")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	pretty := fs.Bool("pretty", false, "human-friendly output")
 	if ok, code := parse(fs, args); !ok {
@@ -113,7 +123,10 @@ func verifyBundle(args []string) int {
 	if *bundlePath == "" {
 		return fail(core.ErrInvalidArgument, "missing bundle")
 	}
-	opts := core.ProofBundleVerifyOptions{RequireHardware: *requireHardware}
+	if strings.TrimSpace(*pubHex) == "" && !*allowEmbedded {
+		return fail(core.ErrInvalidArgument, "missing --pub (or explicit --allow-embedded-keys)")
+	}
+	opts := core.ProofBundleVerifyOptions{RequireHardware: *requireHardware, AllowPrivateHosts: *allowPrivate}
 	if strings.TrimSpace(*pubHex) != "" {
 		raw, perr := parseHex(*pubHex, ed25519.PublicKeySize)
 		if perr != nil {

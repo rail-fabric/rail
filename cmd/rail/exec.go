@@ -311,7 +311,7 @@ func runExec(args []string) int {
 		}
 		emitJSON(m)
 	}
-	return runChildWorkload(baseDir, cfg, wlHex, childArgs, *external, *requireI1, *namespace, os.Stdout, beforeRun)
+	return runChildWorkload(baseDir, cfg, wlHex, childArgs, *external, *requireI1, *namespace, "", os.Stdout, beforeRun)
 }
 
 func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPolicy, idem [16]byte, env []byte, wlHex string, resourceID uint64, amount int64, fencing uint64, childArgs []string, namespace bool) *core.Error {
@@ -324,19 +324,28 @@ func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPo
 		return errOf("IO_ERROR", "cannot write pending envelope")
 	}
 	cmdCopy := append([]string(nil), childArgs...)
-	meta := map[string]any{
-		"escrow_id": idHex, "workload_id": wlHex, "resource_id": resourceID, "amount_minor": amount,
-		"policy_hash": hex.EncodeToString(p.Hash[:]), "fencing_token": fencing,
-		"command": cmdCopy, "namespace": namespace,
+	wd, wderr := os.Getwd()
+	if wderr != nil {
+		return errOf("IO_ERROR", "cannot resolve working directory")
 	}
-	metaBytes, _ := json.MarshalIndent(meta, "", "  ")
+	wd = filepath.Clean(wd)
+	meta := pendingEscrowMeta{
+		EscrowID: idHex, WorkloadID: wlHex, ResourceID: resourceID, AmountMinor: amount,
+		PolicyHash: hex.EncodeToString(p.Hash[:]), FencingToken: fencing,
+		Command: cmdCopy, Namespace: namespace,
+		WorkingDir: wd, WorkingDirSHA256: pendingWorkingDirDigest(wd),
+	}
+	if serr := signPendingEscrow(baseDir, cfg, &meta); serr != nil {
+		return serr
+	}
+	metaBytes, _ := json.MarshalIndent(&meta, "", "  ")
 	if werr := writeFileAtomic(filepath.Join(pendingDir, idHex+".json"), append(metaBytes, '\n'), 0o600); werr != nil {
 		return errOf("IO_ERROR", "cannot write pending metadata")
 	}
 	return nil
 }
 
-func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childArgs []string, external, requireI1, namespace bool, stdout io.Writer, beforeRun func(sockPath string)) int {
+func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childArgs []string, external, requireI1, namespace bool, workingDir string, stdout io.Writer, beforeRun func(sockPath string)) int {
 	secretPath := resolvePath(baseDir, cfg.SecretFile)
 	secretBuf, secretLen, serr := core.ReadLockedFile(secretPath, core.MaxSecretBytes)
 	if serr != nil {
@@ -492,6 +501,9 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 		return exitUsage
 	}
 	cmd := exec.CommandContext(ctx, childArgs[0], childArgs[1:]...)
+	if workingDir != "" {
+		cmd.Dir = workingDir
+	}
 	childExtra := map[string]string{
 		"RAIL_IPC_SOCKET":  sockPath,
 		"RAIL_WORKLOAD_ID": wlHex,

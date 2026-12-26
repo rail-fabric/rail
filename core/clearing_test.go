@@ -178,10 +178,11 @@ func (e *clearingEnv) trustBundle(t *testing.T) ([]byte, *TrustBundleKeySet) {
 
 func TestClearingStatementCanonicalAndRejections(t *testing.T) {
 	stmt := &ClearingStatement{
-		Version: 1, ResourceID: 42, Method: EgressMethodPOST, Scheme: 1,
+		Version: ClearingStatementVersion, ResourceID: 42, Method: EgressMethodPOST, Scheme: 1,
 		Host: "api.example.test", Port: 443, Path: "/v1/echo?x=1",
 		BodyLen: 5, FencingToken: 1, PolicyEpoch: 1, AuthorityEpoch: 1,
 		CredentialHeader: "authorization",
+		IssuedAtMs:       1767225600000, ExpMs: 1767225600000 + ClearingReceiptTTLMs,
 	}
 	for i := 0; i < 32; i++ {
 		stmt.HeadersDigest[i] = byte(i + 1)
@@ -709,5 +710,60 @@ func TestClearingHeaderSpoofingStrippedByProxy(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Name != "x-custom" {
 		t.Fatalf("proxy headers: %+v", got)
+	}
+}
+
+func TestClearingReceiptLifetimeExpiryAfterReplayEviction(t *testing.T) {
+	env := newClearingEnv(t, false, false)
+	const issued int64 = 1767225600000
+	env.cfg.NowMs = func() int64 { return issued }
+	body := []byte(`{"query":"lifetime"}`)
+	if _, err := env.send(t, 0x71, body, nil); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	_, ks := env.trustBundle(t)
+	nowMs := issued + 10
+	mw, merr := NewClearingMiddleware(ClearingMiddlewareConfig{
+		Trust: ks, ReplayWindow: 100 * time.Millisecond,
+		Now: func() time.Time { return time.UnixMilli(nowMs) },
+	})
+	if merr != nil {
+		t.Fatal(merr)
+	}
+	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	buildReq := func() *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "http://api.example.test/v1/echo", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Test", "abc")
+		req.Header.Set("Rail-Clearing-Receipt", env.header(ClearingHeaderReceipt))
+		req.Header.Set("Content-Digest", env.header(ClearingHeaderContentDigest))
+		return req
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, buildReq())
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("fresh receipt rejected: %d %s", rec.Code, rec.Body.String())
+	}
+	// After replay_window_ms the replay entry expires; the same receipt must
+	// fail closed as RECEIPT_EXPIRED instead of being accepted again.
+	nowMs = issued + 200
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, buildReq())
+	if rec2.Code != http.StatusForbidden || !strings.Contains(rec2.Body.String(), ErrReceiptExpired) {
+		t.Fatalf("expired receipt accepted after replay eviction: %d %s", rec2.Code, rec2.Body.String())
+	}
+	// A receipt timestamp beyond clock skew is rejected as expired.
+	futureNow := issued - (ClearingMaxClockSkewMs + 1)
+	mwFuture, ferr := NewClearingMiddleware(ClearingMiddlewareConfig{
+		Trust: ks, ReplayWindow: time.Minute,
+		Now: func() time.Time { return time.UnixMilli(futureNow) },
+	})
+	if ferr != nil {
+		t.Fatal(ferr)
+	}
+	rec3 := httptest.NewRecorder()
+	mwFuture(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })).ServeHTTP(rec3, buildReq())
+	if rec3.Code != http.StatusForbidden || !strings.Contains(rec3.Body.String(), ErrReceiptExpired) {
+		t.Fatalf("future receipt accepted: %d %s", rec3.Code, rec3.Body.String())
 	}
 }

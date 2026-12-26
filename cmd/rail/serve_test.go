@@ -45,7 +45,7 @@ func serveTestWorkspace(t testing.TB, addr string) (string, *workspaceConfig) {
 		ResourceID: 1, ServeAddr: addr,
 		ServeTools: []serveToolConfig{{
 			Name: "echo", ResourceID: 1, Host: "api.example.test", Port: 443,
-			Method: "POST", Path: "/v1/echo",
+			Method: "POST", Path: "/v1/echo", Amount: int64Ptr(0),
 		}},
 	}
 	raw, err := json.MarshalIndent(cfg, "", "  ")

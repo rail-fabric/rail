@@ -14,9 +14,9 @@ use std::sync::Mutex;
 
 use crate::json::{JsonValue, canonical_json, parse_json};
 use crate::verify::clearing::{
-    ClearingStatement, VerifiedClearing, canonical_headers_digest,
-    canonical_request_binding_digest, clearing_method_code, parse_clearing_receipt_header,
-    parse_content_digest_header, verify_clearing_receipt,
+    CLEARING_MAX_CLOCK_SKEW_MS, CLEARING_RECEIPT_TTL_MS, ClearingStatement, VerifiedClearing,
+    canonical_headers_digest, canonical_request_binding_digest, clearing_method_code,
+    parse_clearing_receipt_header, parse_content_digest_header, verify_clearing_receipt,
 };
 use crate::verify::ed25519;
 use crate::verify::sha256::sha256;
@@ -478,8 +478,27 @@ impl ClearingVerifier {
         if self.cfg.require_escrow && stmt.escrow_approval_digest == [0u8; 32] {
             return Err(err("ESCROW_REQUIRED", "escrow approval required"));
         }
+        self.check_lifetime(stmt, now_ms)?;
         self.check_replay(stmt, verified.receipt_id, now_ms)?;
         Ok(verified)
+    }
+
+    fn check_lifetime(&self, stmt: &ClearingStatement, now_ms: u64) -> Result<(), SdkError> {
+        if stmt.issued_at_ms > now_ms.saturating_add(CLEARING_MAX_CLOCK_SKEW_MS) {
+            return Err(err("RECEIPT_EXPIRED", "receipt issued in future"));
+        }
+        if now_ms > stmt.exp_ms {
+            return Err(err("RECEIPT_EXPIRED", "receipt expired"));
+        }
+        let window = match self.cfg.replay_window_ms {
+            None => CLEARING_RECEIPT_TTL_MS,
+            Some(0) => return Ok(()),
+            Some(w) => w,
+        };
+        if now_ms > stmt.issued_at_ms && now_ms - stmt.issued_at_ms > window {
+            return Err(err("RECEIPT_EXPIRED", "receipt outside replay window"));
+        }
+        Ok(())
     }
 
     /// Convenience wrapper accepting any iterator of header name/value pairs.

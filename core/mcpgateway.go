@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 // MCP 2026-07-28 stateless Streamable HTTP gateway (SPEC-007 §3.10).
@@ -63,6 +65,20 @@ type AgentEgressConfig struct {
 	// AllowPrivateHosts mirrors the explicit development opt-in used by
 	// rail serve --allow-private-hosts. It is false by default.
 	AllowPrivateHosts bool
+	// Authority, when non-nil, enforces policy, amount, cumulative spend,
+	// escrow threshold, and rate limits identically to rail exec before any
+	// egress mutation is authorized.
+	Authority *MutationAuthority
+	// NextSequence supplies strictly increasing per-workload envelope
+	// sequences for MutationAuthority submissions. Required with Authority.
+	NextSequence func() uint64
+	// NowMs supplies the wall-clock issuance timestamp in Unix milliseconds.
+	// Nil uses time.Now().UnixMilli().
+	NowMs func() int64
+	// AuthorityMu serializes sequence allocation and MutationAuthority
+	// submissions so concurrent MCP/proxy calls cannot submit sequences out
+	// of order. It does not cover egress or upstream I/O.
+	AuthorityMu *sync.Mutex
 }
 
 func (c *AgentEgressConfig) validate() *Error {
@@ -80,6 +96,9 @@ func (c *AgentEgressConfig) validate() *Error {
 	}
 	if len(c.EscrowApprover) > 0 && len(c.EscrowApprover) != ed25519.PublicKeySize {
 		return errCode(ErrInvalidArgument, "agent escrow approver")
+	}
+	if c.Authority != nil && c.NextSequence == nil {
+		return errCode(ErrInvalidArgument, "agent authority sequence source")
 	}
 	return nil
 }
@@ -113,15 +132,80 @@ func egressHeadersCanonical(h []EgressHeader) []EgressHeader {
 // binding, request-bound clearing receipt generation, WAL durability, and JIT
 // egress injection.
 func (c *AgentEgressConfig) executeEgress(secretID [16]byte, resourceID uint64, method uint8, host string, port uint16, path string, headers []EgressHeader, body []byte, idemKey [16]byte, class IdempotencyClass) (EgressResult, *Error) {
-	return c.executeEgressWithApproval(secretID, resourceID, method, host, port, path, headers, body, idemKey, class, nil)
+	return c.executeEgressWithApprovalAmount(secretID, resourceID, method, host, port, path, headers, body, idemKey, class, nil, 0)
 }
 
 // executeEgressWithApproval extends executeEgress with optional human escrow
 // Approval bytes (192-byte RAILAPR1) for rules with require_escrow.
 func (c *AgentEgressConfig) executeEgressWithApproval(secretID [16]byte, resourceID uint64, method uint8, host string, port uint16, path string, headers []EgressHeader, body []byte, idemKey [16]byte, class IdempotencyClass, approval []byte) (EgressResult, *Error) {
+	return c.executeEgressWithApprovalAmount(secretID, resourceID, method, host, port, path, headers, body, idemKey, class, approval, 0)
+}
+
+func reasonToEgressError(reason ReasonCode) *Error {
+	switch reason {
+	case ReasonAmountInvalid:
+		return errCode(ErrAmountInvalid, "amount rejected by policy")
+	case ReasonSpendLimit:
+		return errCode(ErrSpendLimitExceeded, "spend limit exceeded")
+	case ReasonRateLimit:
+		return errCode(ErrRateLimitExceeded, "rate limit exceeded")
+	case ReasonResourceNotAllowed, ReasonCapabilityDenied:
+		return errCode(ErrCapabilityDenied, "policy resource not allowed")
+	case ReasonEscrowExpired:
+		return errCode(ErrEscrowExpired, "escrow expired")
+	case ReasonEscrowInvalid:
+		return errCode(ErrEscrowInvalid, "escrow invalid")
+	case ReasonEscrowRequired:
+		return errCode(ErrEscrowRequired, "escrow approval required")
+	case ReasonStaleEpoch:
+		return errCode(ErrStaleEpoch, "policy epoch stale")
+	case ReasonLeaseExpired:
+		return errCode(ErrLeaseExpired, "authority lease expired")
+	case ReasonIdempotencyConflict, ReasonSequenceReplay:
+		return errCode(ErrIdempotencyConflict, "idempotency conflict")
+	default:
+		return errCode(ErrCapabilityDenied, "policy denied request")
+	}
+}
+
+func policyEscrowRequiredAtAmount(snap *Snapshot, resourceID uint64, amountMinor int64) bool {
+	rule, ok := PolicyRuleLimits(snap, resourceID)
+	if !ok {
+		return false
+	}
+	return rule.Flags&PolicyRuleFlagRequireEscrow != 0 ||
+		(rule.EscrowThresholdMinor > 0 && amountMinor >= rule.EscrowThresholdMinor)
+}
+
+func (c *AgentEgressConfig) verifyEgressApproval(approval []byte, digest [32]byte, idemKey [16]byte, fencingToken, policyEpoch, authorityEpoch uint64, nowTick uint64) ([32]byte, *Error) {
+	var zero [32]byte
+	if len(c.EscrowApprover) != ed25519.PublicKeySize {
+		return zero, errCode(ErrEscrowInvalid, "escrow approver not configured")
+	}
+	a, aerr := VerifyApproval(approval, c.EscrowApprover)
+	if aerr != nil {
+		return zero, aerr
+	}
+	if a.RequestDigest != digest || a.IdempotencyKey != idemKey || a.FencingToken != fencingToken ||
+		a.PolicyEpoch != policyEpoch || a.AuthorityEpoch != authorityEpoch {
+		return zero, errCode(ErrApprovalInvalid, "approval binding mismatch")
+	}
+	if nowTick >= a.ExpiresTick {
+		return zero, errCode(ErrApprovalExpired, "approval expired")
+	}
+	return ApprovalDigest(approval), nil
+}
+
+// executeEgressWithApprovalAmount extends executeEgressWithApproval with the
+// monetary amount (minor units) that policy max_amount_minor, cumulative
+// spend_limit_minor, escrow_threshold_minor, and rate_limit are evaluated on.
+func (c *AgentEgressConfig) executeEgressWithApprovalAmount(secretID [16]byte, resourceID uint64, method uint8, host string, port uint16, path string, headers []EgressHeader, body []byte, idemKey [16]byte, class IdempotencyClass, approval []byte, amountMinor int64) (EgressResult, *Error) {
 	var out EgressResult
 	if err := c.validate(); err != nil {
 		return out, err
+	}
+	if amountMinor < 0 {
+		return out, errCode(ErrAmountInvalid, "negative amount")
 	}
 	if isZero16(secretID) || isZero16(idemKey) || host == "" || path == "" {
 		return out, errCode(ErrInvalidArgument, "egress call arguments")
@@ -141,6 +225,13 @@ func (c *AgentEgressConfig) executeEgressWithApproval(secretID [16]byte, resourc
 		port = 443
 	}
 	nowTick := c.Tick.NowTick()
+	nowMs := time.Now().UnixMilli()
+	if c.NowMs != nil {
+		nowMs = c.NowMs()
+	}
+	if nowMs <= 0 || nowMs > (1<<62) {
+		return out, errCode(ErrInvalidArgument, "egress wall clock")
+	}
 	attestation := c.Attestation
 	if c.AttestationSource != nil {
 		var aerr *Error
@@ -158,11 +249,6 @@ func (c *AgentEgressConfig) executeEgressWithApproval(secretID [16]byte, resourc
 	}
 	canonHeaders := egressHeadersCanonical(headers)
 	payload, digest := envelopePayloadForBody(body)
-	env, berr := BuildEnvelope(OpcodeAuthorizeRead, 0, c.PolicyEpoch, 0, 1, 0, c.WorkloadID, resourceID, idemKey, payload)
-	if berr != nil {
-		return out, berr
-	}
-	actionDigest := ActionDigest(env)
 	bodyDigest := sha256.Sum256(body)
 	headersDigest, hderr := CanonicalHeadersDigest(canonHeaders, credHeader)
 	if hderr != nil {
@@ -172,45 +258,152 @@ func (c *AgentEgressConfig) executeEgressWithApproval(secretID [16]byte, resourc
 	if bderr != nil {
 		return out, bderr
 	}
-	var approvalDigest [32]byte
-	requiresEscrow := PolicyRequiresEscrow(c.Policy, resourceID)
-	if len(approval) > 0 {
-		if len(c.EscrowApprover) != ed25519.PublicKeySize {
-			return out, errCode(ErrEscrowInvalid, "escrow approver not configured")
-		}
-		a, aerr := VerifyApproval(approval, c.EscrowApprover)
-		if aerr != nil {
-			return out, aerr
-		}
-		if a.RequestDigest != digest || a.IdempotencyKey != idemKey || a.FencingToken != c.FencingToken ||
-			a.PolicyEpoch != c.PolicyEpoch || a.AuthorityEpoch != c.AuthorityEpoch {
-			return out, errCode(ErrApprovalInvalid, "approval binding mismatch")
-		}
-		if nowTick >= a.ExpiresTick {
-			return out, errCode(ErrApprovalExpired, "approval expired")
-		}
-		approvalDigest = ApprovalDigest(approval)
-	}
-	if requiresEscrow && isZero32(approvalDigest) {
-		return out, errCode(ErrEscrowRequired, "escrow approval required")
-	}
+
 	policyHash := sha256.Sum256([]byte("RAIL-AGENT-POLICY-V1" + strconv.FormatUint(resourceID, 10)))
 	if c.Policy != nil && !isZero32(c.Policy.PolicyHash) {
 		policyHash = c.Policy.PolicyHash
 	}
+	policyEpoch := c.PolicyEpoch
+	authorityEpoch := c.AuthorityEpoch
+	fencingToken := c.FencingToken
+	var actionEnv []byte
+	var approvalDigest [32]byte
+
+	if c.Authority != nil {
+		var authErr *Error
+		func() {
+			if c.AuthorityMu != nil {
+				c.AuthorityMu.Lock()
+				defer c.AuthorityMu.Unlock()
+			}
+			if snap := c.Authority.Snapshot(); snap != nil {
+				policyEpoch = snap.PolicyEpoch
+				authorityEpoch = snap.AuthorityEpoch
+				if !isZero32(snap.PolicyHash) {
+					policyHash = snap.PolicyHash
+				}
+			}
+			seq := c.NextSequence()
+			if seq == 0 {
+				authErr = errCode(ErrInvalidArgument, "authority sequence exhausted")
+				return
+			}
+			authEnv, berr := BuildEnvelope(OpcodeAuthorizeMutation, 0, policyEpoch, 0, seq, amountMinor, c.WorkloadID, resourceID, idemKey, payload)
+			if berr != nil {
+				authErr = berr
+				return
+			}
+			resp, aerr := c.Authority.Submit(authEnv)
+			if aerr != nil {
+				authErr = aerr
+				return
+			}
+			if resp.Decision() == DecisionDeny {
+				authErr = reasonToEgressError(resp.Reason())
+				return
+			}
+			escrowRequired := policyEscrowRequiredAtAmount(c.Policy, resourceID, amountMinor)
+			if escrowRequired && resp.Decision() == DecisionAllow && len(approval) == 0 {
+				// An idempotent replay of a previously released escrow must still
+				// present the approval so the clearing statement binds it.
+				authErr = errCode(ErrEscrowRequired, "escrow approval required")
+				return
+			}
+			if resp.Decision() == DecisionEscrow {
+				if len(approval) == 0 {
+					authErr = errCode(ErrEscrowRequired, "escrow approval required")
+					return
+				}
+				ad, verr := c.verifyEgressApproval(approval, digest, idemKey, resp.FencingToken(), policyEpoch, authorityEpoch, nowTick)
+				if verr != nil {
+					authErr = verr
+					return
+				}
+				if aerr := c.Authority.Approve(approval); aerr != nil {
+					authErr = aerr
+					return
+				}
+				relSeq := c.NextSequence()
+				if relSeq == 0 {
+					authErr = errCode(ErrInvalidArgument, "authority sequence exhausted")
+					return
+				}
+				relEnv, berr := BuildEnvelope(OpcodeEscrowRelease, 0, policyEpoch, resp.FencingToken(), relSeq, amountMinor, c.WorkloadID, resourceID, idemKey, payload)
+				if berr != nil {
+					authErr = berr
+					return
+				}
+				relResp, rerr := c.Authority.Submit(relEnv)
+				if rerr != nil {
+					authErr = rerr
+					return
+				}
+				if relResp.Decision() != DecisionAllow {
+					authErr = reasonToEgressError(relResp.Reason())
+					return
+				}
+				authEnv = relEnv
+				resp = relResp
+				approvalDigest = ad
+			} else if len(approval) > 0 {
+				ad, verr := c.verifyEgressApproval(approval, digest, idemKey, resp.FencingToken(), policyEpoch, authorityEpoch, nowTick)
+				if verr != nil {
+					authErr = verr
+					return
+				}
+				approvalDigest = ad
+			}
+			fencingToken = resp.FencingToken()
+			if fencingToken == 0 {
+				authErr = errCode(ErrFencingRegression, "authority returned zero fencing token")
+				return
+			}
+			if resp.AuthorityEpoch() != 0 {
+				authorityEpoch = resp.AuthorityEpoch()
+			}
+			actionEnv = authEnv
+			if stored, ok := c.Authority.EnvelopeFor(idemKey); ok {
+				actionEnv = stored
+			}
+		}()
+		if authErr != nil {
+			return out, authErr
+		}
+	} else {
+		env, berr := BuildEnvelope(OpcodeAuthorizeRead, 0, c.PolicyEpoch, 0, 1, 0, c.WorkloadID, resourceID, idemKey, payload)
+		if berr != nil {
+			return out, berr
+		}
+		requiresEscrow := PolicyRequiresEscrow(c.Policy, resourceID)
+		if len(approval) > 0 {
+			ad, verr := c.verifyEgressApproval(approval, digest, idemKey, c.FencingToken, c.PolicyEpoch, c.AuthorityEpoch, nowTick)
+			if verr != nil {
+				return out, verr
+			}
+			approvalDigest = ad
+		}
+		if requiresEscrow && isZero32(approvalDigest) {
+			return out, errCode(ErrEscrowRequired, "escrow approval required")
+		}
+		actionEnv = env
+	}
+	actionDigest := ActionDigest(actionEnv)
+
 	resultDigest := attestation.ResultDigest
 	if isZero32(resultDigest) {
 		resultDigest = computeAttestationResultDigest(attestation)
 	}
+	issuedAtMs := uint64(nowMs)
 	statement := &ClearingStatement{
 		Version: ClearingStatementVersion, ResourceID: resourceID, Method: method, Scheme: 1,
 		Host: host, Port: port, Path: path, HeadersDigest: headersDigest, ContentDigest: bodyDigest,
 		BodyLen: uint64(len(body)), ActionDigest: actionDigest, PolicyHash: policyHash,
-		WorkloadID: c.WorkloadID, IdempotencyKey: idemKey, FencingToken: c.FencingToken,
-		PolicyEpoch: c.PolicyEpoch, AuthorityEpoch: c.AuthorityEpoch,
+		WorkloadID: c.WorkloadID, IdempotencyKey: idemKey, FencingToken: fencingToken,
+		PolicyEpoch: policyEpoch, AuthorityEpoch: authorityEpoch,
 		AttestationLevel: uint8(attestation.Level), AttestationMeasurement: attestation.Measurement,
 		AttestationResultDigest: resultDigest, CredentialHeader: credHeader,
 		EscrowApprovalDigest: approvalDigest, RequestDigest: digest, RequestBindingDigest: bindingDigest,
+		IssuedAtMs: issuedAtMs, ExpMs: issuedAtMs + ClearingReceiptTTLMs,
 	}
 	statementRaw, sterr := EncodeClearingStatementAllocWithMode(statement, c.AllowPrivateHosts)
 	if sterr != nil {
@@ -239,8 +432,8 @@ func (c *AgentEgressConfig) executeEgressWithApproval(secretID [16]byte, resourc
 	}
 	leaseReq := LeaseRequest{
 		WorkloadID: c.WorkloadID, SecretID: secretID, RequestDigest: digest,
-		IdempotencyKey: idemKey, FencingToken: c.FencingToken,
-		PolicyEpoch: c.PolicyEpoch, AuthorityEpoch: c.AuthorityEpoch,
+		IdempotencyKey: idemKey, FencingToken: fencingToken,
+		PolicyEpoch: policyEpoch, AuthorityEpoch: authorityEpoch,
 	}
 	token, lerr := c.Custodian.IssueLease(attestation, leaseReq, nowTick)
 	if lerr != nil {
@@ -255,11 +448,11 @@ func (c *AgentEgressConfig) executeEgressWithApproval(secretID [16]byte, resourc
 		ActionDigest:     actionDigest,
 		DecisionDigest:   decisionDigest,
 		PolicyHash:       policyHash,
-		FencingToken:     c.FencingToken,
-		PolicyEpoch:      c.PolicyEpoch,
-		AuthorityEpoch:   c.AuthorityEpoch,
+		FencingToken:     fencingToken,
+		PolicyEpoch:      policyEpoch,
+		AuthorityEpoch:   authorityEpoch,
 		IdempotencyClass: class,
-		Envelope:         env,
+		Envelope:         actionEnv,
 		LeaseToken:       token,
 	}
 	if len(body) > EgressMaxBodyLen {
@@ -299,6 +492,11 @@ type MCPToolBinding struct {
 	SecretID         [16]byte
 	IdempotencyClass IdempotencyClass
 	ArgumentsSchema  *CapabilitySchema
+	// AmountField names the canonical argument that carries the monetary
+	// amount in minor units. Empty auto-detects "amount"/"amount_minor".
+	AmountField string
+	// Amount, when non-nil, fixes the monetary amount for every call.
+	Amount *int64
 }
 
 // MCPGatewayConfig configures the stateless MCP gateway.
@@ -339,6 +537,15 @@ func NewMCPGateway(cfg MCPGatewayConfig) (*MCPGateway, *Error) {
 		}
 		if t.ResourceID == 0 || t.Host == "" || t.Path == "" || t.Method < EgressMethodGET || t.Method > EgressMethodDELETE || isZero16(t.SecretID) {
 			return nil, errCode(ErrInvalidArgument, "mcp tool binding")
+		}
+		if t.AmountField != "" && (len(t.AmountField) > 128 || strings.ContainsAny(t.AmountField, " \t\r\n")) {
+			return nil, errCode(ErrInvalidArgument, "mcp tool amount field")
+		}
+		if t.AmountField != "" && t.Amount != nil {
+			return nil, errCode(ErrInvalidArgument, "mcp tool amount and amount_field are mutually exclusive")
+		}
+		if t.Amount != nil && *t.Amount < 0 {
+			return nil, errCode(ErrInvalidArgument, "mcp tool amount")
 		}
 		if verr := validateEgressHostWithMode(t.Host, cfg.AllowPrivateHosts); verr != nil {
 			return nil, errCode(ErrInvalidArgument, "mcp tool host")
@@ -572,6 +779,90 @@ func (g *MCPGateway) ParseRequest(h http.Header, body []byte) (*MCPRequest, *Err
 	return out, nil
 }
 
+func jsonIntegerMinor(v any) (int64, bool) {
+	n, ok := v.(json.Number)
+	if !ok {
+		return 0, false
+	}
+	s := n.String()
+	if s == "" || len(s) > 19 {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	parsed, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || parsed < 0 {
+		return 0, false
+	}
+	return parsed, true
+}
+
+// extractMCPAmountMinor resolves the monetary amount bound to a tool call.
+// Explicit fixed amounts and amount_field take precedence; otherwise the
+// integer arguments "amount" and "amount_minor" are auto-detected. When the
+// policy rule sets amount, spend, escrow, or rate constraints, a missing or
+// malformed amount fails closed.
+func extractMCPAmountMinor(t *MCPToolBinding, args []byte, snap *Snapshot) (int64, *Error) {
+	if t.Amount != nil {
+		if *t.Amount < 0 {
+			return 0, errCode(ErrAmountInvalid, "negative tool amount")
+		}
+		return *t.Amount, nil
+	}
+	rule, hasRule := PolicyRuleLimits(snap, t.ResourceID)
+	limits := hasRule && PolicyRuleHasAmountLimits(rule)
+	val, jerr := parseStrictJSON(args)
+	if jerr != nil {
+		return 0, errCode(ErrMalformed, "mcp arguments")
+	}
+	obj, ok := val.(map[string]any)
+	if !ok {
+		return 0, errCode(ErrMalformed, "mcp arguments")
+	}
+	if t.AmountField != "" {
+		raw, exists := obj[t.AmountField]
+		if !exists {
+			return 0, errCode(ErrAmountInvalid, "amount_field missing")
+		}
+		amt, iok := jsonIntegerMinor(raw)
+		if !iok {
+			return 0, errCode(ErrAmountInvalid, "amount_field must be a non-negative integer")
+		}
+		return amt, nil
+	}
+	rawAmount, hasAmount := obj["amount"]
+	rawMinor, hasMinor := obj["amount_minor"]
+	if hasAmount && hasMinor {
+		a, aok := jsonIntegerMinor(rawAmount)
+		b, bok := jsonIntegerMinor(rawMinor)
+		if !aok || !bok || a != b {
+			return 0, errCode(ErrAmountInvalid, "amount and amount_minor disagree or are invalid")
+		}
+		return a, nil
+	}
+	if hasAmount {
+		amt, iok := jsonIntegerMinor(rawAmount)
+		if !iok {
+			return 0, errCode(ErrAmountInvalid, "amount must be a non-negative integer")
+		}
+		return amt, nil
+	}
+	if hasMinor {
+		amt, iok := jsonIntegerMinor(rawMinor)
+		if !iok {
+			return 0, errCode(ErrAmountInvalid, "amount_minor must be a non-negative integer")
+		}
+		return amt, nil
+	}
+	if limits {
+		return 0, errCode(ErrAmountInvalid, "policy limits require a monetary amount")
+	}
+	return 0, nil
+}
+
 // ExecuteRequest dispatches a validated tools/call request through Rail.
 func (g *MCPGateway) ExecuteRequest(req *MCPRequest, nowTick uint64) MCPResponse {
 	resp := MCPResponse{JSONRPC: "2.0"}
@@ -592,6 +883,11 @@ func (g *MCPGateway) ExecuteRequest(req *MCPRequest, nowTick uint64) MCPResponse
 			return resp
 		}
 	}
+	amountMinor, aerr := extractMCPAmountMinor(&t, req.Args, g.cfg.Agent.Policy)
+	if aerr != nil {
+		resp.Error = &MCPError{Code: -32000, Message: "rail denied request", Data: aerr.Code}
+		return resp
+	}
 	idemKey := req.IdemKey
 	if !req.HasIdem {
 		idemInput := append([]byte("RAIL-MCP-IDEM-V1"+req.Tool), req.Args...)
@@ -602,8 +898,8 @@ func (g *MCPGateway) ExecuteRequest(req *MCPRequest, nowTick uint64) MCPResponse
 			idemKey[0] = 1
 		}
 	}
-	result, eerr := g.cfg.Agent.executeEgressWithApproval(t.SecretID, t.ResourceID, t.Method, t.Host, t.Port, t.Path,
-		[]EgressHeader{{Name: "content-type", Value: "application/json"}}, req.Args, idemKey, t.IdempotencyClass, req.Approval)
+	result, eerr := g.cfg.Agent.executeEgressWithApprovalAmount(t.SecretID, t.ResourceID, t.Method, t.Host, t.Port, t.Path,
+		[]EgressHeader{{Name: "content-type", Value: "application/json"}}, req.Args, idemKey, t.IdempotencyClass, req.Approval, amountMinor)
 	if eerr != nil {
 		resp.Error = &MCPError{Code: -32000, Message: "rail denied request", Data: eerr.Code}
 		return resp

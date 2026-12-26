@@ -302,39 +302,17 @@ func compileRaw(raw rawPolicy) Result {
 	infos := make([]RuleInfo, len(order))
 	var out []byte
 	var berr *core.Error
-	if len(order) > core.MaxPolicyRules {
-		// High-scale RAILPOL2 arena (SPEC-007 §3.5).
-		rules2 := make([]core.PolicyRule2, len(order))
-		for i, idx := range order {
-			r := &raw.rules[idx]
-			flags := uint16(0)
-			if r.requireEscrow {
-				flags |= core.PolicyRuleFlagRequireEscrow
-			}
-			rules2[i] = core.PolicyRule2{
-				PolicyRule: core.PolicyRule{
-					ResourceID:           r.resourceID,
-					AllowedOps:           r.ops,
-					Flags:                flags,
-					MaxAmountMinor:       r.maxAmount,
-					SpendLimitMinor:      r.spendLimit,
-					RateLimit:            r.rateLimit,
-					EscrowThresholdMinor: r.escrowThreshold,
-				},
-			}
-			infos[i] = RuleInfo{ResourceID: r.resourceID, Label: r.label}
+	// Always compile to the canonical RAILPOL2 arena so `rail policy compile`
+	// and `rail serve` emit identical policy hashes for one or many rules.
+	rules2 := make([]core.PolicyRule2, len(order))
+	for i, idx := range order {
+		r := &raw.rules[idx]
+		flags := uint16(0)
+		if r.requireEscrow {
+			flags |= core.PolicyRuleFlagRequireEscrow
 		}
-		out, berr = core.BuildPolicy2(raw.policyEpoch, raw.authorityEpoch, raw.minPolicyEpoch,
-			raw.leaseTTL, raw.maxEscrowTicks, raw.defaultOps, rules2)
-	} else {
-		rules := make([]core.PolicyRule, len(order))
-		for i, idx := range order {
-			r := &raw.rules[idx]
-			flags := uint16(0)
-			if r.requireEscrow {
-				flags |= core.PolicyRuleFlagRequireEscrow
-			}
-			rules[i] = core.PolicyRule{
+		rules2[i] = core.PolicyRule2{
+			PolicyRule: core.PolicyRule{
 				ResourceID:           r.resourceID,
 				AllowedOps:           r.ops,
 				Flags:                flags,
@@ -342,12 +320,12 @@ func compileRaw(raw rawPolicy) Result {
 				SpendLimitMinor:      r.spendLimit,
 				RateLimit:            r.rateLimit,
 				EscrowThresholdMinor: r.escrowThreshold,
-			}
-			infos[i] = RuleInfo{ResourceID: r.resourceID, Label: r.label}
+			},
 		}
-		out, berr = core.BuildPolicy(raw.policyEpoch, raw.authorityEpoch, raw.minPolicyEpoch,
-			raw.leaseTTL, raw.maxEscrowTicks, raw.defaultOps, rules)
+		infos[i] = RuleInfo{ResourceID: r.resourceID, Label: r.label}
 	}
+	out, berr = core.BuildPolicy2(raw.policyEpoch, raw.authorityEpoch, raw.minPolicyEpoch,
+		raw.leaseTTL, raw.maxEscrowTicks, raw.defaultOps, rules2)
 	if berr != nil {
 		return diagResult([]Diagnostic{{Line: 1, Column: 1, Code: CodeRange, Message: "policy build rejected"}})
 	}

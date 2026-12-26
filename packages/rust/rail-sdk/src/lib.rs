@@ -4,7 +4,7 @@
 //! Zero-dependency Rail SDK (SPEC-005 §3.5, SPEC-006 §3.6).
 //!
 //! Deterministic ActionEnvelope construction and offline receipt
-//! verification (vendored `rail-verify` 0.1.2 modules), RAILJIT1/RAILRSP1
+//! verification (vendored `rail-verify` 0.1.3 modules), RAILJIT1/RAILRSP1
 //! egress codecs, RAILCIP1 custodian IPC client, canonical JSON, and
 //! ergonomic `fetch` / `call_tool` helpers.
 
