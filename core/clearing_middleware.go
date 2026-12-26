@@ -135,6 +135,14 @@ func (m *ClearingVerifier) wrap(next http.Handler) http.Handler {
 			m.deny(w, r, verr)
 			return
 		}
+		windowMs := int64(m.cfg.ReplayWindow / time.Millisecond)
+		if m.cfg.ReplayWindow < 0 {
+			windowMs = -1
+		}
+		if lerr := CheckClearingReceiptLifetime(stmt, m.cfg.Now().UnixMilli(), windowMs); lerr != nil {
+			m.deny(w, r, lerr)
+			return
+		}
 		if rerr := m.checkReplay(stmt, receiptID); rerr != nil {
 			m.deny(w, r, rerr)
 			return

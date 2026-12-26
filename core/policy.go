@@ -85,7 +85,7 @@ func ParsePolicy(b []byte) (*CompiledPolicy, *Error) {
 		if err != nil {
 			return nil, err
 		}
-		return &CompiledPolicy{
+		cp := &CompiledPolicy{
 			PolicyEpoch:       p2.PolicyEpoch,
 			AuthorityEpoch:    p2.AuthorityEpoch,
 			MinPolicyEpoch:    p2.MinPolicyEpoch,
@@ -95,7 +95,17 @@ func ParsePolicy(b []byte) (*CompiledPolicy, *Error) {
 			RuleCount:         p2.RuleCount,
 			V2:                p2,
 			Hash:              p2.Hash,
-		}, nil
+		}
+		// Populate the fixed RAILPOL1 view for the first 64 rules so callers
+		// that inspect Rules still see the same rule fields.
+		limit := p2.RuleCount
+		if limit > MaxPolicyRules {
+			limit = MaxPolicyRules
+		}
+		for i := 0; i < limit; i++ {
+			cp.Rules[i] = p2.Rules[i].PolicyRule
+		}
+		return cp, nil
 	}
 	if len(b) > PolicyHardCapBytes {
 		return nil, errCode(ErrResourceExhausted, "policy exceeds 64 KiB cap")

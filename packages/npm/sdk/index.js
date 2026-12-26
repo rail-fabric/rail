@@ -2482,9 +2482,9 @@ export function decodeClearingStatement(bytes) {
   if (b.length === 0 || b.length > CLEARING_STATEMENT_MAX_BYTES) throw receiptErr('clearing statement length');
   const d = new Decoder(b);
   try {
-    if (d.arrayLen(24) !== 24) throw receiptErr('clearing statement array');
+    if (d.arrayLen(26) !== 26) throw receiptErr('clearing statement array');
     const version = d.uint();
-    if (version !== 1n) throw err('UNKNOWN_VERSION', 'clearing statement version');
+    if (version !== 2n) throw err('UNKNOWN_VERSION', 'clearing statement version');
     const resourceId = d.uint();
     const method = d.uint();
     const scheme = d.uint();
@@ -2508,12 +2508,15 @@ export function decodeClearingStatement(bytes) {
     const escrowApprovalDigest = d.bstr(32);
     const requestDigest = d.bstr(32);
     const requestBindingDigest = d.bstr(32);
+    const issuedAtMs = d.uint();
+    const expMs = d.uint();
     d.finish();
     if (resourceId === 0n || method < 1n || method > 5n || scheme !== 1n || port === 0n || port > 65535n) {
       throw receiptErr('clearing statement request fields');
     }
     if (bodyLen > BigInt(16 * 1024 * 1024) || attestationLevel > 1n) throw receiptErr('clearing statement bounds');
     if (fencingToken === 0n || policyEpoch === 0n || authorityEpoch === 0n) throw receiptErr('clearing statement epochs');
+    if (issuedAtMs === 0n || expMs < issuedAtMs || expMs - issuedAtMs > 86400000n) throw receiptErr('clearing statement lifetime');
     if (headersDigest.length !== 32 || contentDigest.length !== 32 || actionDigest.length !== 32 ||
         policyHash.length !== 32 || workloadId.length !== 16 || idempotencyKey.length !== 16 ||
         attestationMeasurement.length !== 32 || attestationResultDigest.length !== 32 ||
@@ -2521,11 +2524,11 @@ export function decodeClearingStatement(bytes) {
       throw receiptErr('clearing statement field lengths');
     }
     return {
-      version: 1, resourceId, method: Number(method), scheme: Number(scheme), host, port: Number(port), path,
+      version: 2, resourceId, method: Number(method), scheme: Number(scheme), host, port: Number(port), path,
       headersDigest, contentDigest, bodyLen, actionDigest, policyHash, workloadId, idempotencyKey,
       fencingToken, policyEpoch, authorityEpoch, attestationLevel: Number(attestationLevel),
       attestationMeasurement, attestationResultDigest, credentialHeader, escrowApprovalDigest,
-      requestDigest, requestBindingDigest,
+      requestDigest, requestBindingDigest, issuedAtMs, expMs,
     };
   } catch (e) {
     if (e instanceof SdkError) throw e;

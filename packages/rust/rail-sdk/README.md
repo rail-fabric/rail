@@ -9,7 +9,7 @@ Part of the [Rail](https://github.com/rail-fabric/rail) ecosystem: [GitHub](http
 
 Apache-2.0 Rust SDK for Rail (SPEC-005, SPEC-006) with three minimal
 cryptographic dependencies (`sha2`, `ed25519-dalek`, `ml-dsa`). It vendors the
-`rail-verify` 0.1.2 modules verbatim (deterministic ActionEnvelope
+`rail-verify` 0.1.3 modules verbatim (deterministic ActionEnvelope
 construction, canonical receipt-entry CBOR, RFC 9162 Merkle proofs, RFC 9942
 COSE receipt and checkpoint verification, SHA-256/SHA-512/Ed25519) and adds
 RAILJIT1/RAILRSP1 egress codecs, a RAILCIP1 custodian IPC client, canonical

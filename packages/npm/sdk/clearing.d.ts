@@ -33,6 +33,8 @@ export interface RailClearingStatement {
   escrowApprovalDigest: Uint8Array;
   requestDigest: Uint8Array;
   requestBindingDigest: Uint8Array;
+  issuedAtMs: bigint;
+  expMs: bigint;
 }
 
 export interface RailVerifiedClearing {
@@ -63,6 +65,8 @@ export function createReplayGuard(options?: { windowMs?: number; maxEntries?: nu
   size(): number;
 };
 
+export function assertClearingReceiptLifetime(statement: RailClearingStatement, nowMs?: number, windowMs?: number): void;
+
 export function verifyClearingRequest(req: {
   method: string;
   host: string;
@@ -76,6 +80,9 @@ export function verifyClearingRequest(req: {
   requireEscrow?: boolean;
   pinnedLogPublicKey?: Uint8Array | null;
   pinnedMldsaPublicKey?: Uint8Array | null;
+  nowMs?: number;
+  now?: () => number;
+  replayWindowMs?: number;
 }): RailVerifiedClearing;
 
 export function createClearingMiddleware(options: RailClearingMiddlewareOptions): (

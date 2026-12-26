@@ -61,12 +61,35 @@ function headerValue(headers, name) {
   return undefined;
 }
 
+export const RECEIPT_TTL_MS = 300000;
+export const MAX_CLOCK_SKEW_MS = 5000;
+
+export function assertClearingReceiptLifetime(statement, nowMs = Date.now(), windowMs = RECEIPT_TTL_MS) {
+  if (!statement || typeof statement.issuedAtMs !== 'bigint' || typeof statement.expMs !== 'bigint') {
+    throw new RailClearingError('RECEIPT_MALFORMED', 'clearing statement lifetime', 400);
+  }
+  const now = BigInt(Math.trunc(nowMs));
+  if (now < 0n) throw new RailClearingError('RECEIPT_EXPIRED', 'receipt verifier clock invalid', 403);
+  if (statement.issuedAtMs > now + BigInt(MAX_CLOCK_SKEW_MS)) {
+    throw new RailClearingError('RECEIPT_EXPIRED', 'receipt issued in future', 403);
+  }
+  if (now > statement.expMs) {
+    throw new RailClearingError('RECEIPT_EXPIRED', 'receipt expired', 403);
+  }
+  if (windowMs < 0) return;
+  const window = windowMs === 0 || windowMs === undefined ? RECEIPT_TTL_MS : windowMs;
+  if (now > statement.issuedAtMs && now - statement.issuedAtMs > BigInt(window)) {
+    throw new RailClearingError('RECEIPT_EXPIRED', 'receipt outside replay window', 403);
+  }
+}
+
 export function createReplayGuard({ windowMs = 300000, maxEntries = 8192, now = Date.now } = {}) {
   const entries = new Map();
   return {
     check(statement, receiptId) {
-      if (windowMs < 0) return;
       const t = now();
+      assertClearingReceiptLifetime(statement, t, windowMs);
+      if (windowMs < 0) return;
       const key = statement.idempotencyKey.toString('hex');
       const binding = statement.requestBindingDigest.toString('hex');
       const rid = receiptId.toString('hex');
@@ -92,7 +115,7 @@ export function createReplayGuard({ windowMs = 300000, maxEntries = 8192, now = 
   };
 }
 
-export function verifyClearingRequest({ method, host, path = '/', headers, body, trust, requireHybrid = false, allowClassicalDowngrade = false, requireHardware = false, requireEscrow = false, pinnedLogPublicKey = null, pinnedMldsaPublicKey = null }) {
+export function verifyClearingRequest({ method, host, path = '/', headers, body, trust, requireHybrid = false, allowClassicalDowngrade = false, requireHardware = false, requireEscrow = false, pinnedLogPublicKey = null, pinnedMldsaPublicKey = null, nowMs, now, replayWindowMs = RECEIPT_TTL_MS }) {
   const keys = normalizeTrust(trust, pinnedLogPublicKey, pinnedMldsaPublicKey);
   const receiptHeader = headerValue(headers, 'rail-clearing-receipt');
   const digestHeader = headerValue(headers, 'content-digest');
@@ -100,10 +123,13 @@ export function verifyClearingRequest({ method, host, path = '/', headers, body,
     throw new RailClearingError('RECEIPT_UNAVAILABLE', 'clearing headers missing', 401);
   }
   try {
-    return verifyClearingRequestDigestHeaders(receiptHeader, digestHeader, {
+    const verified = verifyClearingRequestDigestHeaders(receiptHeader, digestHeader, {
       method, host, path, headers, body, trust: keys,
       requireHybrid, allowClassicalDowngrade, requireHardware, requireEscrow,
     });
+    const t = nowMs !== undefined ? nowMs : (typeof now === 'function' ? now() : Date.now());
+    assertClearingReceiptLifetime(verified.statement, t, replayWindowMs);
+    return verified;
   } catch (e) {
     if (e instanceof RailClearingError) throw e;
     if (e instanceof SdkError) throw new RailClearingError(e.code, e.detail, statusForCode(e.code));
@@ -152,12 +178,16 @@ export function createClearingMiddleware(options = {}) {
       else if (req.body === undefined) body = Buffer.alloc(0);
       else throw new RailClearingError('CLEARING_DENIED', 'raw request body required', 400);
       if (Buffer.byteLength(body) > maxBodyBytes) throw new RailClearingError('RESOURCE_EXHAUSTED', 'body too large', 413);
+      const nowFn = typeof options.now === 'function' ? options.now : Date.now;
+      const windowMs = options.replayWindowMs === 0 || options.replayWindowMs === undefined ? RECEIPT_TTL_MS : options.replayWindowMs;
       const result = verifyClearingRequest({
         method, host, path, headers, body, trust,
         requireHybrid: Boolean(options.requireHybrid),
         allowClassicalDowngrade: Boolean(options.allowClassicalDowngrade),
         requireHardware: Boolean(options.requireHardware),
         requireEscrow: Boolean(options.requireEscrow),
+        nowMs: nowFn(),
+        replayWindowMs: windowMs,
       });
       if (replay) replay.check(result.statement, result.receiptId);
       req.railClearing = result;
@@ -183,12 +213,16 @@ export function withRailClearing(handler, options = {}) {
       request.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
       const body = Buffer.from(await request.clone().arrayBuffer());
       if (body.length > maxBodyBytes) throw new RailClearingError('RESOURCE_EXHAUSTED', 'body too large', 413);
+      const nowFn = typeof options.now === 'function' ? options.now : Date.now;
+      const windowMs = options.replayWindowMs === 0 || options.replayWindowMs === undefined ? RECEIPT_TTL_MS : options.replayWindowMs;
       const result = verifyClearingRequest({
         method: request.method, host: url.host, path: url.pathname + url.search, headers, body, trust,
         requireHybrid: Boolean(options.requireHybrid),
         allowClassicalDowngrade: Boolean(options.allowClassicalDowngrade),
         requireHardware: Boolean(options.requireHardware),
         requireEscrow: Boolean(options.requireEscrow),
+        nowMs: nowFn(),
+        replayWindowMs: windowMs,
       });
       if (replay) replay.check(result.statement, result.receiptId);
       try { request.railClearing = result; } catch { /* immutable request */ }

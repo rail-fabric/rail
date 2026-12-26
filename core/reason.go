@@ -69,6 +69,7 @@ const (
 	ReasonAttestationRequired ReasonCode = 154
 	ReasonCapabilityDenied    ReasonCode = 155
 	ReasonHybridRequired      ReasonCode = 156
+	ReasonReceiptExpired      ReasonCode = 157
 )
 
 var reasonNames = [...]string{
@@ -131,6 +132,7 @@ var reasonNames = [...]string{
 	ReasonAttestationRequired:   "ATTESTATION_REQUIRED",
 	ReasonCapabilityDenied:      "CAPABILITY_DENIED",
 	ReasonHybridRequired:        "HYBRID_REQUIRED",
+	ReasonReceiptExpired:        "RECEIPT_EXPIRED",
 }
 
 // ReasonName returns the stable ASCII name for a reason code.
@@ -245,7 +247,11 @@ const (
 	ErrCapabilityDenied    = "CAPABILITY_DENIED"
 	ErrHybridRequired      = "HYBRID_REQUIRED"
 	// SPEC-009 clearing network error codes.
-	ErrEscrowRequired = "ESCROW_REQUIRED"
-	ErrClearingDenied = "CLEARING_DENIED"
-	ErrReplayDetected = "REPLAY_DETECTED"
+	ErrEscrowRequired     = "ESCROW_REQUIRED"
+	ErrClearingDenied     = "CLEARING_DENIED"
+	ErrReplayDetected     = "REPLAY_DETECTED"
+	ErrReceiptExpired     = "RECEIPT_EXPIRED"
+	ErrAmountInvalid      = "AMOUNT_INVALID"
+	ErrSpendLimitExceeded = "SPEND_LIMIT_EXCEEDED"
+	ErrRateLimitExceeded  = "RATE_LIMIT_EXCEEDED"
 )

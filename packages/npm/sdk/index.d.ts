@@ -389,6 +389,8 @@ export interface ClearingStatement {
   escrowApprovalDigest: Uint8Array;
   requestDigest: Uint8Array;
   requestBindingDigest: Uint8Array;
+  issuedAtMs: bigint;
+  expMs: bigint;
 }
 
 export interface VerifiedClearingReceipt {

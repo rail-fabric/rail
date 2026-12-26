@@ -30,12 +30,13 @@ func audit0019PrivateStatement(t *testing.T) ([]byte, *ClearingStatement, string
 		t.Fatal(berr)
 	}
 	stmt := &ClearingStatement{
-		Version: 1, ResourceID: 42, Method: EgressMethodPOST, Scheme: 1,
+		Version: ClearingStatementVersion, ResourceID: 42, Method: EgressMethodPOST, Scheme: 1,
 		Host: "127.0.0.1", Port: 8080, Path: "/v1/echo",
 		HeadersDigest: hd, ContentDigest: cd, BodyLen: uint64(len(body)),
 		FencingToken: 1, PolicyEpoch: 1, AuthorityEpoch: 1,
 		AttestationLevel: 0, CredentialHeader: "authorization",
 		RequestBindingDigest: binding,
+		IssuedAtMs:           1767225600000, ExpMs: 1767225600000 + ClearingReceiptTTLMs,
 	}
 	for i := 0; i < 32; i++ {
 		stmt.ActionDigest[i] = byte(i + 1)
@@ -98,7 +99,8 @@ func TestAudit0019ClearingAllowPrivateMode(t *testing.T) {
 	}
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
-	strict, serr := NewClearingMiddleware(ClearingMiddlewareConfig{Trust: ks, ReplayWindow: time.Minute})
+	nowFn := func() time.Time { return time.UnixMilli(1767225601000) }
+	strict, serr := NewClearingMiddleware(ClearingMiddlewareConfig{Trust: ks, ReplayWindow: time.Minute, Now: nowFn})
 	if serr != nil {
 		t.Fatal(serr)
 	}
@@ -108,7 +110,7 @@ func TestAudit0019ClearingAllowPrivateMode(t *testing.T) {
 		t.Fatalf("strict middleware accepted loopback receipt: %d %s", rec.Code, rec.Body.String())
 	}
 
-	local, lerr := NewClearingMiddleware(ClearingMiddlewareConfig{Trust: ks, ReplayWindow: time.Minute, AllowPrivateHosts: true})
+	local, lerr := NewClearingMiddleware(ClearingMiddlewareConfig{Trust: ks, ReplayWindow: time.Minute, AllowPrivateHosts: true, Now: nowFn})
 	if lerr != nil {
 		t.Fatal(lerr)
 	}

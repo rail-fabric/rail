@@ -49,6 +49,9 @@ type ProofBundle struct {
 	CheckpointBundle string            `json:"checkpoint_bundle"`
 	Attestation      *ProofAttestation `json:"attestation,omitempty"`
 	EscrowApproval   string            `json:"escrow_approval,omitempty"`
+	// AllowPrivateHosts records that this development proof bundle was
+	// exported by a rail serve instance started with --allow-private-hosts.
+	AllowPrivateHosts bool `json:"allow_private_hosts,omitempty"`
 }
 
 // ProofBundleInput carries the raw artifacts used to build a proof bundle.
@@ -65,6 +68,7 @@ type ProofBundleInput struct {
 	AttestationPublicKey ed25519.PublicKey
 	AttestationProvider  string
 	EscrowApproval       []byte
+	AllowPrivateHosts    bool
 }
 
 // BuildProofBundle validates the artifact sizes and encodes a canonical JSON
@@ -84,14 +88,15 @@ func BuildProofBundle(in ProofBundleInput) ([]byte, *Error) {
 		return nil, errCode(ErrReceiptTooLarge, "proof bundle policy too large")
 	}
 	pb := &ProofBundle{
-		Version:          ProofBundleVersion,
-		TrustBundle:      json.RawMessage(bytes.TrimSpace(in.TrustBundleRaw)),
-		Policy:           hex.EncodeToString(in.PolicyBytes),
-		Entry:            hex.EncodeToString(in.Entry),
-		InclusionReceipt: hex.EncodeToString(in.InclusionReceipt),
-		ClearingReceipt:  hex.EncodeToString(in.ClearingReceipt),
-		CheckpointBody:   hex.EncodeToString(in.CheckpointBody),
-		CheckpointBundle: hex.EncodeToString(in.CheckpointBundle),
+		Version:           ProofBundleVersion,
+		TrustBundle:       json.RawMessage(bytes.TrimSpace(in.TrustBundleRaw)),
+		Policy:            hex.EncodeToString(in.PolicyBytes),
+		Entry:             hex.EncodeToString(in.Entry),
+		InclusionReceipt:  hex.EncodeToString(in.InclusionReceipt),
+		ClearingReceipt:   hex.EncodeToString(in.ClearingReceipt),
+		CheckpointBody:    hex.EncodeToString(in.CheckpointBody),
+		CheckpointBundle:  hex.EncodeToString(in.CheckpointBundle),
+		AllowPrivateHosts: in.AllowPrivateHosts,
 	}
 	if len(in.EscrowApproval) > 0 {
 		if len(in.EscrowApproval) != ApprovalSize {
@@ -134,6 +139,9 @@ type ProofBundleVerifyOptions struct {
 	PinnedLogPub    ed25519.PublicKey
 	PinnedMLDSAPub  []byte
 	RequireHardware bool
+	// AllowPrivateHosts permits loopback/private host statements that were
+	// recorded in a development bundle exported with allow_private_hosts.
+	AllowPrivateHosts bool
 }
 
 // ProofBundleResult summarizes a verified proof bundle.
@@ -289,9 +297,19 @@ func VerifyProofBundle(raw []byte, opts ProofBundleVerifyOptions) (*ProofBundleR
 	if ks.MLDSAPub != nil {
 		suite.RequireHybrid = true
 	}
-	stmt, _, verr := VerifyClearingReceipt(clrRaw, ks.LogPub, ks.MLDSAPub, suite)
+	// Private/loopback host statements require both an explicit verifier
+	// opt-in and the bundle's recorded development flag.
+	stmt, _, verr := VerifyClearingReceiptWithMode(clrRaw, ks.LogPub, ks.MLDSAPub, suite, true)
 	if verr != nil {
 		return nil, verr
+	}
+	if validateEgressHostWithMode(stmt.Host, false) != nil {
+		if !pb.AllowPrivateHosts {
+			return nil, errCode(ErrEgressHostDenied, "proof bundle private host flag missing")
+		}
+		if !opts.AllowPrivateHosts {
+			return nil, errCode(ErrEgressHostDenied, "proof bundle requires --allow-private-hosts")
+		}
 	}
 	if stmt.CredentialHeader != ks.Credential {
 		return nil, errCode(ErrClearingDenied, "proof bundle credential header mismatch")

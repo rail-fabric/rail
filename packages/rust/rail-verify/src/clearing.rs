@@ -14,6 +14,9 @@ use crate::sha256::sha256;
 
 pub const CLEARING_RECEIPT_MAX_BYTES: usize = 16384;
 pub const CLEARING_STATEMENT_MAX_BYTES: usize = 1024;
+pub const CLEARING_RECEIPT_TTL_MS: u64 = 300_000;
+pub const CLEARING_MAX_CLOCK_SKEW_MS: u64 = 5_000;
+pub const MAX_CLEARING_RECEIPT_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 pub const CLEARING_HEADER_RECEIPT: &str = "Rail-Clearing-Receipt";
 pub const CLEARING_HEADER_CONTENT_DIGEST: &str = "Content-Digest";
 pub const CLEARING_HEADER_APPROVAL: &str = "X-Rail-Approval";
@@ -61,6 +64,8 @@ pub struct ClearingStatement {
     pub escrow_approval_digest: [u8; 32],
     pub request_digest: [u8; 32],
     pub request_binding_digest: [u8; 32],
+    pub issued_at_ms: u64,
+    pub exp_ms: u64,
 }
 
 /// Verified clearing receipt result.
@@ -79,23 +84,23 @@ fn fixed<const N: usize>(v: Vec<u8>, detail: &'static str) -> Result<[u8; N], Sd
     Ok(arr)
 }
 
-/// Strictly decodes the canonical 24-item clearing statement.
+/// Strictly decodes the canonical 26-item clearing statement (version 2).
 pub fn decode_clearing_statement(b: &[u8]) -> Result<ClearingStatement, SdkError> {
     if b.is_empty() || b.len() > CLEARING_STATEMENT_MAX_BYTES {
         return Err(err("RECEIPT_MALFORMED", "clearing statement length"));
     }
     let mut d = Decoder::new(b);
     let n = d
-        .array_len(24)
+        .array_len(26)
         .map_err(|_| err("RECEIPT_MALFORMED", "clearing statement array"))?;
-    if n != 24 {
+    if n != 26 {
         return Err(err("RECEIPT_MALFORMED", "clearing statement array"));
     }
     let take = |r: Result<u64, SdkError>| {
         r.map_err(|_| err("RECEIPT_MALFORMED", "clearing statement field"))
     };
     let version = take(d.uint())?;
-    if version != 1 {
+    if version != 2 {
         return Err(err("UNKNOWN_VERSION", "clearing statement version"));
     }
     let resource_id = take(d.uint())?;
@@ -171,6 +176,8 @@ pub fn decode_clearing_statement(b: &[u8]) -> Result<ClearingStatement, SdkError
             .map_err(|_| err("RECEIPT_MALFORMED", "clearing binding digest"))?,
         "clearing binding digest",
     )?;
+    let issued_at_ms = take(d.uint())?;
+    let exp_ms = take(d.uint())?;
     d.finish()
         .map_err(|_| err("RECEIPT_MALFORMED", "clearing statement trailing bytes"))?;
     if resource_id == 0
@@ -186,6 +193,9 @@ pub fn decode_clearing_statement(b: &[u8]) -> Result<ClearingStatement, SdkError
         || credential_header.is_empty()
         || host.is_empty()
         || path.is_empty()
+        || issued_at_ms == 0
+        || exp_ms < issued_at_ms
+        || exp_ms - issued_at_ms > MAX_CLEARING_RECEIPT_TTL_MS
     {
         return Err(err("RECEIPT_MALFORMED", "clearing statement fields"));
     }
@@ -214,6 +224,8 @@ pub fn decode_clearing_statement(b: &[u8]) -> Result<ClearingStatement, SdkError
         escrow_approval_digest,
         request_digest,
         request_binding_digest,
+        issued_at_ms,
+        exp_ms,
     })
 }
 

@@ -224,8 +224,8 @@ func TestPolicyCompileCheckExplain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tb) < 8 || string(tb[:8]) != "RAILPOL1" {
-		t.Fatalf("compiled output is not a policy arena")
+	if len(tb) < 8 || string(tb[:8]) != "RAILPOL2" {
+		t.Fatalf("compiled output is not a RAILPOL2 arena")
 	}
 	if string(tb) != string(jb) {
 		t.Fatalf("TOML and JSON sources compiled to different bytes")

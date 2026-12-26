@@ -146,6 +146,7 @@ func runInit(args []string) int {
 		ServeAddr:               "127.0.0.1:8787",
 		ServeTools: []serveToolConfig{{
 			Name: "echo", ResourceID: 1, Host: "api.example.com", Port: 443, Method: "POST", Path: "/v1/echo",
+			Amount: int64Ptr(0),
 		}},
 	}
 	cfgBytes, jerr := json.MarshalIndent(cfg, "", "  ")
@@ -241,3 +242,5 @@ func runInit(args []string) int {
 	}
 	return exitOK
 }
+
+func int64Ptr(v int64) *int64 { return &v }

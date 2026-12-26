@@ -1,17 +1,20 @@
 # Rail Licensing
 
-**Status: engineering policy; legal texts require human counsel review before
-public release.** This file summarizes `specs/SPEC-004.md` section 3.
+**Effective: 2026-12-26 (Rail v1.0.0) — Canonical Dual-License Boundaries.**
+
+This file summarizes `specs/SPEC-004.md` section 3.
 
 ## Matrix
 
 | Path | SPDX identifier | Why |
 |---|---|---|
 | `core/**` | `AGPL-3.0-only` | Secret custodian, decision kernel, durable WAL, egress pipeline, witness coordinator, and benchmarks. Network use of modified versions requires source disclosure, preventing closed SaaS wrapping without a commercial license. |
+| `cmd/rail/**` | `Apache-2.0` | Unified `rail` CLI source (`init`, `serve`, `exec`, `approve`, `verify`, `proof`, `policy`, `platforms`, `selftest`). The combined binary that links AGPL-3.0-only core code is distributed as `AGPL-3.0-only`. |
 | `specs/**` | `Apache-2.0` | Wire formats and specifications for independent implementation. |
 | `tools/**` | `Apache-2.0` | Gatekeeper and release verification utilities. |
-| `packages/rust/**` | `Apache-2.0` | Rust wire-format package. |
-| `packages/npm/**` | `Apache-2.0` | JavaScript/TypeScript wire-format package. |
+| `packages/rust/**` | `Apache-2.0` | Rust wire-format, verification, and SDK packages. |
+| `packages/npm/**` | `Apache-2.0` | JavaScript/TypeScript wire-format and SDK packages. |
+| `packages/python/**` | `Apache-2.0` | Stdlib-only Python agent adapter and tests. |
 | `.github/**`, documentation | `Apache-2.0` | Governance, CI, and documentation. |
 
 Canonical texts are `LICENSE` (AGPL-3.0-only), `LICENSE-APACHE-2.0`
