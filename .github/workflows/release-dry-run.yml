@@ -45,7 +45,5 @@ jobs:
       - name: Run offline package dry-runs and consumer smoke test
         run: |
           set -euo pipefail
-          cd tools/release-check
-          go test ./... -count=1
-          go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail-release-check" .
+          (cd tools/release-check && go test ./... -count=1 && go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail-release-check" .)
           "$RUNNER_TEMP/rail-release-check" package --repo "$GITHUB_WORKSPACE" --json

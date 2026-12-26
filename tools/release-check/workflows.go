@@ -539,6 +539,9 @@ func checkWorkflowModules(repo string, doc *workflowDoc, res *result) {
 			if line == "" {
 				continue
 			}
+			if strings.HasPrefix(line, "for crate in packages/rust/") && repoRelativeDir(cwd) != "" {
+				res.reject("WORKFLOW_LOOP_CWD_INVALID " + name + " " + cwd)
+			}
 			if m := subshellCdRe.FindStringSubmatch(line); m != nil {
 				checkCommandLine(repo, name, joinShellDir(cwd, m[1]), m[2], loopCrate, res)
 				continue

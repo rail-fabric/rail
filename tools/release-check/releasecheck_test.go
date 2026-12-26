@@ -186,6 +186,7 @@ func TestWorkflowRepositoryAndTamper(t *testing.T) {
 		{"gate_range", "rail-gate-pr.yml", "verify-range", "verify", "WORKFLOW_GATE_RANGE_MISSING rail-gate-pr.yml"},
 		{"merge_no_merges", "rail-gate-merge-group.yml", "git rev-list --no-merges", "git rev-list", "WORKFLOW_MERGE_RANGE_MISSING rail-gate-merge-group.yml"},
 		{"cargo_dir", "ci.yml", "(cd \"$crate\" && cargo fmt --check && cargo test --locked)", "cargo test --locked", "WORKFLOW_CARGO_DIR_INVALID"},
+		{"loop_cwd", "release-publish.yml", "          (cd tools/release-check && go build -trimpath -buildvcs=false -o \"$RUNNER_TEMP/rail-release-check\" .)\n          \"$RUNNER_TEMP/rail-release-check\" license", "          cd tools/release-check\n          go build -trimpath -buildvcs=false -o \"$RUNNER_TEMP/rail-release-check\" .\n          \"$RUNNER_TEMP/rail-release-check\" license", "WORKFLOW_LOOP_CWD_INVALID release-publish.yml"},
 		{"npm_dir", "ci.yml", "(cd packages/npm/sdk && npm test)", "npm test", "WORKFLOW_NPM_DIR_INVALID"},
 		{"python_dir", "ci.yml", "cd packages/python", "cd .", "WORKFLOW_PYTHON_DIR_INVALID"},
 	}
@@ -527,8 +528,8 @@ func TestPackageRepositoryDryRun(t *testing.T) {
 
 func TestPackageFixtureRejects(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "packages", "rust", "rail-wire", "Cargo.toml"), "[package]\nname = \"rail-wire\"\nversion = \"0.1.1\"\nedition = \"2024\"\n")
-	writeFile(t, filepath.Join(root, "packages", "npm", "rail-wire", "package.json"), `{"name":"rail-fixture","version":"0.1.1"}`)
+	writeFile(t, filepath.Join(root, "packages", "rust", "rail-wire", "Cargo.toml"), "[package]\nname = \"rail-wire\"\nversion = \"0.1.2\"\nedition = \"2024\"\n")
+	writeFile(t, filepath.Join(root, "packages", "npm", "rail-wire", "package.json"), `{"name":"rail-fixture","version":"0.1.2"}`)
 	res := checkPackage(root, false)
 	if res.Verdict != "REJECT" || len(res.Reasons) == 0 {
 		t.Fatalf("incomplete package fixture not rejected: verdict=%s reasons=%v", res.Verdict, res.Reasons)

@@ -3,7 +3,7 @@
 
 [package]
 name = "rail-verify"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "Apache-2.0"
 description = "Zero-dependency deterministic envelope construction and offline receipt verification for Rail (SPEC-005)"
