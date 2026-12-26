@@ -204,7 +204,14 @@ fn verifier_accepts_hybrid_and_rejects_tamper_and_downgrade() {
     bad[2].1 = "evil".to_string();
     assert_eq!(
         fresh()
-            .verify_parts("POST", "api.example.test", "/v1/echo?x=1", &bad, BODY, 1767225601000)
+            .verify_parts(
+                "POST",
+                "api.example.test",
+                "/v1/echo?x=1",
+                &bad,
+                BODY,
+                1767225601000
+            )
             .unwrap_err()
             .code,
         "CLEARING_DENIED"
@@ -303,12 +310,26 @@ fn verifier_accepts_hybrid_and_rejects_tamper_and_downgrade() {
 fn verifier_replay_window_rejects_duplicates() {
     let v = verifier(false, false, false);
     let h = headers(HYBRID_RECEIPT_HEADER);
-    v.verify_parts("POST", "api.example.test", "/v1/echo?x=1", &h, BODY, 1767225601000)
-        .expect("first");
+    v.verify_parts(
+        "POST",
+        "api.example.test",
+        "/v1/echo?x=1",
+        &h,
+        BODY,
+        1767225601000,
+    )
+    .expect("first");
     assert_eq!(
-        v.verify_parts("POST", "api.example.test", "/v1/echo?x=1", &h, BODY, 1767225601001)
-            .unwrap_err()
-            .code,
+        v.verify_parts(
+            "POST",
+            "api.example.test",
+            "/v1/echo?x=1",
+            &h,
+            BODY,
+            1767225601001
+        )
+        .unwrap_err()
+        .code,
         "REPLAY_DETECTED"
     );
     // A zero replay window disables caching.
@@ -322,10 +343,24 @@ fn verifier_replay_window_rejects_duplicates() {
     })
     .unwrap();
     disabled
-        .verify_parts("POST", "api.example.test", "/v1/echo?x=1", &h, BODY, 1767225601000)
+        .verify_parts(
+            "POST",
+            "api.example.test",
+            "/v1/echo?x=1",
+            &h,
+            BODY,
+            1767225601000,
+        )
         .expect("first disabled");
     disabled
-        .verify_parts("POST", "api.example.test", "/v1/echo?x=1", &h, BODY, 1767225601000)
+        .verify_parts(
+            "POST",
+            "api.example.test",
+            "/v1/echo?x=1",
+            &h,
+            BODY,
+            1767225601000,
+        )
         .expect("second disabled");
 }
 
