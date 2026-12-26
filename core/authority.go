@@ -35,6 +35,10 @@ type AuthorityConfig struct {
 	MaxIdempotency int
 	MaxEscrows     int
 	RetentionTicks uint64
+	// StatePath, when non-empty, enables durable state persistence for spend,
+	// rate, escrow, idempotency, and fencing high-water marks. Corrupt or
+	// truncated state fails closed at construction.
+	StatePath string
 }
 
 type IdemState uint8
@@ -105,6 +109,8 @@ type MutationAuthority struct {
 	highestToken     map[uint64]uint64
 	idem             map[[16]byte]*idemRecord
 	escrows          map[[16]byte]*escrowRecord
+	pendingState     *authorityState
+	persistErr       *Error
 }
 
 func NewMutationAuthority(cfg AuthorityConfig) (*MutationAuthority, *Error) {
@@ -126,11 +132,20 @@ func NewMutationAuthority(cfg AuthorityConfig) (*MutationAuthority, *Error) {
 	if cfg.Approvers == nil {
 		cfg.Approvers = map[[16]byte]ed25519.PublicKey{}
 	}
+	var pending *authorityState
+	if cfg.StatePath != "" {
+		st, err := loadAuthorityState(cfg.StatePath)
+		if err != nil {
+			return nil, err
+		}
+		pending = st
+	}
 	return &MutationAuthority{
 		cfg:          cfg,
 		highestToken: map[uint64]uint64{},
 		idem:         map[[16]byte]*idemRecord{},
 		escrows:      map[[16]byte]*escrowRecord{},
+		pendingState: pending,
 	}, nil
 }
 
@@ -173,11 +188,22 @@ func (a *MutationAuthority) ApplyPolicy(policyBytes []byte, nowTick uint64) *Err
 		next.WorkloadCount = old.WorkloadCount
 		next.Workloads = old.Workloads
 	}
+	prevPolicy := a.policy
 	a.policy = p
+	if a.pendingState != nil {
+		if rerr := a.restoreStateLocked(a.pendingState, next); rerr != nil {
+			a.policy = prevPolicy
+			return rerr
+		}
+		a.pendingState = nil
+	}
 	a.currentTick = nowTick
 	a.leaseExpiresTick = nowTick + p.LeaseTTL
 	a.lastRenewTick = nowTick
 	a.snap.Store(next)
+	if perr := a.persistLocked(); perr != nil {
+		return perr
+	}
 	return nil
 }
 
@@ -196,6 +222,54 @@ func (a *MutationAuthority) RenewLease(nowTick uint64) *Error {
 	}
 	if nowTick-a.lastRenewTick < RenewMinInterval {
 		return errCode(ErrLeaseRenewTooSoon, "renewal interval below 2000 ticks")
+	}
+	old := a.snap.Load()
+	if old == nil {
+		return errCode(ErrPolicyUnavailable, "no snapshot active")
+	}
+	next := *old
+	next.CurrentTick = nowTick
+	next.LeaseExpiresTick = nowTick + a.policy.LeaseTTL
+	a.currentTick = nowTick
+	a.leaseExpiresTick = next.LeaseExpiresTick
+	a.lastRenewTick = nowTick
+	a.snap.Store(&next)
+	return nil
+}
+
+// CheckLease reports whether the authority can currently authorize mutations.
+func (a *MutationAuthority) CheckLease(nowTick uint64) *Error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.persistErr != nil {
+		return a.persistErr
+	}
+	if a.policy == nil || a.snap.Load() == nil {
+		return errCode(ErrPolicyUnavailable, "no policy active")
+	}
+	if nowTick < a.currentTick {
+		return errCode(ErrTickRegression, "monotonic tick regressed")
+	}
+	if nowTick >= a.leaseExpiresTick {
+		return errCode(ErrLeaseExpired, "authority lease expired")
+	}
+	return nil
+}
+
+// RecoverLease re-establishes a lapsed authority lease without resetting
+// spend, rate, escrow, idempotency, or fencing high-water state. It is used
+// after host suspend/stall clock jumps in long-lived serve processes.
+func (a *MutationAuthority) RecoverLease(nowTick uint64) *Error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.persistErr != nil {
+		return a.persistErr
+	}
+	if a.policy == nil {
+		return errCode(ErrPolicyUnavailable, "no policy active")
+	}
+	if nowTick < a.currentTick {
+		return errCode(ErrTickRegression, "recover tick regressed")
 	}
 	old := a.snap.Load()
 	if old == nil {
@@ -285,6 +359,9 @@ func snapshotWithCommit(snap *Snapshot, now uint64, resourceID uint64, amount in
 func (a *MutationAuthority) Submit(env []byte) (DecisionResponse, *Error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.persistErr != nil {
+		return denyFor(nil, a.snap.Load(), ReasonResourceExhausted), a.persistErr
+	}
 	now, err := a.tickLocked()
 	if err != nil {
 		return denyFor(nil, a.snap.Load(), ReasonLeaseExpired), err
@@ -372,6 +449,9 @@ func (a *MutationAuthority) Submit(env []byte) (DecisionResponse, *Error) {
 	if outErr == nil && outResp.Decision() != DecisionDeny {
 		if rec := a.idem[req.IdempotencyKey]; rec != nil {
 			rec.Envelope = append([]byte(nil), env...)
+		}
+		if perr := a.persistLocked(); perr != nil {
+			return denyFor(&req, a.snap.Load(), ReasonResourceExhausted), perr
 		}
 	}
 	return outResp, outErr
@@ -626,6 +706,9 @@ func (a *MutationAuthority) finalizeCommitLocked(rec *idemRecord, seq uint64, no
 func (a *MutationAuthority) Approve(approvalBytes []byte) *Error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.persistErr != nil {
+		return a.persistErr
+	}
 	now, err := a.tickLocked()
 	if err != nil {
 		return err
@@ -681,6 +764,9 @@ func (a *MutationAuthority) Approve(approvalBytes []byte) *Error {
 	esc.State = EscrowApproved
 	esc.ApprovalDigest = digest
 	esc.HasApproval = true
+	if perr := a.persistLocked(); perr != nil {
+		return perr
+	}
 	return nil
 }
 
@@ -689,6 +775,9 @@ func (a *MutationAuthority) Approve(approvalBytes []byte) *Error {
 func (a *MutationAuthority) Recover() *Error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.persistErr != nil {
+		return a.persistErr
+	}
 	now, err := a.tickLocked()
 	if err != nil {
 		return err
@@ -743,6 +832,9 @@ func (a *MutationAuthority) Recover() *Error {
 		if terminal && now >= rec.CreatedTick && now-rec.CreatedTick >= a.cfg.RetentionTicks {
 			delete(a.idem, key)
 		}
+	}
+	if perr := a.persistLocked(); perr != nil {
+		return perr
 	}
 	return nil
 }

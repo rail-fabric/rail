@@ -203,16 +203,11 @@ const server = http.createServer((req, res) => {
     res.end('ok');
     return;
   }
-  const chunks = [];
-  req.on('data', (c) => chunks.push(c));
-  req.on('end', async () => {
-    req.rawBody = Buffer.concat(chunks);
-    try {
-      await mw(req, res, () => {
-        res.statusCode = 204;
-        res.end();
-      });
-    } catch (e) {
+  Promise.resolve(mw(req, res, () => {
+    res.statusCode = 204;
+    res.end();
+  })).catch((e) => {
+    if (!res.destroyed && !res.writableEnded) {
       res.statusCode = 500;
       res.end(String(e));
     }
@@ -273,6 +268,29 @@ decodePolicy2(bytes);
 console.log(Buffer.from(policy2Hash(bytes)).toString('hex'));
 JS
 
+cat > "$WORK/npm-consumer/mcp_call.mjs" <<'JS'
+const [base, id, args, idem] = process.argv.slice(2);
+const body = JSON.stringify({
+  jsonrpc: '2.0', id, method: 'tools/call',
+  params: { name: 'echo', arguments: JSON.parse(args) },
+});
+const headers = {
+  'content-type': 'application/json',
+  'Mcp-Method': 'tools/call',
+  'Mcp-Name': 'echo',
+  'MCP-Protocol-Version': '2026-07-28',
+};
+if (idem) headers['Idempotency-Key'] = idem;
+const res = await fetch(`${base}/mcp`, { method: 'POST', headers, body });
+const text = await res.text();
+let out = 'BAD_JSON';
+try {
+  const j = JSON.parse(text);
+  out = j.result ? 'OK' : `ERR:${j.error?.data || j.error?.message || 'UNKNOWN'}`;
+} catch {}
+console.log(out);
+JS
+
 # 5. Start an HTTPS upstream and a live rail serve workspace.
 UPSTREAM_PORT="$(free_port)"
 SERVE_PORT="$(free_port)"
@@ -321,6 +339,45 @@ for i in $(seq 1 50); do [ -s "$WORK/capture.json" ] && break; sleep 0.1; done
 
 curl -fsS "http://127.0.0.1:$SERVE_PORT/.well-known/rail-trust-bundle.json" -o "$WORK/trust.json"
 LOG_PUB="$(node -e 'const fs=require("fs");console.log(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).log_public_key)' "$WORK/trust.json")"
+
+# 5b. Lease renewal past lease_ttl (starter policy lease_ttl=5000 ms).
+sleep 6
+HEALTH_AFTER_LEASE="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$SERVE_PORT/healthz")"
+expect_eq "lease_renewal_health" 200 "$HEALTH_AFTER_LEASE"
+LEASE_CALL="$(node "$WORK/npm-consumer/mcp_call.mjs" "http://127.0.0.1:$SERVE_PORT" "lease-renew-1" '{}' "blackbox-lease-renew-1")"
+if [ "$LEASE_CALL" = "OK" ]; then
+  echo "PROBE lease_renewal_call PASS expected=OK actual=$LEASE_CALL"
+else
+  echo "PROBE lease_renewal_call FAIL expected=OK actual=$LEASE_CALL"
+  FAILED=1
+fi
+# Refresh capture with the post-renewal receipt used by downstream probes.
+for i in $(seq 1 50); do [ -s "$WORK/capture.json" ] && break; sleep 0.1; done
+
+# 5c. Nested/case proxy amount bypasses must fail 403 AMOUNT_INVALID with zero upstream calls.
+CAPTURE_HASH_BEFORE="$(sha256sum "$WORK/capture.json" | awk '{print $1}')"
+for pair in 'nested_case:{"Amount":1}' 'nested_only:{"payment":{"amount":1000000}}' 'nested_extra:{"amount":1,"payment":{"amount":1000000}}'; do
+  probe_name="${pair%%:*}"
+  probe_body="${pair#*:}"
+  PROXY_STATUS="$(curl -sS -o "$WORK/proxy-deny.out" -w '%{http_code}' \
+    -x "http://127.0.0.1:$SERVE_PORT" --noproxy "" \
+    -H 'Content-Type: application/json' --data "$probe_body" \
+    "http://127.0.0.1:$UPSTREAM_PORT/v1/echo")"
+  expect_eq "proxy_${probe_name}_status" 403 "$PROXY_STATUS"
+  if grep -q "AMOUNT_INVALID" "$WORK/proxy-deny.out"; then
+    echo "PROBE proxy_${probe_name}_code PASS expected=AMOUNT_INVALID actual=AMOUNT_INVALID"
+  else
+    echo "PROBE proxy_${probe_name}_code FAIL expected=AMOUNT_INVALID actual=$(cat "$WORK/proxy-deny.out")"
+    FAILED=1
+  fi
+done
+CAPTURE_HASH_AFTER="$(sha256sum "$WORK/capture.json" | awk '{print $1}')"
+if [ "$CAPTURE_HASH_BEFORE" = "$CAPTURE_HASH_AFTER" ]; then
+  echo "PROBE proxy_bypass_upstream_calls PASS expected=0 actual=0"
+else
+  echo "PROBE proxy_bypass_upstream_calls FAIL expected=0 actual=upstream-called"
+  FAILED=1
+fi
 
 # 6. Start a second Ed25519-only serve workspace sharing the same log key but
 #    without ML-DSA-65, to obtain a classical-only receipt for downgrade tests.
@@ -376,6 +433,72 @@ while IFS='=' read -r name status; do
     *) fail "unknown probe $name" ;;
   esac
 done < "$WORK/probes.out"
+
+# 8b. Restart spend persistence: durable serve authority state survives kill -9.
+SPEND_PORT="$(free_port)"
+"$RAIL" init --dir "$WORK/ws-spend" --json >/dev/null
+cp "$WORK/upstream.crt" "$WORK/ws-spend/upstream.crt"
+cat > "$WORK/ws-spend/rail.toml" <<'TOML'
+policy_epoch = 1
+authority_epoch = 1
+min_policy_epoch = 1
+lease_ttl = 5000
+max_escrow_ticks = 900000
+default_allowed_ops = ["read", "authorize_mutation", "escrow_release"]
+
+[[rules]]
+resource_id = 1
+ops = ["read", "authorize_mutation", "escrow_release"]
+max_amount_minor = 1000
+spend_limit_minor = 100
+rate_limit = 100
+escrow_threshold_minor = 500
+require_escrow = false
+label = "spend"
+TOML
+node - "$WORK/ws-spend/rail.workspace.json" "$UPSTREAM_PORT" <<'NODE'
+const fs = require('node:fs');
+const [cfgPath, portArg] = process.argv.slice(2);
+const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+const port = Number(portArg);
+cfg.hosts = ['127.0.0.1'];
+cfg.allow_private_hosts = true;
+cfg.tls_ca_file = 'upstream.crt';
+cfg.serve_tools = [{
+  name: 'echo', resource_id: 1, host: '127.0.0.1', port,
+  method: 'POST', path: '/v1/echo',
+}];
+fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+NODE
+"$RAIL" serve --config "$WORK/ws-spend/rail.workspace.json" --listen "127.0.0.1:$SPEND_PORT" --allow-private-hosts --json \
+  >"$WORK/serve-spend.log" 2>&1 &
+SPEND_PID=$!
+PIDS+=("$SPEND_PID")
+wait_http "http://127.0.0.1:$SPEND_PORT/healthz" "rail serve-spend"
+SPEND_FIRST="$(node "$WORK/npm-consumer/mcp_call.mjs" "http://127.0.0.1:$SPEND_PORT" "spend-1" '{"amount":60}' "spend-1")"
+if [ "$SPEND_FIRST" = "OK" ]; then
+  echo "PROBE restart_spend_first PASS expected=OK actual=$SPEND_FIRST"
+else
+  echo "PROBE restart_spend_first FAIL expected=OK actual=$SPEND_FIRST"
+  FAILED=1
+fi
+kill -9 "$SPEND_PID" 2>/dev/null || true
+wait "$SPEND_PID" 2>/dev/null || true
+"$RAIL" serve --config "$WORK/ws-spend/rail.workspace.json" --listen "127.0.0.1:$SPEND_PORT" --allow-private-hosts --json \
+  >"$WORK/serve-spend-restart.log" 2>&1 &
+PIDS+=("$!")
+wait_http "http://127.0.0.1:$SPEND_PORT/healthz" "rail serve-spend-restart"
+SPEND_SECOND="$(node "$WORK/npm-consumer/mcp_call.mjs" "http://127.0.0.1:$SPEND_PORT" "spend-2" '{"amount":50}' "spend-2")"
+expect_eq "restart_spend_persisted" "ERR:SPEND_LIMIT_EXCEEDED" "$SPEND_SECOND"
+SPEND_THIRD="$(node "$WORK/npm-consumer/mcp_call.mjs" "http://127.0.0.1:$SPEND_PORT" "spend-3" '{"amount":40}' "spend-3")"
+if [ "$SPEND_THIRD" = "OK" ]; then
+  echo "PROBE restart_spend_remaining PASS expected=OK actual=$SPEND_THIRD"
+else
+  echo "PROBE restart_spend_remaining FAIL expected=OK actual=$SPEND_THIRD"
+  FAILED=1
+fi
+# The downstream valid/replay probes above ran through a bare node:http server
+# (no pre-read rawBody), so stream buffering is covered by valid=204/replay=409.
 
 # 9. Tampered trust bundle must fail closed with exit 2.
 node - "$WORK/trust.json" "$WORK/trust-tampered.json" <<'NODE'

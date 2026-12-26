@@ -133,7 +133,7 @@ func TestProxyResponseHeadersFilteredAndErrorsEscaped(t *testing.T) {
 	}
 	// ipcEchoSender returns set-cookie alongside content-type/x-echo; the
 	// proxy must filter response headers on the real ServeHTTP path.
-	rec := proxyForward(t, h, "POST", "http://api.example.test/v1/echo", `{"a":1}`, nil)
+	rec := proxyForward(t, h, "POST", "http://api.example.test/v1/echo", `{"amount":0,"a":1}`, map[string]string{"Content-Type": "application/json"})
 	if rec.Code != 200 {
 		t.Fatalf("proxy status %d: %s", rec.Code, rec.Body.String())
 	}

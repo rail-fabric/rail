@@ -16,7 +16,7 @@ const (
 	PolicyHardCapBytes    = 65536
 	MaxWorkloads          = 16
 	DefaultLeaseTTL       = 5000
-	MaxLeaseTTL           = 60000
+	MaxLeaseTTL           = 3600000
 	DefaultMaxEscrow      = 900000
 	MaxMaxEscrow          = 86400000
 	RenewMinInterval      = 2000

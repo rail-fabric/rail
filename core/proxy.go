@@ -5,7 +5,6 @@ package core
 
 import (
 	"bufio"
-	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"io"
@@ -38,9 +37,10 @@ type ProxyConfig struct {
 	// AllowPrivateHosts is an explicit development opt-in for loopback and
 	// private proxy destinations (rail serve --allow-private-hosts).
 	AllowPrivateHosts bool
-	// AmountMinor is the default monetary amount (minor units) when a proxy
-	// request body does not declare amount or amount_minor.
-	AmountMinor int64
+	// DefaultAmountMinor is an explicit operator-configured fixed amount
+	// (minor units) for bodyless GET requests. Nil means unset; a pointer to
+	// zero is an explicit free amount.
+	DefaultAmountMinor *int64
 }
 
 // ProxyHandler is an http.Handler implementing the Rail forward proxy.
@@ -64,8 +64,8 @@ func NewProxyHandler(cfg ProxyConfig) (*ProxyHandler, *Error) {
 	if cfg.MaxBodyBytes < 1 || cfg.MaxBodyBytes > MaxStreamBodyBytes {
 		return nil, errCode(ErrInvalidArgument, "proxy body bound")
 	}
-	if cfg.AmountMinor < 0 {
-		return nil, errCode(ErrInvalidArgument, "proxy amount")
+	if cfg.DefaultAmountMinor != nil && *cfg.DefaultAmountMinor < 0 {
+		return nil, errCode(ErrInvalidArgument, "proxy default amount")
 	}
 	if cfg.TLSConfig != nil && len(cfg.TLSConfig.Certificates) == 0 {
 		return nil, errCode(ErrInvalidArgument, "proxy tls config requires certificates")
@@ -218,48 +218,6 @@ func parseApprovalHeader(v string) ([]byte, *Error) {
 	return raw, nil
 }
 
-// proxyAmountMinor resolves the monetary amount from a JSON request body
-// ("amount" or "amount_minor", which must agree when both are present) and
-// falls back to the configured default for non-JSON or amount-less bodies.
-func (p *ProxyHandler) proxyAmountMinor(body []byte) (int64, *Error) {
-	if len(body) == 0 || body[0] != '{' {
-		return p.cfg.AmountMinor, nil
-	}
-	val, jerr := parseStrictJSON(body)
-	if jerr != nil {
-		return p.cfg.AmountMinor, nil
-	}
-	obj, ok := val.(map[string]any)
-	if !ok {
-		return p.cfg.AmountMinor, nil
-	}
-	rawAmount, hasAmount := obj["amount"]
-	rawMinor, hasMinor := obj["amount_minor"]
-	if hasAmount && hasMinor {
-		a, aok := jsonIntegerMinor(rawAmount)
-		b, bok := jsonIntegerMinor(rawMinor)
-		if !aok || !bok || a != b {
-			return 0, errCode(ErrAmountInvalid, "amount and amount_minor disagree or are invalid")
-		}
-		return a, nil
-	}
-	if hasAmount {
-		amt, iok := jsonIntegerMinor(rawAmount)
-		if !iok {
-			return 0, errCode(ErrAmountInvalid, "amount must be a non-negative integer")
-		}
-		return amt, nil
-	}
-	if hasMinor {
-		amt, iok := jsonIntegerMinor(rawMinor)
-		if !iok {
-			return 0, errCode(ErrAmountInvalid, "amount_minor must be a non-negative integer")
-		}
-		return amt, nil
-	}
-	return p.cfg.AmountMinor, nil
-}
-
 func (p *ProxyHandler) call(method string, host string, port uint16, path string, headers http.Header, body []byte, idemHeader string, approval []byte) (EgressResult, *Error) {
 	var out EgressResult
 	em, ok := egressMethodOf(method)
@@ -277,19 +235,13 @@ func (p *ProxyHandler) call(method string, host string, port uint16, path string
 	}
 	idemKey, ok := decodeIdempotencyHeader(idemHeader)
 	if !ok {
-		h := sha256.New()
-		h.Write([]byte("RAIL-PROXY-IDEM-V1"))
-		h.Write([]byte(method))
-		h.Write([]byte(host))
-		h.Write([]byte(path))
-		h.Write(body)
-		sum := h.Sum(nil)
-		copy(idemKey[:], sum[0:16])
-		if idemKey == ([16]byte{}) {
-			idemKey[0] = 1
+		var kerr *Error
+		idemKey, kerr = newProxyIdempotencyKey()
+		if kerr != nil {
+			return out, kerr
 		}
 	}
-	amountMinor, aerr := p.proxyAmountMinor(body)
+	amountMinor, aerr := p.proxyAmountMinor(method, path, headers, body)
 	if aerr != nil {
 		return out, aerr
 	}

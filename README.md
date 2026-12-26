@@ -57,6 +57,12 @@ Post-MVP work is tracked in [`ROADMAP.md`](ROADMAP.md).
 | **I4** | **Offline-verifiable clearing receipts.** | An action lacks a durable receipt, or alteration, omission, reordering, or forking goes undetected by the specified verifier. |
 | **I5** | **Portable distribution.** | The core depends on one substrate, or a substrate silently weakens I1–I4. |
 
+> **Security boundary warning (no external isolation).** Without external
+> isolation, a same-UID OS child can read `rail.secret` and parent environment
+> variables, run `rail approve`, and delete `.rail` CLI state. I1 is only
+> enforced when the workload runs under a verifiable external isolation
+> substrate; `rail selftest --require-i1` refuses otherwise.
+
 ## 60-second local quickstart
 
 All steps run offline; no credentials, publishing, or network calls to Rail
@@ -64,6 +70,12 @@ services are involved. Run them in order from a fresh clone of the repository.
 The quickstart was executed verbatim on Windows 11 x86-64 (Git Bash) on
 2026-12-26. Shell examples use POSIX `$(cat FILE)` substitution; `cmd.exe`
 users should substitute the file contents.
+
+> **Security boundary warning (no external isolation).** Without external
+> isolation, a same-UID OS child can read `rail.secret` and parent environment
+> variables, run `rail approve`, and delete `.rail` CLI state. Do not treat the
+> local quickstart as an I1-enforcing sandbox; use a verifiable isolation
+> substrate for untrusted workloads.
 
 ```bash
 # 1. Build the CLI outside the repository (Go 1.26.3, standard library only).
@@ -159,13 +171,39 @@ discovery URL, proxy URL, tool count, policy hash). The starter workspace binds
 one example tool (`echo`) to `api.example.com:443` and listens on
 `127.0.0.1:8787`; edit `rail.workspace.json` (`hosts`, `serve_tools`,
 `serve_addr`) and `rail.toml` for your upstreams before production use.
+Upstreams are **HTTPS only**; plain HTTP upstreams are not supported. For a
+local test CA, set `tls_ca_file` in `rail.workspace.json` to the CA PEM file
+used to verify the upstream certificate.
 Every MCP and proxy mutation is routed through `MutationAuthority`:
 `max_amount_minor`, cumulative `spend_limit_minor`, `escrow_threshold_minor`,
 and `rate_limit` are enforced identically to `rail exec`. A `serve_tools` entry
 may set an explicit `amount_field` (argument name carrying minor units) or a
 fixed `amount`; otherwise integer `amount` / `amount_minor` arguments are
 auto-detected, and a missing or malformed amount fails closed (`AMOUNT_INVALID`)
-when the policy sets amount, spend, escrow, or rate limits.
+when the policy sets amount, spend, escrow, or rate limits. `rail serve`
+persists authority spend, rate, escrow, and fencing high-water state in
+`.rail/receipts/serve-auth.state` before egress; corrupt or truncated state
+fails closed at startup. A background loop renews the authority lease before
+`lease_ttl` expiry (respecting the 2000-tick renewal floor) and recovers a
+lapsed lease after host suspend/stall without resetting state; `/healthz`
+returns non-200 whenever the authority cannot currently authorize.
+
+**Proxy amount and idempotency rules.** The forward proxy and `CONNECT` path
+accept monetary amounts only from a top-level JSON object (surrounding JSON
+whitespace allowed) with `amount` and/or `amount_minor`, or from an
+`application/x-www-form-urlencoded` body with top-level `amount` /
+`amount_minor`. Missing amounts, parse errors, trailing data, BOM, non-object
+JSON, duplicate keys, `amount != amount_minor`, case variants or nested amount
+keys (for example `{"Amount":1}` or `{"payment":{"amount":1000000}}`),
+negative/fractional/exponent/string/null/overflow values, mismatched
+`Content-Type`, non-identity `Content-Encoding`, multipart bodies, and
+query-string amounts all fail closed with `403 AMOUNT_INVALID` and zero
+upstream calls. A bodyless `GET` fails closed unless the operator explicitly
+configured a fixed `default_amount_minor` (unset is distinct from `0`).
+`POST`/`PUT`/`PATCH`/`DELETE` requests without a client `Idempotency-Key`
+execute and charge spend on every call; supplying `Idempotency-Key` preserves
+deterministic de-duplication and returns `IDEMPOTENCY_CONFLICT` on body
+mismatch.
 
 Private and loopback upstreams are refused by default (SSRF protection). For
 local development only, opt in explicitly with `--allow-private-hosts`:
@@ -184,7 +222,7 @@ enables the flag.
 |----------|--------|---------|
 | `/mcp` | `POST` | Stateless MCP `2026-07-28` `tools/call` endpoint. Requires `Mcp-Method: tools/call`, `Mcp-Name: <tool>`, and `MCP-Protocol-Version: 2026-07-28`; optional `Idempotency-Key`. Sessions are rejected. JSON-RPC error responses echo the request `id` when the body is a strict JSON object. |
 | `http://127.0.0.1:8787` | `HTTP` proxy / `CONNECT` | Forward proxy for `HTTP_PROXY`/`HTTPS_PROXY` clients. Disallowed hosts return `403`; redirects are refused. |
-| `/healthz` | `GET` | Liveness check: `{"status":"ok"}`. |
+| `/healthz` | `GET` | Authority liveness: `200 {"status":"ok"}` only while the authority lease can authorize; `503` with the authority error code otherwise. |
 | `/.well-known/rail-trust-bundle.json` | `GET`, `HEAD` | Signed canonical-JSON trust bundle (Ed25519 + optional ML-DSA-65) with log key, policy hash, witness epochs, attestation policy, and escrow approvers. Cacheable (`ETag`, `304`, `Cache-Control: public, max-age=30`). |
 | `/.well-known/agent-plugin.json` | `GET` | Rail discovery metadata (`extensions["org.rail"]` advertises the MCP endpoint, proxy URL, tools, trust-bundle URL/digest, and clearing headers). This is a Rail discovery document, **not** a claim of Agent Plugins specification conformance; the published Agent Plugins 1.x specification uses `plugin.json` at the plugin root and Rail ships no plugin manifest. |
 | `/rail/proof/<sequence>` | `GET` | Self-contained offline clearing proof bundle for a recorded sequence. Unknown sequences return `404`; other methods return `405`. |
@@ -398,7 +436,7 @@ decode and validate the same `RAILPOL2` wire format.
 
   Offline verification (no network, no secrets):
     rail verify receipt --pretty  ·  rail verify bundle / trust-bundle / checkpoint
-    rail-verify 0.1.3 (Rust)  ·  @rail-fabric/sdk 0.1.3 (Node)  ·  rail-sdk 0.1.3 (Rust)
+    rail-verify 0.1.4 (Rust)  ·  @rail-fabric/sdk 0.1.4 (Node)  ·  rail-sdk 0.1.4 (Rust)
     COSE_Sign1 inclusion/consistency receipts (RFC 9942/9162) + 2-of-3 checkpoint bundles
 ```
 
@@ -527,10 +565,10 @@ provenance attestations are produced by GitHub Actions for published packages.
 | `specs/` | Frozen specifications `SPEC-000`–`SPEC-017` and the hash-chained gate ledger `specs/gates/LEDGER.md` | `Apache-2.0` |
 | `tools/rail-gate/` | Deterministic offline commit gatekeeper: verifies trailers, ledger hash chain, frozen spec hashes, change manifests, and multi-commit ranges | `Apache-2.0` |
 | `tools/release-check/` | License/SPDX, workflow, ruleset, DCO/CLA, benchmark-diff, and five-package registry dry-run verifier | `Apache-2.0` |
-| `packages/rust/rail-wire/` | `0.1.3` crate: `RAILWAL1` WAL frame codec and `RAILPOL2` compiled-policy codec; one crypto dependency (`sha2`) | `Apache-2.0` |
-| `packages/rust/rail-verify/`, `rail-sdk/` | `0.1.3` crates: offline verification SDK, client helpers, and `rail_sdk::middleware` clearing verifier; three minimal crypto dependencies (`sha2`, `ed25519-dalek`, `ml-dsa`) | `Apache-2.0` |
-| `packages/npm/rail-wire/` | `0.1.3` npm package `@rail-fabric/rail-wire`: `RAILWAL1` WAL frame codec and `RAILPOL2` compiled-policy codec, zero runtime dependencies | `Apache-2.0` |
-| `packages/npm/sdk/` | `0.1.3` npm package `@rail-fabric/sdk`: verification incl. pure-JS ML-DSA-65, RAILCIP1 frames, `CustodianClient`, egress codecs, `createRail`/`wrapTool`, `./agent` MCP client, `./clearing` downstream middleware, zero runtime dependencies | `Apache-2.0` |
+| `packages/rust/rail-wire/` | `0.1.4` crate: `RAILWAL1` WAL frame codec and `RAILPOL2` compiled-policy codec; one crypto dependency (`sha2`) | `Apache-2.0` |
+| `packages/rust/rail-verify/`, `rail-sdk/` | `0.1.4` crates: offline verification SDK, client helpers, and `rail_sdk::middleware` clearing verifier; three minimal crypto dependencies (`sha2`, `ed25519-dalek`, `ml-dsa`) | `Apache-2.0` |
+| `packages/npm/rail-wire/` | `0.1.4` npm package `@rail-fabric/rail-wire`: `RAILWAL1` WAL frame codec and `RAILPOL2` compiled-policy codec, zero runtime dependencies | `Apache-2.0` |
+| `packages/npm/sdk/` | `0.1.4` npm package `@rail-fabric/sdk`: verification incl. pure-JS ML-DSA-65, RAILCIP1 frames, `CustodianClient`, egress codecs, `createRail`/`wrapTool`, `./agent` MCP client, `./clearing` downstream middleware, zero runtime dependencies | `Apache-2.0` |
 | `packages/python/` | Stdlib-only agent adapter (`rail_agent.py`, `MCP_PROTOCOL_VERSION = "2026-07-28"`) with unit tests | `Apache-2.0` |
 | `ROADMAP.md` | Post-January-7 roadmap: `SPEC-014` autonomy track, streaming, KMS/Vault plugins, distributed state, and open-core/commercial boundaries | `Apache-2.0` |
 | `.github/` | Workflows, ruleset, issue/PR templates, CODEOWNERS | `Apache-2.0` |
@@ -587,9 +625,10 @@ and change manifest offline.
   prevention. CLI replay and spend state is local to one workspace
   (`.rail/cli.wal` + `.rail/cli.ops`) and assumes a single-writer workspace.
   `rail serve` enforces amount, cumulative spend, escrow threshold, and rate
-  limits through an in-process `MutationAuthority`; its authority state resets
-  when the server process restarts while egress receipts remain durable in
-  `serve.wal`. Distributed shared state is tracked in `ROADMAP.md`.
+  limits through `MutationAuthority` and persists spend, rate, escrow, and
+  fencing high-water state to `.rail/receipts/serve-auth.state` before egress
+  (corrupt/truncated state fails closed at startup). Distributed Raft/Redis
+  state is tracked in `ROADMAP.md`.
 - On macOS and Windows, `SO_PEERCRED` is unavailable; custodian IPC relies on
   the socket path and filesystem permissions. Linux-specific isolation
   substrates are unavailable there.

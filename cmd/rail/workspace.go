@@ -49,6 +49,7 @@ type workspaceConfig struct {
 	ApproverID                 string            `json:"approver_id,omitempty"`
 	ResourceID                 uint64            `json:"resource_id,omitempty"`
 	AmountMinor                int64             `json:"amount_minor,omitempty"`
+	DefaultAmountMinor         *int64            `json:"default_amount_minor,omitempty"`
 	ServeAddr                  string            `json:"serve_addr,omitempty"`
 	AllowPrivateHosts          bool              `json:"allow_private_hosts,omitempty"`
 	ServeTools                 []serveToolConfig `json:"serve_tools,omitempty"`
@@ -681,11 +682,23 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func verifyCommand(receiptFile, entryFile, pubHex, mldsaPubHex string) string {
+func shellDisplayPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		if rel, rerr := filepath.Rel(cwd, path); rerr == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+			return filepath.ToSlash(rel)
+		}
+	}
+	return filepath.ToSlash(path)
+}
+
+func verifyCommand(receiptFile, entryFile, pubHex, mldsaPubFile string) string {
 	cmd := fmt.Sprintf("rail verify receipt --receipt %s --entry %s --pub %s --pretty",
 		shellQuote(receiptFile), shellQuote(entryFile), shellQuote(pubHex))
-	if mldsaPubHex != "" {
-		cmd += " --mldsa-pub " + shellQuote(mldsaPubHex)
+	if mldsaPubFile != "" {
+		cmd += " --mldsa-pub \"$(cat " + shellQuote(shellDisplayPath(mldsaPubFile)) + ")\""
 	}
 	return cmd
 }
@@ -743,7 +756,7 @@ func writeReceiptArtifacts(dir string, la *launchAuthority, seq uint64, meta map
 	out = receiptArtifacts{
 		Dir: dir, ReceiptFile: receiptFile, EntryFile: entryFile, PubHex: pubHex,
 		MLDSAPubHex: mldsaPubHex, MLDSAPubFile: mldsaPubFile,
-		VerifyCommand: verifyCommand(receiptFile, entryFile, pubHex, mldsaPubHex),
+		VerifyCommand: verifyCommand(receiptFile, entryFile, pubHex, mldsaPubFile),
 	}
 	if meta == nil {
 		meta = map[string]any{}

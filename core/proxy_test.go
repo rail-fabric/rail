@@ -112,6 +112,8 @@ func TestProxyConfigValidation(t *testing.T) {
 	}
 }
 
+func coreInt64Ptr(v int64) *int64 { return &v }
+
 func proxyForward(t *testing.T, h *ProxyHandler, method, target, body string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
@@ -128,16 +130,17 @@ func TestProxyForwardHTTPAndIdempotency(t *testing.T) {
 	h, err := NewProxyHandler(ProxyConfig{
 		Agent: env.cfg, AllowedHosts: []string{"api.example.test"},
 		SecretID: env.pipe.secretID, ResourceID: 42,
-		PathPrefix: "/v1/", MaxBodyBytes: 4096,
+		PathPrefix: "/v1/", MaxBodyBytes: 4096, DefaultAmountMinor: coreInt64Ptr(0),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	headers := map[string]string{
-		"X-Client": "rail", "Authorization": "Bearer attacker", "Cookie": "session=abc",
+		"Content-Type": "application/json",
+		"X-Client":     "rail", "Authorization": "Bearer attacker", "Cookie": "session=abc",
 		"Proxy-Connection": "keep-alive", "Connection": "keep-alive",
 	}
-	rec := proxyForward(t, h, http.MethodPost, "http://api.example.test/v1/items", `{"a":1}`, headers)
+	rec := proxyForward(t, h, http.MethodPost, "http://api.example.test/v1/items", `{"amount":0,"a":1}`, headers)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("forward status %d body %s", rec.Code, rec.Body.String())
 	}
@@ -159,33 +162,34 @@ func TestProxyForwardHTTPAndIdempotency(t *testing.T) {
 	if env.pipe.sender.Calls() != 1 {
 		t.Fatalf("sender calls %d", env.pipe.sender.Calls())
 	}
-	// Identical forward request replays via the derived idempotency key.
-	rec2 := proxyForward(t, h, http.MethodPost, "http://api.example.test/v1/items", `{"a":1}`, headers)
+	// Without an explicit Idempotency-Key, an identical forward request is a
+	// new mutation and executes again (charging spend again in serve).
+	rec2 := proxyForward(t, h, http.MethodPost, "http://api.example.test/v1/items", `{"amount":0,"a":1}`, headers)
 	if rec2.Code != http.StatusOK || rec2.Body.String() != rec.Body.String() {
-		t.Fatalf("replay mismatch: %d %q", rec2.Code, rec2.Body.String())
-	}
-	if env.pipe.sender.Calls() != 1 || env.pipe.sender.Applied() != 1 {
-		t.Fatalf("derived idem replay applied effect: calls=%d applied=%d", env.pipe.sender.Calls(), env.pipe.sender.Applied())
-	}
-	// Explicit Idempotency-Key permits safe retries of the same request.
-	idemHeaders := map[string]string{"Idempotency-Key": "proxy-key-1"}
-	if r := proxyForward(t, h, http.MethodPost, "http://api.example.test/v1/items", `{"a":2}`, idemHeaders); r.Code != http.StatusOK {
-		t.Fatalf("idem first: %d %s", r.Code, r.Body.String())
-	}
-	if env.pipe.sender.Calls() != 2 {
-		t.Fatalf("idem first calls=%d", env.pipe.sender.Calls())
-	}
-	if r := proxyForward(t, h, http.MethodPost, "http://api.example.test/v1/items", `{"a":2}`, idemHeaders); r.Code != http.StatusOK {
-		t.Fatalf("idem replay: %d %s", r.Code, r.Body.String())
+		t.Fatalf("second call mismatch: %d %q", rec2.Code, rec2.Body.String())
 	}
 	if env.pipe.sender.Calls() != 2 || env.pipe.sender.Applied() != 2 {
+		t.Fatalf("no-key calls did not execute twice: calls=%d applied=%d", env.pipe.sender.Calls(), env.pipe.sender.Applied())
+	}
+	// Explicit Idempotency-Key permits safe retries of the same request.
+	idemHeaders := map[string]string{"Content-Type": "application/json", "Idempotency-Key": "proxy-key-1"}
+	if r := proxyForward(t, h, http.MethodPost, "http://api.example.test/v1/items", `{"amount":0,"a":2}`, idemHeaders); r.Code != http.StatusOK {
+		t.Fatalf("idem first: %d %s", r.Code, r.Body.String())
+	}
+	if env.pipe.sender.Calls() != 3 {
+		t.Fatalf("idem first calls=%d", env.pipe.sender.Calls())
+	}
+	if r := proxyForward(t, h, http.MethodPost, "http://api.example.test/v1/items", `{"amount":0,"a":2}`, idemHeaders); r.Code != http.StatusOK {
+		t.Fatalf("idem replay: %d %s", r.Code, r.Body.String())
+	}
+	if env.pipe.sender.Calls() != 3 || env.pipe.sender.Applied() != 3 {
 		t.Fatalf("explicit idem replay applied effect: calls=%d applied=%d", env.pipe.sender.Calls(), env.pipe.sender.Applied())
 	}
 	// Reusing the key with a different body is rejected.
-	if r := proxyForward(t, h, http.MethodPost, "http://api.example.test/v1/items", `{"a":3}`, idemHeaders); r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), ErrIdempotencyConflict) {
+	if r := proxyForward(t, h, http.MethodPost, "http://api.example.test/v1/items", `{"amount":0,"a":3}`, idemHeaders); r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), ErrIdempotencyConflict) {
 		t.Fatalf("idem conflict: %d %s", r.Code, r.Body.String())
 	}
-	if env.pipe.sender.Calls() != 2 {
+	if env.pipe.sender.Calls() != 3 {
 		t.Fatalf("idem conflict reached upstream: calls=%d", env.pipe.sender.Calls())
 	}
 	// Allowed GET passes through.
@@ -395,7 +399,7 @@ func TestProxyConnectTLSTermination(t *testing.T) {
 	h, err := NewProxyHandler(ProxyConfig{
 		Agent: env.cfg, AllowedHosts: []string{"api.example.test"},
 		SecretID: env.pipe.secretID, ResourceID: 42,
-		PathPrefix: "/v1/", MaxBodyBytes: 4096,
+		PathPrefix: "/v1/", MaxBodyBytes: 4096, DefaultAmountMinor: coreInt64Ptr(0),
 		TLSConfig: proxyTestTLSConfig(t),
 	})
 	if err != nil {

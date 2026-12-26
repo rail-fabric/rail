@@ -163,7 +163,7 @@ func TestDiagnostics(t *testing.T) {
 		{"toml negative amount", "policy_epoch = 1\nauthority_epoch = 1\ndefault_allowed_ops = []\n[[rules]]\nresource_id = 1\nops = []\nmax_amount_minor = -1\nspend_limit_minor = 0\n", false, CodeRange, 7},
 		{"toml u64 overflow", "policy_epoch = 18446744073709551616\nauthority_epoch = 1\ndefault_allowed_ops = []\n", false, CodeRange, 1},
 		{"toml epoch zero", "policy_epoch = 0\nauthority_epoch = 1\ndefault_allowed_ops = []\n", false, CodeRange, 1},
-		{"toml lease range", "policy_epoch = 1\nauthority_epoch = 1\nlease_ttl = 60001\ndefault_allowed_ops = []\n", false, CodeRange, 3},
+		{"toml lease range", "policy_epoch = 1\nauthority_epoch = 1\nlease_ttl = 3600001\ndefault_allowed_ops = []\n", false, CodeRange, 3},
 		{"toml min gt policy", "policy_epoch = 1\nauthority_epoch = 1\nmin_policy_epoch = 2\ndefault_allowed_ops = []\n", false, CodeRange, 3},
 		{"toml escrow gt max", "policy_epoch = 1\nauthority_epoch = 1\ndefault_allowed_ops = []\n[[rules]]\nresource_id = 1\nops = []\nmax_amount_minor = 10\nspend_limit_minor = 10\nescrow_threshold_minor = 11\n", false, CodeRange, 9},
 		{"toml duplicate resource", "policy_epoch = 1\nauthority_epoch = 1\ndefault_allowed_ops = []\n[[rules]]\nresource_id = 1\nops = []\nmax_amount_minor = 1\nspend_limit_minor = 1\n[[rules]]\nresource_id = 1\nops = []\nmax_amount_minor = 1\nspend_limit_minor = 1\n", false, CodeDuplicateKey, 10},
