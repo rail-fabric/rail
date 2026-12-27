@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Rail Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify as cryptoVerify } from 'node:crypto';
+import { createHash, createHmac, createPublicKey, randomBytes, timingSafeEqual, verify as cryptoVerify } from 'node:crypto';
 import net from 'node:net';
 import { mldsa65Verify, MLDSA65_PUBLIC_KEY_BYTES, MLDSA65_SIGNATURE_BYTES } from './mldsa65.js';
 
@@ -2510,7 +2510,8 @@ export function decodeClearingStatement(bytes) {
   if (b.length === 0 || b.length > CLEARING_STATEMENT_MAX_BYTES) throw receiptErr('clearing statement length');
   const d = new Decoder(b);
   try {
-    if (d.arrayLen(26) !== 26) throw receiptErr('clearing statement array');
+    const arrLen = d.arrayLen(27);
+    if (arrLen !== 26 && arrLen !== 27) throw receiptErr('clearing statement array');
     const version = d.uint();
     if (version !== 2n) throw err('UNKNOWN_VERSION', 'clearing statement version');
     const resourceId = d.uint();
@@ -2538,6 +2539,20 @@ export function decodeClearingStatement(bytes) {
     const requestBindingDigest = d.bstr(32);
     const issuedAtMs = d.uint();
     const expMs = d.uint();
+    const extension = {};
+    if (arrLen === 27) {
+      const mn = d.mapLen(8);
+      if (mn < 1) throw receiptErr('clearing statement extension count');
+      let prevKey = '';
+      for (let i = 0; i < mn; i++) {
+        const k = d.text(64);
+        if (!VALID_EXT_KEYS.has(k) || (i > 0 && k <= prevKey)) throw receiptErr('clearing statement extension key');
+        const v = d.text(128);
+        if (!validExtensionValue(k, v)) throw receiptErr('clearing statement extension value');
+        extension[k] = v;
+        prevKey = k;
+      }
+    }
     d.finish();
     if (resourceId === 0n || method < 1n || method > 5n || scheme !== 1n || port === 0n || port > 65535n) {
       throw receiptErr('clearing statement request fields');
@@ -2557,10 +2572,89 @@ export function decodeClearingStatement(bytes) {
       fencingToken, policyEpoch, authorityEpoch, attestationLevel: Number(attestationLevel),
       attestationMeasurement, attestationResultDigest, credentialHeader, escrowApprovalDigest,
       requestDigest, requestBindingDigest, issuedAtMs, expMs,
+      extension,
+      extDecision: extension.decision || null,
+      extEscrowResolution: extension.escrow_resolution || null,
+      extParentLeaseId: extension.parent_lease_id || null,
+      extDelegationDepth: extension.delegation_depth ? Number(extension.delegation_depth) : 0,
+      extLeaseId: extension.lease_id || null,
     };
   } catch (e) {
     if (e instanceof SdkError) throw e;
     throw receiptErr('clearing statement malformed');
+  }
+}
+
+const VALID_EXT_KEYS = new Set(['decision', 'escrow_resolution', 'parent_lease_id', 'delegation_depth', 'lease_id']);
+
+function validExtensionValue(k, v) {
+  if (typeof v !== 'string' || v.length === 0 || v.length > 128) return false;
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i);
+    if (c < 0x21 || c > 0x7e) return false;
+  }
+  if (k === 'decision') return v === 'ALLOW' || v === 'DENY';
+  if (k === 'escrow_resolution') return v === 'AUTO_RELEASED' || v === 'VETOED' || v === 'APPROVED';
+  if (k === 'parent_lease_id' || k === 'lease_id') return /^[0-9a-f]{32}$/.test(v);
+  if (k === 'delegation_depth') return /^[1-9][0-9]{0,2}$/.test(v);
+  return false;
+}
+
+function webhookSigningInput(timestamp, body) {
+  return Buffer.concat([Buffer.from(`${timestamp}.`, 'utf8'), Buffer.isBuffer(body) ? body : Buffer.from(body)]);
+}
+
+function toSecretBytes(secret) {
+  if (secret instanceof Uint8Array) return Buffer.from(secret);
+  if (typeof secret === 'string') return Buffer.from(secret, 'utf8');
+  throw err('INVALID_ARGUMENT', 'webhook secret must be a Uint8Array or string');
+}
+
+export function verifyWebhookSignature(secret, timestamp, body, header, edPublicKey = null) {
+  try {
+    if (typeof timestamp !== 'string' || !/^[0-9]{1,32}$/.test(timestamp)) return false;
+    if (typeof header !== 'string' || header.length === 0 || header.length > 512) return false;
+    const bodyBuf = body instanceof Uint8Array ? Buffer.from(body) : (typeof body === 'string' ? Buffer.from(body, 'utf8') : null);
+    if (bodyBuf === null) return false;
+    let v1 = null;
+    let edSig = null;
+    for (const rawPart of header.split(',')) {
+      const part = rawPart.trim();
+      if (part === '') continue;
+      const eq = part.indexOf('=');
+      if (eq <= 0) return false;
+      const k = part.slice(0, eq);
+      const v = part.slice(eq + 1);
+      if (k === 'v1') {
+        if (v1 !== null) return false;
+        v1 = v;
+      } else if (k === 'ed25519') {
+        if (edSig !== null) return false;
+        edSig = v;
+      } else {
+        return false;
+      }
+    }
+    const msg = webhookSigningInput(timestamp, bodyBuf);
+    if (secret !== null && secret !== undefined) {
+      const secretBytes = toSecretBytes(secret);
+      if (secretBytes.length === 0) return false;
+      if (typeof v1 !== 'string' || !/^[0-9a-fA-F]{64}$/.test(v1)) return false;
+      const want = createHmac('sha256', secretBytes).update(msg).digest();
+      const got = Buffer.from(v1.toLowerCase(), 'hex');
+      if (got.length !== want.length || !timingSafeEqual(got, want)) return false;
+    }
+    if (edPublicKey !== null && edPublicKey !== undefined) {
+      const pub = fixedBytes(edPublicKey, 32, 'edPublicKey');
+      if (typeof edSig !== 'string' || !/^[0-9a-fA-F]{128}$/.test(edSig)) return false;
+      if (!ed25519Verify(pub, msg, Buffer.from(edSig.toLowerCase(), 'hex'))) return false;
+    } else if (edSig !== null) {
+      return false;
+    }
+    if ((secret === null || secret === undefined) && (edPublicKey === null || edPublicKey === undefined)) return false;
+    return true;
+  } catch {
+    return false;
   }
 }
 

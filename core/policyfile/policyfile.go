@@ -119,6 +119,10 @@ const (
 	rfEscrowThreshold
 	rfRequireEscrow
 	rfLabel
+	rfAutoRelease
+	rfMaxCalls
+	rfMaxSpend
+	rfWindowMs
 )
 
 type rawRule struct {
@@ -129,6 +133,10 @@ type rawRule struct {
 	rateLimit       uint64
 	escrowThreshold int64
 	requireEscrow   bool
+	autoReleaseMs   uint64
+	maxCalls        uint64
+	maxSpendMicros  uint64
+	windowMs        uint64
 	label           string
 	seen            uint32
 	line, col       int
@@ -271,6 +279,21 @@ func compileRaw(raw rawPolicy) Result {
 		if r.seen&rfEscrowThreshold != 0 && r.escrowThreshold > r.maxAmount {
 			add(r.esLine, r.esCol, field("escrow_threshold_minor"), CodeRange, "escrow_threshold_minor exceeds max_amount_minor")
 		}
+		if r.autoReleaseMs != 0 {
+			if r.autoReleaseMs < 100 || r.autoReleaseMs > 86400000 {
+				add(r.line, r.col, field("auto_release_after_ms"), CodeRange, "auto_release_after_ms must be 100..86400000")
+			}
+			if !r.requireEscrow && r.escrowThreshold == 0 {
+				add(r.line, r.col, field("auto_release_after_ms"), CodeField, "auto_release_after_ms requires an escrow rule")
+			}
+		}
+		if r.maxCalls == 0 && r.maxSpendMicros == 0 {
+			if r.windowMs != 0 {
+				add(r.line, r.col, field("window_ms"), CodeField, "window_ms requires a velocity threshold")
+			}
+		} else if r.windowMs < 1 || r.windowMs > 86400000 {
+			add(r.line, r.col, field("window_ms"), CodeRange, "window_ms must be 1..86400000")
+		}
 	}
 	if len(diags) > 0 {
 		return diagResult(diags)
@@ -313,13 +336,17 @@ func compileRaw(raw rawPolicy) Result {
 		}
 		rules2[i] = core.PolicyRule2{
 			PolicyRule: core.PolicyRule{
-				ResourceID:           r.resourceID,
-				AllowedOps:           r.ops,
-				Flags:                flags,
-				MaxAmountMinor:       r.maxAmount,
-				SpendLimitMinor:      r.spendLimit,
-				RateLimit:            r.rateLimit,
-				EscrowThresholdMinor: r.escrowThreshold,
+				ResourceID:              r.resourceID,
+				AllowedOps:              r.ops,
+				Flags:                   flags,
+				MaxAmountMinor:          r.maxAmount,
+				SpendLimitMinor:         r.spendLimit,
+				RateLimit:               r.rateLimit,
+				EscrowThresholdMinor:    r.escrowThreshold,
+				AutoReleaseAfterMs:      r.autoReleaseMs,
+				MaxCallsPerWindow:       r.maxCalls,
+				MaxSpendMicrosPerWindow: r.maxSpendMicros,
+				WindowMs:                r.windowMs,
 			},
 		}
 		infos[i] = RuleInfo{ResourceID: r.resourceID, Label: r.label}

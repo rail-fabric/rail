@@ -70,6 +70,10 @@ const (
 	ReasonCapabilityDenied    ReasonCode = 155
 	ReasonHybridRequired      ReasonCode = 156
 	ReasonReceiptExpired      ReasonCode = 157
+	// SPEC-025 velocity circuit breaker and autonomous escrow reason codes.
+	ReasonVelocityTripped   ReasonCode = 158
+	ReasonEscrowPending     ReasonCode = 159
+	ReasonDelegationInvalid ReasonCode = 160
 )
 
 var reasonNames = [...]string{
@@ -133,6 +137,9 @@ var reasonNames = [...]string{
 	ReasonCapabilityDenied:      "CAPABILITY_DENIED",
 	ReasonHybridRequired:        "HYBRID_REQUIRED",
 	ReasonReceiptExpired:        "RECEIPT_EXPIRED",
+	ReasonVelocityTripped:       "VELOCITY_TRIPPED",
+	ReasonEscrowPending:         "ESCROW_PENDING",
+	ReasonDelegationInvalid:     "DELEGATION_INVALID",
 }
 
 // ReasonName returns the stable ASCII name for a reason code.
@@ -263,4 +270,10 @@ const (
 	ErrWitnessEquivocation   = "WITNESS_EQUIVOCATION"
 	ErrSpendLimitExceeded    = "SPEND_LIMIT_EXCEEDED"
 	ErrRateLimitExceeded     = "RATE_LIMIT_EXCEEDED"
+	// SPEC-025 velocity, autonomous escrow, and SPEC-026 delegation codes.
+	ErrVelocityTripped   = "VELOCITY_TRIPPED"
+	ErrEscrowPending     = "ESCROW_PENDING"
+	ErrEscrowVetoed      = "ESCROW_VETOED"
+	ErrDelegationInvalid = "DELEGATION_INVALID"
+	ErrWebhookInvalid    = "WEBHOOK_INVALID"
 )

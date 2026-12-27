@@ -60,6 +60,12 @@ func run(args []string) int {
 		return runProof(args[1:])
 	case "doctor":
 		return runDoctor(args[1:])
+	case "escrow":
+		return runEscrow(args[1:])
+	case "circuit":
+		return runCircuit(args[1:])
+	case "lease":
+		return runLease(args[1:])
 	case "__sandbox-init":
 		return runSandboxInit(args[1:])
 	case "help", "-h", "--help":
@@ -84,6 +90,10 @@ func usage() {
   rail exec [--config F] [--workload-id HEX32] [--amount N] [--resource N] [--no-policy]
             [--require-i1] [--external-isolation] [--namespace] [--sandbox] [--json] -- CMD [ARGS...]
   rail approve --workspace D [--escrow-id HEX32] [--json]
+  rail escrow list|poll <id>|approve <id>|veto <id> --reason TEXT [--workspace D] [--json]
+  rail circuit status|reset --lease <id> [--workspace D] [--json]
+  rail lease delegate --parent <lease-id|root> --spend-limit MICROS --ttl DURATION
+                     [--scope PATTERN]... [--method METHOD]... [--workspace D] [--json]
   rail verify receipt --receipt F --entry F --pub HEX [--alg 8|19] [--json|--pretty]
   rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX [--json|--pretty]
   rail verify checkpoint --body F --bundle F --log-pub HEX --witness-pubs HEX[,HEX] [--json|--pretty]

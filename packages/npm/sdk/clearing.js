@@ -12,7 +12,9 @@ import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { SdkError, parseContentDigest, verifyTrustBundle, verifyClearingRequestDigestHeaders } from './index.js';
+import { SdkError, parseContentDigest, verifyTrustBundle, verifyClearingRequestDigestHeaders, verifyWebhookSignature } from './index.js';
+
+export { verifyWebhookSignature };
 
 export class RailClearingError extends Error {
   constructor(code, detail = '', status = 403) {

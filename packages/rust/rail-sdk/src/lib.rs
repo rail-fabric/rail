@@ -17,6 +17,8 @@ pub mod egress;
 pub mod ipc;
 pub mod json;
 pub mod middleware;
+pub mod webhook;
+pub use webhook::verify_webhook_signature;
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,7 +70,7 @@ impl fmt::Display for SdkError {
 
 impl std::error::Error for SdkError {}
 
-/// Returns the stable reason name for codes 0..=152, matching
+/// Returns the stable reason name for codes 0..=160, matching
 /// `core/reason.go`. Unknown codes map to `UNKNOWN_REASON`.
 pub fn reason_name(code: u16) -> &'static str {
     match code {
@@ -131,6 +133,9 @@ pub fn reason_name(code: u16) -> &'static str {
         154 => "ATTESTATION_REQUIRED",
         155 => "CAPABILITY_DENIED",
         156 => "HYBRID_REQUIRED",
+        158 => "VELOCITY_TRIPPED",
+        159 => "ESCROW_PENDING",
+        160 => "DELEGATION_INVALID",
         _ => "UNKNOWN_REASON",
     }
 }

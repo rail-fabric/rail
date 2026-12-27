@@ -41,6 +41,7 @@ const (
 	serveTrustPath       = "/.well-known/rail-trust-bundle.json"
 	serveProofPrefix     = "/rail/proof/"
 	serveReceiptPrefix   = "/.well-known/rail-receipt/"
+	serveIPCDelegatePath = "/rail/ipc/delegate"
 	serveHealthPath      = "/healthz"
 	serveReadHeaderLimit = 5 * time.Second
 	serveReadLimit       = 60 * time.Second
@@ -97,6 +98,16 @@ type serveRuntime struct {
 	stopRenew        chan struct{}
 	closeOnce        sync.Once
 	renewWG          sync.WaitGroup
+	ticketPath       string
+	delegationPath   string
+	controlPath      string
+	webhook          *webhookDispatcher
+	stopWorker       chan struct{}
+	workerWG         sync.WaitGroup
+	seenMu           sync.Mutex
+	seenVetoes       map[string]bool
+	seenLeases       map[string]bool
+	seenReleased     map[string]bool
 
 	proofMu      sync.Mutex
 	clearing     map[uint64]serveClearingProof
@@ -114,6 +125,13 @@ func (rt *serveRuntime) Close() {
 	}
 	rt.closeOnce.Do(func() {
 		rt.closed = true
+		if rt.stopWorker != nil {
+			close(rt.stopWorker)
+			rt.workerWG.Wait()
+		}
+		if rt.webhook != nil {
+			rt.webhook.Close()
+		}
 		if rt.stopRenew != nil {
 			close(rt.stopRenew)
 			rt.renewWG.Wait()
@@ -768,10 +786,16 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 		}
 		approvers[aid] = escrowApprover
 	}
+	var rtRef *serveRuntime
 	auth, auerr := core.NewMutationAuthority(core.AuthorityConfig{
 		Tick: tickSource, Log: authLog, Approvers: approvers,
 		MaxIdempotency: 4096, MaxEscrows: 4096,
 		StatePath: filepath.Join(receiptsDir, "serve-auth.state"),
+		OnCircuitTripped: func(scope [16]byte, resourceID uint64, calls, spend uint64) {
+			if rtRef != nil {
+				rtRef.onCircuitTripped(scope, resourceID, calls, spend)
+			}
+		},
 	})
 	if auerr != nil {
 		return nil, auerr
@@ -780,6 +804,26 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 		return nil, aerr
 	}
 
+	var webhookSecret []byte
+	if strings.TrimSpace(cfg.WebhookSecretFile) != "" {
+		var werr *core.Error
+		webhookSecret, werr = loadWebhookSecret(resolvePath(baseDir, cfg.WebhookSecretFile))
+		if werr != nil {
+			return nil, werr
+		}
+	}
+	webhookSigner, wsErr := loadWebhookSigner(resolvePath(baseDir, cfg.WebhookSigningKeyFile))
+	if wsErr != nil {
+		return nil, wsErr
+	}
+	var webhookDisp *webhookDispatcher
+	if strings.TrimSpace(cfg.WebhookURL) != "" {
+		var dwErr *core.Error
+		webhookDisp, dwErr = newWebhookDispatcher(cfg.WebhookURL, webhookSecret, webhookSigner)
+		if dwErr != nil {
+			return nil, dwErr
+		}
+	}
 	rt := &serveRuntime{
 		cfg: cfg, baseDir: baseDir, custodian: cust, wal: wal, log: receiptLog, pipeline: pipeline,
 		tools: cfg.ServeTools, workloadID: workload, secretID: secretID, measurement: measurement,
@@ -789,7 +833,13 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 		escrowApprover: escrowApprover, escrowRequired: escrowRequired, auth: auth,
 		clock:    tickSource,
 		clearing: map[uint64]serveClearingProof{}, evidence: map[[32]byte][]byte{},
+		ticketPath:     filepath.Join(baseDir, ".rail", "escrow-tickets.json"),
+		delegationPath: filepath.Join(baseDir, ".rail", "delegations.json"),
+		controlPath:    filepath.Join(baseDir, ".rail", "circuit-control.json"),
+		webhook:        webhookDisp,
+		seenVetoes:     map[string]bool{}, seenLeases: map[string]bool{}, seenReleased: map[string]bool{},
 	}
+	rtRef = rt
 	if snap := auth.Snapshot(); snap != nil {
 		var maxSeq uint64
 		for i := 0; i < snap.WorkloadCount; i++ {
@@ -807,6 +857,21 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 		OnClearing: rt.recordClearing, AllowPrivateHosts: cfg.AllowPrivateHosts,
 		CompactReceiptPointers: cfg.CompactReceiptPointers,
 		Authority:              auth, NextSequence: rt.nextSequence, AuthorityMu: &rt.authMu,
+		EscrowTicketPath: rt.ticketPath,
+		OnEscrowRequired: func(t core.EscrowTicket) {
+			rt.webhook.Enqueue(WebhookEventEscrowRequired, map[string]any{
+				"escrow_id": t.EscrowID, "request_digest": t.RequestDigest,
+				"release_at_unix_ms": t.ReleaseAtUnixMs, "status": t.Status,
+			})
+		},
+		OnDeny: func(resourceID uint64, code string) {
+			if code == core.ErrEscrowPending || code == core.ErrVelocityTripped {
+				return
+			}
+			rt.webhook.Enqueue(WebhookEventDeny, map[string]any{
+				"resource_id": resourceID, "error": code,
+			})
+		},
 	}
 	bindings := make([]core.MCPToolBinding, 0, len(cfg.ServeTools))
 	for _, t := range cfg.ServeTools {
@@ -873,6 +938,7 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 	rt.mcp = gateway
 	rt.proxy = proxy
 	rt.startLeaseRenewal()
+	rt.startBackgroundWorker()
 	cleanupCust, cleanupWal, cleanupPipe = false, false, false
 	return rt, nil
 }
@@ -1010,6 +1076,12 @@ func (h *serveHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case serveMCPPath:
 		h.mcp.ServeHTTP(w, r)
+	case serveIPCDelegatePath:
+		if h.rt == nil {
+			writeServeError(w, http.StatusNotFound, "NOT_FOUND")
+			return
+		}
+		h.rt.handleDelegateIPC(w, r)
 	default:
 		writeServeError(w, http.StatusNotFound, "NOT_FOUND")
 	}
@@ -1155,12 +1227,15 @@ func serve(ctx context.Context, args []string) int {
 	cfgPath := fs.String("config", "", "serve config JSON (default rail.workspace.json when present)")
 	listenFlag := fs.String("listen", "", "listen address (overrides serve_addr)")
 	allowPrivate := fs.Bool("allow-private-hosts", false, "allow loopback and private upstream hosts for local development")
+	webhookURL := fs.String("webhook-url", "", "signed outbound webhook URL (SPEC-026)")
+	webhookSecretFile := fs.String("webhook-secret-file", "", "file containing webhook HMAC secret (hex or text)")
+	webhookSigningKeyFile := fs.String("webhook-signing-key-file", "", "file containing Ed25519 webhook signing seed (hex)")
 	jsonOut := fs.Bool("json", false, "emit JSON startup diagnostics")
 	if ok, code := parse(fs, args); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "USAGE: serve [--config F] [--listen ADDR] [--allow-private-hosts] [--json]")
+		fmt.Fprintln(os.Stderr, "USAGE: serve [--config F] [--listen ADDR] [--allow-private-hosts] [--webhook-url URL] [--webhook-secret-file F] [--webhook-signing-key-file F] [--json]")
 		return exitUsage
 	}
 	configPath := *cfgPath
@@ -1170,7 +1245,7 @@ func serve(ctx context.Context, args []string) int {
 		}
 	}
 	if configPath == "" {
-		fmt.Fprintln(os.Stderr, "USAGE: serve [--config F] [--listen ADDR] [--allow-private-hosts] [--json]")
+		fmt.Fprintln(os.Stderr, "USAGE: serve [--config F] [--listen ADDR] [--allow-private-hosts] [--webhook-url URL] [--webhook-secret-file F] [--webhook-signing-key-file F] [--json]")
 		return exitUsage
 	}
 	cfg, cerr := loadWorkspaceConfig(configPath)
@@ -1181,6 +1256,15 @@ func serve(ctx context.Context, args []string) int {
 	baseDir := filepath.Dir(configPath)
 	if *allowPrivate {
 		cfg.AllowPrivateHosts = true
+	}
+	if strings.TrimSpace(*webhookURL) != "" {
+		cfg.WebhookURL = *webhookURL
+	}
+	if strings.TrimSpace(*webhookSecretFile) != "" {
+		cfg.WebhookSecretFile = *webhookSecretFile
+	}
+	if strings.TrimSpace(*webhookSigningKeyFile) != "" {
+		cfg.WebhookSigningKeyFile = *webhookSigningKeyFile
 	}
 	addr := strings.TrimSpace(*listenFlag)
 	if addr == "" {

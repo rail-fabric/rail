@@ -39,6 +39,9 @@ type AuthorityConfig struct {
 	// rate, escrow, idempotency, and fencing high-water marks. Corrupt or
 	// truncated state fails closed at construction.
 	StatePath string
+	// OnCircuitTripped, when set, is invoked after a velocity circuit trip
+	// (SPEC-025). It must not call back into the authority.
+	OnCircuitTripped func(scope [16]byte, resourceID uint64, calls, spend uint64)
 }
 
 type IdemState uint8
@@ -111,6 +114,7 @@ type MutationAuthority struct {
 	escrows          map[[16]byte]*escrowRecord
 	pendingState     *authorityState
 	persistErr       *Error
+	circuit          *VelocityCircuit
 }
 
 func NewMutationAuthority(cfg AuthorityConfig) (*MutationAuthority, *Error) {
@@ -146,6 +150,7 @@ func NewMutationAuthority(cfg AuthorityConfig) (*MutationAuthority, *Error) {
 		idem:         map[[16]byte]*idemRecord{},
 		escrows:      map[[16]byte]*escrowRecord{},
 		pendingState: pending,
+		circuit:      &VelocityCircuit{},
 	}, nil
 }
 
@@ -184,6 +189,11 @@ func (a *MutationAuthority) ApplyPolicy(policyBytes []byte, nowTick uint64) *Err
 		}
 	}
 	next := NewSnapshot(p, nowTick)
+	if p.V2 != nil {
+		a.circuit = NewVelocityCircuit(p.V2.Rules)
+	} else {
+		a.circuit = &VelocityCircuit{}
+	}
 	if old := a.snap.Load(); old != nil {
 		next.WorkloadCount = old.WorkloadCount
 		next.Workloads = old.Workloads
@@ -419,6 +429,27 @@ func (a *MutationAuthority) Submit(env []byte) (DecisionResponse, *Error) {
 	Decide(env, snap, &resp)
 	if resp.Decision() == DecisionDeny {
 		return resp, nil
+	}
+	if a.circuit != nil && a.circuit.HasRules() && (req.Opcode == OpcodeAuthorizeMutation || req.Opcode == OpcodeEscrowRelease) {
+		if a.circuit.Evaluate(req.WorkloadID, req.ResourceID, now, uint64(req.AmountMinor)) {
+			deny := denyFor(&req, snap, ReasonVelocityTripped)
+			if seq := a.cfg.Log.NextSequence(); seq != 0 && seq <= math.MaxInt64 {
+				entry := ReceiptEntry{
+					PrevEntryHash: a.cfg.Log.LastLeafHash(), Sequence: seq,
+					ActionDigest: actionDigest, DecisionDigest: deny.DecisionDigest(),
+					PolicyHash: snap.PolicyHash, FencingToken: 0, IdempotencyKey: req.IdempotencyKey,
+					AuthorityEpoch: snap.AuthorityEpoch, OutcomeCode: OutcomeFailed,
+				}
+				if _, aerr := a.cfg.Log.AppendDurable(&entry); aerr == nil {
+					deny.SetReceiptSeq(seq)
+				}
+			}
+			if a.cfg.OnCircuitTripped != nil {
+				a.cfg.OnCircuitTripped(req.WorkloadID, req.ResourceID, 0, 0)
+			}
+			_ = a.persistLocked()
+			return deny, nil
+		}
 	}
 	if now >= a.leaseExpiresTick || snap == nil || now >= snap.LeaseExpiresTick {
 		return denyFor(&req, snap, ReasonLeaseExpired), nil
@@ -768,6 +799,167 @@ func (a *MutationAuthority) Approve(approvalBytes []byte) *Error {
 		return perr
 	}
 	return nil
+}
+
+// AutoReleaseEscrow releases a pending or approved escrow without a human
+// approval signature (SPEC-025 autonomous escrow ticket). It appends a durable
+// committed receipt and updates spend/rate accounting exactly once.
+func (a *MutationAuthority) AutoReleaseEscrow(idem [16]byte, now uint64) (DecisionResponse, *Error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.persistErr != nil {
+		return DecisionResponse{}, a.persistErr
+	}
+	nowTick, err := a.tickLocked()
+	if err != nil {
+		return DecisionResponse{}, err
+	}
+	if nowTick > now {
+		now = nowTick
+	}
+	esc := a.escrows[idem]
+	if esc == nil {
+		return DecisionResponse{}, errCode(ErrEscrowNotFound, "escrow not found")
+	}
+	rec := a.idem[idem]
+	switch esc.State {
+	case EscrowCommitted:
+		if rec != nil {
+			return rec.Response, nil
+		}
+		return DecisionResponse{}, errCode(ErrEscrowInvalid, "escrow already committed")
+	case EscrowExpired:
+		return DecisionResponse{}, errCode(ErrEscrowExpired, "escrow expired")
+	case EscrowPending, EscrowApproved:
+		if now >= esc.ExpiresTick {
+			esc.State = EscrowExpired
+			if rec != nil {
+				rec.State = IdemEscrowExpired
+			}
+			_ = a.persistLocked()
+			return DecisionResponse{}, errCode(ErrEscrowExpired, "escrow expired")
+		}
+	default:
+		return DecisionResponse{}, errCode(ErrEscrowInvalid, "escrow not releasable")
+	}
+	if a.highestToken[esc.ResourceID] != esc.FencingToken {
+		return DecisionResponse{}, errCode(ErrFencingRegression, "stale fencing token")
+	}
+	seq := a.cfg.Log.NextSequence()
+	if seq == 0 || seq > math.MaxInt64 {
+		return DecisionResponse{}, errCode(ErrResourceExhausted, "receipt sequence exhausted")
+	}
+	var resp DecisionResponse
+	resp.SetVersion(1)
+	resp.SetDecision(DecisionAllow)
+	resp.SetReason(ReasonOK)
+	resp.SetPolicyEpoch(esc.PolicyEpoch)
+	resp.SetAuthorityEpoch(esc.AuthorityEpoch)
+	resp.SetFencingToken(esc.FencingToken)
+	resp.SetReceiptSeq(seq)
+	resp.SetRequestDigest(esc.RequestDigest)
+	if rec == nil {
+		rec = &idemRecord{
+			Key: idem, RequestDigest: esc.RequestDigest, ActionDigest: esc.ActionDigest,
+			FencingToken: esc.FencingToken, CreatedTick: now, AmountMinor: esc.AmountMinor,
+			ResourceID: esc.ResourceID, WorkloadID: esc.WorkloadID,
+			RequestSequence: esc.RequestSequence, PolicyEpoch: esc.PolicyEpoch,
+			AuthorityEpoch: esc.AuthorityEpoch,
+		}
+		a.idem[idem] = rec
+	}
+	entry := ReceiptEntry{
+		PrevEntryHash: a.cfg.Log.LastLeafHash(), Sequence: seq,
+		ActionDigest: esc.ActionDigest, DecisionDigest: resp.DecisionDigest(),
+		PolicyHash: a.snap.Load().PolicyHash, FencingToken: esc.FencingToken,
+		IdempotencyKey: idem, AuthorityEpoch: esc.AuthorityEpoch, OutcomeCode: OutcomeCommitted,
+	}
+	appended, aerr := a.cfg.Log.AppendDurable(&entry)
+	if aerr != nil {
+		return denyFor(nil, a.snap.Load(), reasonForAppendError(aerr)), aerr
+	}
+	if appended != seq {
+		return denyFor(nil, a.snap.Load(), ReasonReceiptMalformed), errCode(ErrReceiptUnavailable, "log sequence mismatch")
+	}
+	esc.State = EscrowCommitted
+	rec.State = IdemCommitted
+	rec.Response = resp
+	rec.ReceiptSeq = seq
+	if snap := a.snap.Load(); snap != nil && !rec.Applied {
+		next := snapshotWithCommit(snap, now, esc.ResourceID, esc.AmountMinor, esc.WorkloadID, esc.RequestSequence)
+		a.snap.Store(next)
+		rec.Applied = true
+	}
+	if perr := a.persistLocked(); perr != nil {
+		return resp, perr
+	}
+	return resp, nil
+}
+
+// CircuitStatus returns the current velocity circuit status entries.
+func (a *MutationAuthority) CircuitStatus() []CircuitStatusEntry {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.circuit == nil {
+		return nil
+	}
+	return a.circuit.Status()
+}
+
+// ResetCircuit clears the velocity circuit trip for a lease scope (32 hex
+// chars) or all scopes when scopeHex is empty or "all".
+func (a *MutationAuthority) ResetCircuit(scopeHex string) (bool, *Error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.persistErr != nil {
+		return false, a.persistErr
+	}
+	if a.circuit == nil {
+		return false, nil
+	}
+	if scopeHex == "" || scopeHex == "all" {
+		a.circuit.ResetAll()
+		return true, a.persistLocked()
+	}
+	raw, err := hexDecode16(scopeHex)
+	if err != nil {
+		return false, err
+	}
+	reset := a.circuit.ResetScope(raw)
+	if reset {
+		if perr := a.persistLocked(); perr != nil {
+			return false, perr
+		}
+	}
+	return reset, nil
+}
+
+func hexDecode16(s string) ([16]byte, *Error) {
+	var out [16]byte
+	if len(s) != 32 {
+		return out, errCode(ErrInvalidArgument, "lease id must be 32 hex chars")
+	}
+	for i := 0; i < 16; i++ {
+		hi, ok1 := hexNibble(s[i*2])
+		lo, ok2 := hexNibble(s[i*2+1])
+		if !ok1 || !ok2 {
+			return out, errCode(ErrInvalidArgument, "lease id must be hex")
+		}
+		out[i] = hi<<4 | lo
+	}
+	return out, nil
+}
+
+func hexNibble(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
 }
 
 // Recover reconciles PENDING_COMMIT records against the durable log and

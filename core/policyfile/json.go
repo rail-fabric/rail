@@ -468,18 +468,21 @@ func (p *jsonParser) convertRule(v jval, idx int) bool {
 	for _, m := range v.obj {
 		field := prefix + m.key
 		switch m.key {
-		case "resource_id", "rate_limit", "max_amount_minor", "spend_limit_minor", "escrow_threshold_minor":
+		case "resource_id", "rate_limit", "max_amount_minor", "spend_limit_minor", "escrow_threshold_minor",
+			"auto_release_after_ms", "max_calls_per_window", "max_spend_micros_per_window", "window_ms":
 			if m.val.kind != 'n' {
 				p.err(m.val.line, m.val.col, field, CodeField, "expected integer")
 				return false
 			}
-			if m.key == "resource_id" || m.key == "rate_limit" {
+			if m.key == "resource_id" || m.key == "rate_limit" || m.key == "auto_release_after_ms" ||
+				m.key == "max_calls_per_window" || m.key == "max_spend_micros_per_window" || m.key == "window_ms" {
 				n, st := parseU64Token(m.val.num)
 				if st != 0 {
 					p.err(m.val.line, m.val.col, field, CodeRange, rangeMessage(st))
 					return false
 				}
-				if m.key == "resource_id" {
+				switch m.key {
+				case "resource_id":
 					if n < 1 {
 						p.err(m.val.line, m.val.col, field, CodeRange, "resource_id must be at least 1")
 						return false
@@ -487,9 +490,21 @@ func (p *jsonParser) convertRule(v jval, idx int) bool {
 					r.resourceID = n
 					r.seen |= rfResourceID
 					r.idLine, r.idCol = m.keyLine, m.keyCol
-				} else {
+				case "rate_limit":
 					r.rateLimit = n
 					r.seen |= rfRateLimit
+				case "auto_release_after_ms":
+					r.autoReleaseMs = n
+					r.seen |= rfAutoRelease
+				case "max_calls_per_window":
+					r.maxCalls = n
+					r.seen |= rfMaxCalls
+				case "max_spend_micros_per_window":
+					r.maxSpendMicros = n
+					r.seen |= rfMaxSpend
+				case "window_ms":
+					r.windowMs = n
+					r.seen |= rfWindowMs
 				}
 			} else {
 				n, st := parseNonNegI64Token(m.val.num)

@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
@@ -87,6 +88,85 @@ type ClearingStatement struct {
 	RequestBindingDigest    [32]byte
 	IssuedAtMs              uint64
 	ExpMs                   uint64
+	// Extension carries optional signed metadata (SPEC-025/SPEC-026):
+	// decision, escrow_resolution, parent_lease_id, delegation_depth, lease_id.
+	ExtDecision         string
+	ExtEscrowResolution string
+	ExtParentLeaseID    string
+	ExtDelegationDepth  uint64
+	ExtLeaseID          string
+}
+
+func (s *ClearingStatement) extensionPairs() (keys []string, vals map[string]string) {
+	vals = map[string]string{}
+	if s.ExtDecision != "" {
+		vals["decision"] = s.ExtDecision
+	}
+	if s.ExtEscrowResolution != "" {
+		vals["escrow_resolution"] = s.ExtEscrowResolution
+	}
+	if s.ExtParentLeaseID != "" {
+		vals["parent_lease_id"] = s.ExtParentLeaseID
+	}
+	if s.ExtDelegationDepth != 0 {
+		vals["delegation_depth"] = strconv.FormatUint(s.ExtDelegationDepth, 10)
+	}
+	if s.ExtLeaseID != "" {
+		vals["lease_id"] = s.ExtLeaseID
+	}
+	for k := range vals {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys, vals
+}
+
+func validClearingExtensionKey(k string) bool {
+	switch k {
+	case "decision", "escrow_resolution", "parent_lease_id", "delegation_depth", "lease_id":
+		return true
+	}
+	return false
+}
+
+func validClearingExtensionValue(k, v string) bool {
+	if len(v) == 0 || len(v) > 128 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if c < 0x21 || c > 0x7e {
+			return false
+		}
+	}
+	switch k {
+	case "decision":
+		return v == "ALLOW" || v == "DENY"
+	case "escrow_resolution":
+		return v == "AUTO_RELEASED" || v == "VETOED" || v == "APPROVED"
+	case "parent_lease_id", "lease_id":
+		if len(v) != 32 {
+			return false
+		}
+		for i := 0; i < len(v); i++ {
+			c := v[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+		return true
+	case "delegation_depth":
+		if len(v) > 3 {
+			return false
+		}
+		for i := 0; i < len(v); i++ {
+			if v[i] < '0' || v[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // EncodeClearingStatement encodes the canonical 24-item deterministic CBOR
@@ -130,8 +210,18 @@ func encodeClearingStatementWithMode(s *ClearingStatement, dst []byte, allowPriv
 	if s.IssuedAtMs == 0 || s.ExpMs < s.IssuedAtMs || s.ExpMs-s.IssuedAtMs > MaxClearingReceiptTTLMs {
 		return 0, errCode(ErrMalformed, "clearing statement lifetime")
 	}
+	extKeys, extVals := s.extensionPairs()
+	for _, k := range extKeys {
+		if !validClearingExtensionKey(k) || !validClearingExtensionValue(k, extVals[k]) {
+			return 0, errCode(ErrMalformed, "clearing statement extension field")
+		}
+	}
+	arrN := 26
+	if len(extKeys) > 0 {
+		arrN = 27
+	}
 	w := newCBORWriter(dst)
-	ok := w.ArrayHeader(26) &&
+	ok := w.ArrayHeader(arrN) &&
 		w.Uint(uint64(s.Version)) &&
 		w.Uint(s.ResourceID) &&
 		w.Uint(uint64(s.Method)) &&
@@ -158,6 +248,12 @@ func encodeClearingStatementWithMode(s *ClearingStatement, dst []byte, allowPriv
 		w.Bstr(s.RequestBindingDigest[:]) &&
 		w.Uint(s.IssuedAtMs) &&
 		w.Uint(s.ExpMs)
+	if ok && len(extKeys) > 0 {
+		ok = w.MapHeader(len(extKeys))
+		for _, k := range extKeys {
+			ok = ok && w.Text(k) && w.Text(extVals[k])
+		}
+	}
 	if !ok {
 		return 0, errCode(ErrReceiptTooLarge, "clearing statement buffer")
 	}
@@ -198,8 +294,8 @@ func DecodeClearingStatementWithMode(b []byte, allowPrivate bool) (*ClearingStat
 		return nil, errCode(ErrReceiptMalformed, "clearing statement length")
 	}
 	d := &cborDecoder{b: b}
-	n, err := d.ArrayLen(26)
-	if err != nil || n != 26 {
+	n, err := d.ArrayLen(27)
+	if err != nil || (n != 26 && n != 27) {
 		return nil, errCode(ErrReceiptMalformed, "clearing statement array")
 	}
 	s := &ClearingStatement{}
@@ -294,6 +390,40 @@ func DecodeClearingStatementWithMode(b []byte, allowPrivate bool) (*ClearingStat
 	}
 	if s.ExpMs, e = d.Uint(); e != nil {
 		return fail()
+	}
+	if n == 27 {
+		mn, merr := d.MapLen(8)
+		if merr != nil || mn < 1 {
+			return fail()
+		}
+		var prevKey string
+		for i := 0; i < mn; i++ {
+			k, kerr := d.Text(64)
+			if kerr != nil || !validClearingExtensionKey(k) || (i > 0 && k <= prevKey) {
+				return fail()
+			}
+			v, verr := d.Text(128)
+			if verr != nil || !validClearingExtensionValue(k, v) {
+				return fail()
+			}
+			switch k {
+			case "decision":
+				s.ExtDecision = v
+			case "escrow_resolution":
+				s.ExtEscrowResolution = v
+			case "parent_lease_id":
+				s.ExtParentLeaseID = v
+			case "delegation_depth":
+				dv, derr := strconv.ParseUint(v, 10, 32)
+				if derr != nil || dv == 0 || strconv.FormatUint(dv, 10) != v {
+					return fail()
+				}
+				s.ExtDelegationDepth = dv
+			case "lease_id":
+				s.ExtLeaseID = v
+			}
+			prevKey = k
+		}
 	}
 	if ferr := d.Finish(); ferr != nil {
 		return nil, errCode(ErrReceiptMalformed, "clearing statement trailing bytes")
