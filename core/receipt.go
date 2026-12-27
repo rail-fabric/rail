@@ -1093,3 +1093,43 @@ func (s *CheckpointState) VerifyAndAdvanceQuorum(bundleRaw, bodyRaw []byte, logP
 	s.Body = bodyCopy
 	return nil
 }
+
+// DetectCheckpointEquivocation fails closed with WITNESS_EQUIVOCATION when two
+// checkpoint bodies claim the same tree size and witness epoch with different
+// roots or previous-checkpoint hashes.
+func DetectCheckpointEquivocation(bodies [][]byte) *Error {
+	type head struct {
+		root [32]byte
+		prev [32]byte
+	}
+	seen := map[[2]uint64]head{}
+	for _, raw := range bodies {
+		cp, err := DecodeCheckpointBody(raw)
+		if err != nil {
+			return err
+		}
+		key := [2]uint64{cp.TreeSize, cp.Epoch}
+		if prev, ok := seen[key]; ok {
+			if prev.root != cp.RootHash || prev.prev != cp.PrevCheckpointHash {
+				return errCode(ErrWitnessEquivocation, "conflicting checkpoints at same tree size and epoch")
+			}
+			continue
+		}
+		seen[key] = head{root: cp.RootHash, prev: cp.PrevCheckpointHash}
+	}
+	return nil
+}
+
+// VerifyCheckpointSet verifies every checkpoint bundle and then rejects
+// equivocation between any two valid checkpoints.
+func VerifyCheckpointSet(bodies, bundles [][]byte, logPub ed25519.PublicKey, witnesses []ed25519.PublicKey, policy SuitePolicy) *Error {
+	if len(bodies) == 0 || len(bodies) != len(bundles) {
+		return errCode(ErrCheckpointInvalid, "checkpoint set size")
+	}
+	for i := range bodies {
+		if err := VerifyCheckpointBundle(bundles[i], bodies[i], logPub, witnesses, policy); err != nil {
+			return err
+		}
+	}
+	return DetectCheckpointEquivocation(bodies)
+}

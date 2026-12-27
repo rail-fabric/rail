@@ -474,7 +474,7 @@ func validHeaderValue(v []byte) bool {
 // headers are rejected outright at the transport boundary.
 func validHeaderValueFor(name string, v []byte) bool {
 	if core.IsReservedRailHeader(name) {
-		if name != core.ClearingHeaderReceipt && name != core.ClearingHeaderContentDigest {
+		if name != core.ClearingHeaderReceipt && name != core.ClearingHeaderReceiptRef && name != core.ClearingHeaderContentDigest {
 			return false
 		}
 		if len(v) == 0 || len(v) > core.RailHeaderMaxValueLen {

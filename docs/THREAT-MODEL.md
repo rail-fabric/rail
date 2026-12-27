@@ -67,6 +67,8 @@ substrate silently weakens I1–I4.
 | Replay / duplicate mutation | Re-submit old requests or crash between effect and receipt | Per-workload sequence, monotonic fencing, idempotency keys, durable WAL, `UNKNOWN` hold instead of auto-retry for non-idempotent effects |
 | Clock discontinuity / suspend / restore | Jump wall clock or VM pause to revive expired leases/receipts | Boot-advancing clock (`CLOCK_BOOTTIME`, `QueryInterruptTimePrecise`), lease renewal/lapse recovery, receipt `exp_ms` + replay window + 5 s future-skew bound |
 | Compromised host where isolation is claimed | Kernel-level attacker outside the workload | Only verifiable hardware/platform root of trust (TEE/TPM quote with nonce, measurement policy, expiry, revocation) supports isolation claims; a workload identity such as SPIFFE is not attestation by itself |
+| Detached receipt pointer origin / DNS rebinding | Serve a forged or internal-target receipt via `Rail-Receipt-Ref` | Opt-in HTTPS origin allowlist, DNS-pinned public-IP dial, no redirects, private/metadata IP denial, 16 KiB cap, mandatory SHA-256 + receipt-id binding; fail closed 403. |
+| Key compromise after rotation | Sign receipts with an old or stolen key | Signed `revoked_key_ids` reject immediately (`KEY_REVOKED`); `previous_keys` are bounded by `valid_until_ms` grace window (`KEY_GRACE_EXPIRED`); conflicting checkpoints fail `WITNESS_EQUIVOCATION`. |
 | Malicious dependency / supply chain | Tampered package or build artifact | Pinned dependencies, license/SPDX and workflow validators, cross-OS release artifacts, SHA-256 sums, CycloneDX SBOM, GitHub build provenance |
 
 ## 4. Attestation levels

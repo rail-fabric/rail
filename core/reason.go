@@ -255,6 +255,12 @@ const (
 	ErrAuthorityStateIO      = "AUTHORITY_STATE_IO_ERROR"
 	ErrAmountInvalid         = "AMOUNT_INVALID"
 	ErrContentDigestInvalid  = "CONTENT_DIGEST_INVALID"
+	ErrReceiptRefInvalid     = "RECEIPT_REF_INVALID"
+	ErrReceiptOriginDenied   = "RECEIPT_ORIGIN_DENIED"
+	ErrReceiptDigestMismatch = "RECEIPT_DIGEST_MISMATCH"
+	ErrKeyRevoked            = "KEY_REVOKED"
+	ErrKeyGraceExpired       = "KEY_GRACE_EXPIRED"
+	ErrWitnessEquivocation   = "WITNESS_EQUIVOCATION"
 	ErrSpendLimitExceeded    = "SPEND_LIMIT_EXCEEDED"
 	ErrRateLimitExceeded     = "RATE_LIMIT_EXCEEDED"
 )

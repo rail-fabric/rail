@@ -59,6 +59,7 @@ type workspaceConfig struct {
 	ServeWitnessQuorum         int               `json:"serve_witness_quorum,omitempty"`
 	ServeEscrowApproverPub     string            `json:"serve_escrow_approver_pub,omitempty"`
 	Sandbox                    bool              `json:"sandbox,omitempty"`
+	CompactReceiptPointers     bool              `json:"compact_receipt_pointers,omitempty"`
 }
 
 // serveToolConfig binds one MCP tool name to a policy resource and a pinned

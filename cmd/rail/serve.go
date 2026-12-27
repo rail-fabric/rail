@@ -40,6 +40,7 @@ const (
 	serveDiscoveryPath   = "/.well-known/agent-plugin.json"
 	serveTrustPath       = "/.well-known/rail-trust-bundle.json"
 	serveProofPrefix     = "/rail/proof/"
+	serveReceiptPrefix   = "/.well-known/rail-receipt/"
 	serveHealthPath      = "/healthz"
 	serveReadHeaderLimit = 5 * time.Second
 	serveReadLimit       = 60 * time.Second
@@ -57,6 +58,11 @@ type serveClearingProof struct {
 	receipt     []byte
 	statement   *core.ClearingStatement
 	attestation *core.AttestationResult
+}
+
+type serveReceiptEntry struct {
+	receipt []byte
+	expires time.Time
 }
 
 // serveRuntime owns the long-lived resources behind `rail serve`.
@@ -92,9 +98,10 @@ type serveRuntime struct {
 	closeOnce        sync.Once
 	renewWG          sync.WaitGroup
 
-	proofMu  sync.Mutex
-	clearing map[uint64]serveClearingProof
-	evidence map[[32]byte][]byte
+	proofMu      sync.Mutex
+	clearing     map[uint64]serveClearingProof
+	receiptIndex map[[32]byte]serveReceiptEntry
+	evidence     map[[32]byte][]byte
 
 	trustMu   sync.Mutex
 	trustRaw  []byte
@@ -274,6 +281,29 @@ func (rt *serveRuntime) recordClearing(seq uint64, receipt []byte, stmt *core.Cl
 		cpAtt = &a
 	}
 	rt.clearing[seq] = serveClearingProof{receipt: cpReceipt, statement: &cpStmt, attestation: cpAtt}
+	if rt.receiptIndex == nil {
+		rt.receiptIndex = map[[32]byte]serveReceiptEntry{}
+	}
+	now := time.Now()
+	for id, ent := range rt.receiptIndex {
+		if !now.Before(ent.expires) {
+			delete(rt.receiptIndex, id)
+		}
+	}
+	if len(rt.receiptIndex) >= 256 {
+		var oldestID [32]byte
+		oldest := time.Time{}
+		for id, ent := range rt.receiptIndex {
+			if oldest.IsZero() || ent.expires.Before(oldest) {
+				oldest = ent.expires
+				oldestID = id
+			}
+		}
+		delete(rt.receiptIndex, oldestID)
+	}
+	cpRef := make([]byte, len(cpReceipt))
+	copy(cpRef, cpReceipt)
+	rt.receiptIndex[core.ClearingReceiptID(cpRef)] = serveReceiptEntry{receipt: cpRef, expires: now.Add(5 * time.Minute)}
 }
 
 // trustBundle builds and caches the signed public trust bundle.
@@ -775,7 +805,8 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 		Tick: tickSource, Policy: snap,
 		CredentialHeader: credentialHeader, EscrowApprover: escrowApprover,
 		OnClearing: rt.recordClearing, AllowPrivateHosts: cfg.AllowPrivateHosts,
-		Authority: auth, NextSequence: rt.nextSequence, AuthorityMu: &rt.authMu,
+		CompactReceiptPointers: cfg.CompactReceiptPointers,
+		Authority:              auth, NextSequence: rt.nextSequence, AuthorityMu: &rt.authMu,
 	}
 	bindings := make([]core.MCPToolBinding, 0, len(cfg.ServeTools))
 	for _, t := range cfg.ServeTools {
@@ -917,6 +948,10 @@ func (h *serveHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleProof(w, r, strings.TrimPrefix(path, serveProofPrefix))
 		return
 	}
+	if strings.HasPrefix(path, serveReceiptPrefix) {
+		h.handleReceipt(w, r, strings.TrimPrefix(path, serveReceiptPrefix))
+		return
+	}
 	switch path {
 	case serveTrustPath:
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -980,6 +1015,59 @@ func (h *serveHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (h *serveHandler) handleReceipt(w http.ResponseWriter, r *http.Request, tail string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET")
+		writeServeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+		return
+	}
+	if h.rt == nil {
+		writeServeError(w, http.StatusNotFound, "NOT_FOUND")
+		return
+	}
+	idHex := strings.Trim(tail, "/")
+	if len(idHex) != 64 {
+		writeServeError(w, http.StatusBadRequest, core.ErrReceiptRefInvalid)
+		return
+	}
+	for i := 0; i < len(idHex); i++ {
+		c := idHex[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			writeServeError(w, http.StatusBadRequest, core.ErrReceiptRefInvalid)
+			return
+		}
+	}
+	rawID, derr := hex.DecodeString(idHex)
+	if derr != nil || len(rawID) != 32 {
+		writeServeError(w, http.StatusBadRequest, core.ErrReceiptRefInvalid)
+		return
+	}
+	var id [32]byte
+	copy(id[:], rawID)
+	h.rt.proofMu.Lock()
+	ent, ok := h.rt.receiptIndex[id]
+	if ok && !time.Now().Before(ent.expires) {
+		delete(h.rt.receiptIndex, id)
+		ok = false
+	}
+	var receipt []byte
+	if ok {
+		receipt = append([]byte(nil), ent.receipt...)
+	}
+	h.rt.proofMu.Unlock()
+	if !ok {
+		writeServeError(w, http.StatusNotFound, core.ErrReceiptUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/cbor")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.Itoa(len(receipt)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(receipt)
+	}
+}
+
 func (h *serveHandler) handleProof(w http.ResponseWriter, r *http.Request, tail string) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET")
@@ -1026,10 +1114,15 @@ func (w serveStreamingSender) Send(req core.UpstreamRequest) (core.UpstreamRespo
 }
 
 func (w serveStreamingSender) SendStream(req core.UpstreamRequest, body io.Reader, bodyLen int64) (core.UpstreamResponse, *core.Error) {
-	var out core.UpstreamResponse
 	if body == nil || bodyLen <= 0 || bodyLen > core.MaxStreamBodyBytes {
-		return out, serveErr(core.ErrEgressRequestInvalid, "stream sender body length")
+		return core.UpstreamResponse{}, serveErr(core.ErrEgressRequestInvalid, "stream sender body length")
 	}
+	if ss, ok := w.s.(interface {
+		SendStream(core.UpstreamRequest, io.Reader, int64) (core.UpstreamResponse, *core.Error)
+	}); ok {
+		return ss.SendStream(req, body, bodyLen)
+	}
+	var out core.UpstreamResponse
 	data, err := io.ReadAll(io.LimitReader(body, bodyLen+1))
 	if err != nil || int64(len(data)) != bodyLen {
 		return out, serveErr(core.ErrEgressFailed, "stream sender body read")

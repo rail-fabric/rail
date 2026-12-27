@@ -752,7 +752,10 @@ function normalizeKeySet(publicKey) {
     if (publicKey.mldsa65 !== undefined && publicKey.mldsa65 !== null) {
       ml = fixedBytes(publicKey.mldsa65, MLDSA65_PUBLIC_KEY_BYTES, 'keySet.mldsa65');
     }
-    return { ed25519: ed, mldsa65: ml };
+    const out = { ed25519: ed, mldsa65: ml };
+    if (Array.isArray(publicKey.previousKeys)) out.previousKeys = publicKey.previousKeys;
+    if (publicKey.revokedKeyIds instanceof Set) out.revokedKeyIds = publicKey.revokedKeyIds;
+    return out;
   }
   throw err('INVALID_ARGUMENT', 'publicKey must be a Uint8Array or key set object');
 }
@@ -1388,6 +1391,31 @@ export function verifyCheckpointBundle(bundleRaw, bodyRaw, logPublic, witnesses,
     valid += 1;
   }
   if (valid < 2) throw err('CHECKPOINT_NO_QUORUM', 'fewer than two distinct witnesses');
+}
+
+export function verifyCheckpointSet(checkpoints, logPublic, witnesses, policy) {
+  if (!Array.isArray(checkpoints) || checkpoints.length === 0) throw err('CHECKPOINT_INVALID', 'checkpoint set');
+  const seen = new Map();
+  const decodedList = [];
+  for (const item of checkpoints) {
+    const body = Array.isArray(item) ? item[0] : item && item.body;
+    const bundle = Array.isArray(item) ? item[1] : item && item.bundle;
+    if (!body || !bundle) throw err('CHECKPOINT_INVALID', 'checkpoint set entry');
+    verifyCheckpointBundle(bundle, body, logPublic, witnesses, policy);
+    const bodyBuf = asBytes(body, 'checkpoint body');
+    const dec = decodeCheckpointBody(bodyBuf);
+    const key = `${dec.treeSize}:${dec.epoch}`;
+    if (seen.has(key)) {
+      const prev = seen.get(key);
+      if (!prev.rootHash.equals(dec.rootHash) || !prev.prevCheckpointHash.equals(dec.prevCheckpointHash)) {
+        throw err('WITNESS_EQUIVOCATION', 'conflicting checkpoints at same tree size and epoch');
+      }
+    } else {
+      seen.set(key, dec);
+    }
+    decodedList.push(dec);
+  }
+  return decodedList;
 }
 
 // ---------------------------------------------------------------------------
@@ -2561,21 +2589,49 @@ export function verifyClearingReceipt(receiptBytes, publicKey, policy = {}) {
   if (!hybrid && requireHybrid) throw err('HYBRID_REQUIRED', 'hybrid clearing receipt required');
   const ed = decodeClearingCOSE(edRaw);
   if (ed.alg !== COSE_ALG_ED25519 && ed.alg !== COSE_ALG_EDDSA) throw err('ALGORITHM_UNSUPPORTED', 'clearing ed alg');
-  if (!ed25519Verify(keys.ed25519, sigStructure(ed.protected, ed.payload), ed.signature)) {
-    throw err('RECEIPT_SIGNATURE_INVALID', 'clearing ed signature invalid');
+  const candidates = [{ ed25519: keys.ed25519, mldsa65: keys.mldsa65, previous: false }];
+  for (const pk of keys.previousKeys || []) {
+    if (keys.revokedKeyIds && keys.revokedKeyIds.has(pk.keyId)) continue;
+    candidates.push({ ed25519: pk.logPublicKey, mldsa65: pk.mldsa65PublicKey || null, validUntilMs: pk.validUntilMs, keyId: pk.keyId, previous: true });
   }
-  if (hybrid) {
-    if (keys.mldsa65 === null) throw err('ALGORITHM_UNSUPPORTED', 'hybrid clearing receipt requires mldsa key');
-    const ml = decodeClearingCOSE(mlRaw);
-    if (ml.alg !== COSE_ALG_MLDSA65) throw err('ALGORITHM_UNSUPPORTED', 'clearing mldsa alg');
-    if (!ml.payload.equals(ed.payload)) throw receiptErr('hybrid clearing payload mismatch');
-    if (!mldsa65Verify(keys.mldsa65, sigStructure(ml.protected, ml.payload), ml.signature)) {
-      throw err('RECEIPT_SIGNATURE_INVALID', 'clearing mldsa signature invalid');
+  const ssEd = sigStructure(ed.protected, ed.payload);
+  let matched = null;
+  let revokedMatched = false;
+  let sawMldsaKey = false;
+  for (const cand of candidates) {
+    if (!ed25519Verify(cand.ed25519, ssEd, ed.signature)) continue;
+    if (hybrid) {
+      if (cand.mldsa65 === null) continue;
+      sawMldsaKey = true;
+      const ml = decodeClearingCOSE(mlRaw);
+      if (ml.alg !== COSE_ALG_MLDSA65) throw err('ALGORITHM_UNSUPPORTED', 'clearing mldsa alg');
+      if (!ml.payload.equals(ed.payload)) throw receiptErr('hybrid clearing payload mismatch');
+      if (!mldsa65Verify(cand.mldsa65, sigStructure(ml.protected, ml.payload), ml.signature)) continue;
+    }
+    matched = cand;
+    break;
+  }
+  if (!matched && keys.revokedKeyIds && keys.revokedKeyIds.size > 0) {
+    for (const pk of keys.previousKeys || []) {
+      if (!keys.revokedKeyIds.has(pk.keyId)) continue;
+      if (ed25519Verify(pk.logPublicKey, ssEd, ed.signature)) { revokedMatched = true; break; }
     }
   }
+  if (!matched) {
+    if (hybrid && !sawMldsaKey && keys.mldsa65 === null) throw err('ALGORITHM_UNSUPPORTED', 'hybrid clearing receipt requires mldsa key');
+    if (revokedMatched) throw err('KEY_REVOKED', 'clearing receipt signed by revoked key');
+    throw err('RECEIPT_SIGNATURE_INVALID', 'clearing ed signature invalid');
+  }
   const statement = decodeClearingStatement(ed.payload);
+  if (matched.previous && statement.issuedAtMs > matched.validUntilMs) {
+    throw err('KEY_GRACE_EXPIRED', 'clearing receipt signed by rotated key outside grace window');
+  }
   const receiptId = createHash('sha256').update(CLEARING_RECEIPT_DOMAIN).update(receipt).digest();
   return { statement, payload: ed.payload, receiptId, hybrid };
+}
+
+function trustKeyId(logPub) {
+  return createHash('sha256').update('RAIL-KEY-ID-V1', 'ascii').update(logPub).digest('hex');
 }
 
 function witnessConfigHash(epoch, pubs) {
@@ -2655,6 +2711,33 @@ export function verifyTrustBundle(bundleRaw, pinnedEdPublicKey = null, pinnedMld
   const levels = new Set(bundle.attestation && Array.isArray(bundle.attestation.levels) ? bundle.attestation.levels : []);
   const measurements = (bundle.attestation && Array.isArray(bundle.attestation.measurements) ? bundle.attestation.measurements : []).map((m) => hexBuf(m, 32, 'trust bundle measurement'));
   const escrowApprovers = (bundle.escrow && Array.isArray(bundle.escrow.approvers) ? bundle.escrow.approvers : []).map((a) => hexBuf(a, 32, 'trust bundle approver'));
+  const revokedKeyIds = new Set();
+  if (bundle.revoked_key_ids !== undefined) {
+    if (!Array.isArray(bundle.revoked_key_ids) || bundle.revoked_key_ids.length > 32) throw err('INVALID_ARGUMENT', 'trust bundle revoked keys');
+    for (const id of bundle.revoked_key_ids) {
+      if (typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id)) throw err('INVALID_ARGUMENT', 'trust bundle revoked key id');
+      if (revokedKeyIds.has(id)) throw err('INVALID_ARGUMENT', 'trust bundle duplicate revoked key id');
+      revokedKeyIds.add(id);
+    }
+  }
+  const previousKeys = [];
+  if (bundle.previous_keys !== undefined) {
+    if (!Array.isArray(bundle.previous_keys) || bundle.previous_keys.length > 8) throw err('INVALID_ARGUMENT', 'trust bundle previous keys');
+    const seen = new Set([logPub.toString('hex')]);
+    for (const pk of bundle.previous_keys) {
+      if (!pk || typeof pk !== 'object' || Array.isArray(pk)) throw err('INVALID_ARGUMENT', 'trust bundle previous key');
+      const pEd = hexBuf(pk.log_public_key, 32, 'trust bundle previous log key');
+      if (seen.has(pEd.toString('hex'))) throw err('INVALID_ARGUMENT', 'trust bundle duplicate previous key');
+      seen.add(pEd.toString('hex'));
+      if (!Number.isInteger(pk.valid_until_ms) || pk.valid_until_ms <= 0) throw err('INVALID_ARGUMENT', 'trust bundle previous key grace window');
+      let pMl = null;
+      if (pk.mldsa65_public_key) pMl = hexBuf(pk.mldsa65_public_key, MLDSA65_PUBLIC_KEY_BYTES, 'trust bundle previous mldsa key');
+      const keyId = trustKeyId(pEd);
+      previousKeys.push({ logPublicKey: pEd, mldsa65PublicKey: pMl, validUntilMs: BigInt(pk.valid_until_ms), keyId });
+    }
+  }
+  const currentKeyId = trustKeyId(logPub);
+  if (revokedKeyIds.has(currentKeyId)) throw err('KEY_REVOKED', 'trust bundle current key revoked');
   return {
     logPublicKey: logPub,
     mldsa65PublicKey: mlPub,
@@ -2665,18 +2748,27 @@ export function verifyTrustBundle(bundleRaw, pinnedEdPublicKey = null, pinnedMld
     measurements,
     escrowRequired: Boolean(bundle.escrow && bundle.escrow.required),
     escrowApprovers,
+    previousKeys,
+    revokedKeyIds,
+    logKeyId: currentKeyId,
     raw: bundle,
   };
 }
 
-export function verifyClearingRequestDigestHeaders(receiptHeader, contentDigestHeader, { method, host, path, headers, body, bodyDigest, bodyLen, trust, requireHybrid = false, allowClassicalDowngrade = false, requireHardware = false, requireEscrow = false }) {
+export function verifyClearingRequestDigestHeaders(receiptHeader, contentDigestHeader, { method, host, path, headers, body, bodyDigest, bodyLen, resolvedReceipt, trust, requireHybrid = false, allowClassicalDowngrade = false, requireHardware = false, requireEscrow = false }) {
   if (!trust || !trust.logPublicKey) throw err('INVALID_ARGUMENT', 'trust keys required');
-  const receiptText = String(receiptHeader ?? '').trim();
-  if (!receiptText || !/^[A-Za-z0-9_-]+$/.test(receiptText)) throw err('RECEIPT_UNAVAILABLE', 'clearing receipt header missing');
-  const receipt = Buffer.from(receiptText, 'base64url');
-  if (receipt.length === 0 || receipt.length > CLEARING_RECEIPT_MAX_BYTES) throw err('RECEIPT_MALFORMED', 'clearing receipt header decode');
+  let receipt;
+  if (resolvedReceipt !== undefined && resolvedReceipt !== null) {
+    receipt = asBytes(resolvedReceipt, 'resolvedReceipt');
+    if (receipt.length === 0 || receipt.length > CLEARING_RECEIPT_MAX_BYTES) throw err('RECEIPT_MALFORMED', 'clearing receipt decode');
+  } else {
+    const receiptText = String(receiptHeader ?? '').trim();
+    if (!receiptText || !/^[A-Za-z0-9_-]+$/.test(receiptText)) throw err('RECEIPT_UNAVAILABLE', 'clearing receipt header missing');
+    receipt = Buffer.from(receiptText, 'base64url');
+    if (receipt.length === 0 || receipt.length > CLEARING_RECEIPT_MAX_BYTES) throw err('RECEIPT_MALFORMED', 'clearing receipt header decode');
+  }
   const needHybrid = Boolean(requireHybrid || (trust.mldsa65PublicKey && !allowClassicalDowngrade));
-  const keySet = { ed25519: trust.logPublicKey, mldsa65: trust.mldsa65PublicKey || null };
+  const keySet = { ed25519: trust.logPublicKey, mldsa65: trust.mldsa65PublicKey || null, previousKeys: trust.previousKeys || [], revokedKeyIds: trust.revokedKeyIds || new Set() };
   const { statement, receiptId, hybrid } = verifyClearingReceipt(receipt, keySet, { requireHybrid: needHybrid });
   const hasStreamedDigest = bodyDigest !== undefined && bodyDigest !== null;
   const bodyBuf = typeof body === 'string' ? Buffer.from(body, 'utf8') : body === null || body === undefined ? null : asBytes(body, 'body');

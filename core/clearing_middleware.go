@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -54,6 +55,11 @@ type ClearingMiddlewareConfig struct {
 	// clearing statements for local development middleware tests. False by
 	// default.
 	AllowPrivateHosts bool
+	// AllowedReceiptOrigins enables opt-in Rail-Receipt-Ref resolution against
+	// an explicit list of pinned HTTPS origins. Empty refuses pointer mode.
+	AllowedReceiptOrigins []string
+	// ReceiptOriginRootCAs pins the CA bundle used for receipt-origin fetches.
+	ReceiptOriginRootCAs *x509.CertPool
 }
 
 type replayEntry struct {
@@ -212,22 +218,21 @@ func (m *ClearingVerifier) spoolClearingBody(r *http.Request) ([]byte, *os.File,
 		return nil, nil, sha256.Sum256(nil), 0, nil
 	}
 	h := sha256.New()
-	head := make([]byte, clearingSpoolMemoryThreshold+1)
-	n, rerr := io.ReadFull(r.Body, head)
-	if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+	head, rerr := io.ReadAll(io.LimitReader(r.Body, clearingSpoolMemoryThreshold+1))
+	if rerr != nil {
+		_ = r.Body.Close()
+		return nil, nil, [32]byte{}, 0, errCode(ErrEgressRequestInvalid, "request body read")
+	}
+	n := len(head)
+	if n <= clearingSpoolMemoryThreshold {
 		_ = r.Body.Close()
 		if n > m.cfg.MaxBodyBytes {
 			return nil, nil, [32]byte{}, 0, errCode(ErrResourceExhausted, "request body too large")
 		}
-		body := head[:n]
-		_, _ = h.Write(body)
+		_, _ = h.Write(head)
 		var digest [32]byte
 		copy(digest[:], h.Sum(nil))
-		return body, nil, digest, int64(n), nil
-	}
-	if rerr != nil {
-		_ = r.Body.Close()
-		return nil, nil, [32]byte{}, 0, errCode(ErrEgressRequestInvalid, "request body read")
+		return head, nil, digest, int64(n), nil
 	}
 	if int64(n) > int64(m.cfg.MaxBodyBytes) {
 		_ = r.Body.Close()
@@ -408,7 +413,21 @@ func VerifyClearingHTTPRequest(method, host, path string, headers []EgressHeader
 
 func (m *ClearingVerifier) verifyRequestDigest(r *http.Request, bodyDigest [32]byte, bodyLen int64) (*ClearingStatement, [32]byte, *Error) {
 	receiptHeader := r.Header.Get(ClearingHeaderReceipt)
+	refHeader := r.Header.Get(ClearingHeaderReceiptRef)
 	digestHeader := r.Header.Get(ClearingHeaderContentDigest)
+	if strings.TrimSpace(receiptHeader) != "" && strings.TrimSpace(refHeader) != "" {
+		return nil, [32]byte{}, errCode(ErrReceiptRefInvalid, "conflicting clearing receipt headers")
+	}
+	if strings.TrimSpace(receiptHeader) == "" && strings.TrimSpace(refHeader) != "" {
+		if len(m.cfg.AllowedReceiptOrigins) == 0 {
+			return nil, [32]byte{}, errCode(ErrReceiptOriginDenied, "receipt pointer origins not configured")
+		}
+		resolved, rferr := ResolveReceiptRef(refHeader, m.cfg.AllowedReceiptOrigins, m.cfg.ReceiptOriginRootCAs, ClearingReceiptMaxBytes)
+		if rferr != nil {
+			return nil, [32]byte{}, rferr
+		}
+		receiptHeader = FormatClearingReceiptHeader(resolved)
+	}
 	if strings.TrimSpace(receiptHeader) == "" || strings.TrimSpace(digestHeader) == "" {
 		return nil, [32]byte{}, errCode(ErrReceiptUnavailable, "clearing headers missing")
 	}
@@ -432,7 +451,7 @@ func (m *ClearingVerifier) verifyRequestDigest(r *http.Request, bodyDigest [32]b
 	if rerr != nil {
 		return nil, [32]byte{}, rerr
 	}
-	stmt, _, verr := VerifyClearingReceiptWithMode(receipt, trust.LogPub, trust.MLDSAPub, policy, m.cfg.AllowPrivateHosts)
+	stmt, _, verr := VerifyClearingReceiptWithKeySet(receipt, trust, policy, m.cfg.AllowPrivateHosts)
 	if verr != nil {
 		return nil, [32]byte{}, verr
 	}

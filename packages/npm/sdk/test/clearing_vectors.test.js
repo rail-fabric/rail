@@ -10,6 +10,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import {
   SdkError,
   verifyClearingReceipt,
@@ -20,6 +21,7 @@ import {
   parseContentDigest,
   formatContentDigest,
   decodeClearingStatement,
+  verifyCheckpointSet,
 } from '../index.js';
 import {
   RailClearingError,
@@ -28,6 +30,9 @@ import {
   verifyClearingRequest,
   withRailClearing,
   streamContentDigest,
+  formatReceiptRef,
+  parseReceiptRef,
+  resolveReceiptRef,
 } from '../clearing.js';
 
 const hex = (s) => Buffer.from(s, 'hex');
@@ -365,18 +370,22 @@ test('bare node:http middleware rejects consumed streams and ignores aborted soc
 
 test('streaming Content-Digest hashes multi-megabyte payloads in O(1) memory and tamper fails 403', async () => {
   const chunk = Buffer.alloc(64 * 1024, 0x5a);
-  const chunks = 90;
+  const chunks = 90; // 5.625 MiB
   const expected = createHash('sha256');
   for (let i = 0; i < chunks; i++) expected.update(chunk);
   const readable = Readable.from(Array.from({ length: chunks }, () => chunk));
   const got = await streamContentDigest(readable, { maxBytes: 16 * 1024 * 1024 });
   assert.equal(got.length, BigInt(chunks * chunk.length));
   assert.equal(got.digest.toString('hex'), expected.digest('hex'));
+  assert.equal(formatContentDigest(got.digest), `sha-256=:${got.digest.toString('base64')}:`);
+  // Bound is enforced without retaining the body.
   const over = Readable.from([chunk, chunk]);
   await assert.rejects(
     () => streamContentDigest(over, { maxBytes: chunk.length + 1 }),
     (e) => e instanceof RailClearingError && e.code === 'RESOURCE_EXHAUSTED' && e.status === 413,
   );
+
+  // Mid-body tampering against a valid receipt fails closed with 403 CONTENT_DIGEST_INVALID.
   const trust = verifyTrustBundle(TRUST_BUNDLE);
   const mw = createClearingMiddleware({ trust, replayWindowMs: 300000, now: () => VECTOR_NOW });
   const tampered = Buffer.from(BODY);
@@ -388,4 +397,104 @@ test('streaming Content-Digest hashes multi-megabyte payloads in O(1) memory and
   assert.equal(nextCalls, 0);
   assert.equal(res.statusCode, 403);
   assert.equal(res.body.error, 'CONTENT_DIGEST_INVALID');
+});
+
+
+const PHASE2 = JSON.parse(fs.readFileSync(new URL('../../../../specs/vectors/phase2.json', import.meta.url), 'utf8'));
+
+test('trust bundle rotation grace, revocation, and witness equivocation vectors', () => {
+  const newPub = hex(PHASE2.current_log_public_key);
+  const rotated = verifyTrustBundle(PHASE2.trust_bundle_rotation, newPub, null);
+  assert.equal(rotated.previousKeys.length, 1);
+  assert.equal(rotated.previousKeys[0].logPublicKey.toString('hex'), PHASE2.previous_log_public_key);
+  assert.equal(rotated.revokedKeyIds.size, 0);
+  const keys = {
+    ed25519: rotated.logPublicKey,
+    mldsa65: rotated.mldsa65PublicKey,
+    previousKeys: rotated.previousKeys,
+    revokedKeyIds: rotated.revokedKeyIds,
+  };
+  const verified = verifyClearingReceipt(ED_RECEIPT, keys);
+  assert.equal(verified.statement.resourceId, 42n);
+  const expired = verifyTrustBundle(PHASE2.trust_bundle_expired, newPub, null);
+  assert.throws(
+    () => verifyClearingReceipt(ED_RECEIPT, { ed25519: expired.logPublicKey, mldsa65: expired.mldsa65PublicKey, previousKeys: expired.previousKeys, revokedKeyIds: expired.revokedKeyIds }),
+    (e) => e instanceof SdkError && e.code === 'KEY_GRACE_EXPIRED',
+  );
+  const revoked = verifyTrustBundle(PHASE2.trust_bundle_revoked, newPub, null);
+  assert.equal(revoked.revokedKeyIds.has(PHASE2.revoked_key_id), true);
+  assert.throws(
+    () => verifyClearingReceipt(ED_RECEIPT, { ed25519: revoked.logPublicKey, mldsa65: revoked.mldsa65PublicKey, previousKeys: revoked.previousKeys, revokedKeyIds: revoked.revokedKeyIds }),
+    (e) => e instanceof SdkError && e.code === 'KEY_REVOKED',
+  );
+  const eq = PHASE2.equivocation;
+  const logPub = hex(eq.log_public_key);
+  const witnesses = eq.witness_public_keys.map(hex);
+  const bodyA = hex(eq.body_a);
+  const bundleA = hex(eq.bundle_a);
+  const bodyB = hex(eq.body_b);
+  const bundleB = hex(eq.bundle_b);
+  const bodyC = hex(eq.body_c);
+  const bundleC = hex(eq.bundle_c);
+  assert.equal(verifyCheckpointSet([[bodyA, bundleA], [bodyC, bundleC]], logPub, witnesses).length, 2);
+  assert.throws(
+    () => verifyCheckpointSet([[bodyA, bundleA], [bodyB, bundleB]], logPub, witnesses),
+    (e) => e instanceof SdkError && e.code === 'WITNESS_EQUIVOCATION',
+  );
+});
+
+test('Rail-Receipt-Ref pointer resolution enforces allowlist, SSRF denial, and digest binding', async () => {
+  const receipt = HYBRID_RECEIPT;
+  const ref = formatReceiptRef(receipt);
+  assert.ok(ref.length < 256);
+  const parsed = parseReceiptRef(ref);
+  assert.equal(parsed.id.toString('hex'), createHash('sha256').update('RAIL-CLEARING-ID-V1', 'ascii').update(receipt).digest('hex'));
+  assert.throws(() => parseReceiptRef('bad'), (e) => e instanceof RailClearingError && e.code === 'RECEIPT_REF_INVALID');
+  const allowed = ['https://origin.example:8443'];
+  const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+  const okRequest = async (url) => {
+    assert.equal(url, `https://origin.example:8443/.well-known/rail-receipt/${parsed.id.toString('hex')}`);
+    return receipt;
+  };
+  const resolved = await resolveReceiptRef(ref, { allowedReceiptOrigins: allowed, lookup: publicLookup, request: okRequest });
+  assert.equal(resolved.equals(receipt), true);
+  await assert.rejects(
+    () => resolveReceiptRef(ref, { allowedReceiptOrigins: [], lookup: publicLookup, request: okRequest }),
+    (e) => e instanceof RailClearingError && e.code === 'RECEIPT_ORIGIN_DENIED',
+  );
+  await assert.rejects(
+    () => resolveReceiptRef(ref, { allowedReceiptOrigins: allowed, lookup: async () => [{ address: '127.0.0.1', family: 4 }], request: okRequest }),
+    (e) => e instanceof RailClearingError && e.code === 'RECEIPT_ORIGIN_DENIED',
+  );
+  await assert.rejects(
+    () => resolveReceiptRef(ref, { allowedReceiptOrigins: ['http://origin.example'], lookup: publicLookup, request: okRequest }),
+    (e) => e instanceof RailClearingError && e.code === 'RECEIPT_ORIGIN_DENIED',
+  );
+  await assert.rejects(
+    () => resolveReceiptRef(ref, { allowedReceiptOrigins: allowed, lookup: publicLookup, request: async () => Buffer.from('tampered') }),
+    (e) => e instanceof RailClearingError && e.code === 'RECEIPT_DIGEST_MISMATCH',
+  );
+  // Middleware opt-in pointer mode verifies a valid receipt resolved from an allowlisted origin.
+  const trust = verifyTrustBundle(TRUST_BUNDLE);
+  const baseHeaders = headersFor(HYBRID_RECEIPT_HEADER);
+  const headers = { ...baseHeaders, 'rail-receipt-ref': ref };
+  delete headers['rail-clearing-receipt'];
+  const req = { method: 'POST', url: '/v1/echo?x=1', headers, rawBody: BODY };
+  const res = { statusCode: 0, body: null, status(c) { this.statusCode = c; return this; }, json(v) { this.body = v; return this; } };
+  let nextCalls = 0;
+  const mw = createClearingMiddleware({
+    trust, replayWindowMs: 300000, now: () => VECTOR_NOW,
+    allowedReceiptOrigins: allowed, receiptOriginLookup: publicLookup, receiptOriginRequest: okRequest,
+  });
+  await mw(req, res, () => { nextCalls += 1; });
+  assert.equal(nextCalls, 1);
+  assert.equal(res.statusCode, 0);
+  // Without configured origins pointer mode fails closed 403.
+  const mwNo = createClearingMiddleware({ trust, now: () => VECTOR_NOW });
+  const res2 = { statusCode: 0, body: null, status(c) { this.statusCode = c; return this; }, json(v) { this.body = v; return this; } };
+  let next2 = 0;
+  await mwNo({ method: 'POST', url: '/v1/echo?x=1', headers, rawBody: BODY }, res2, () => { next2 += 1; });
+  assert.equal(next2, 0);
+  assert.equal(res2.statusCode, 403);
+  assert.equal(res2.body.error, 'RECEIPT_ORIGIN_DENIED');
 });

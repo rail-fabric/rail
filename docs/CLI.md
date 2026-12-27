@@ -179,6 +179,32 @@ Expected highlights:
   `--multi-node --json` adds `multi_node_election`, `multi_node_replication`,
   and `multi_node_partition_fencing`.
 
+### Compact receipt pointers
+
+Set `"compact_receipt_pointers": true` in `rail.workspace.json` to emit
+`Rail-Receipt-Ref: <64 lowercase hex receipt_id>; sha-256=:<base64 sha256(receipt)>:`
+(under 256 bytes) instead of the full `Rail-Clearing-Receipt` header. The full
+receipt is served at `GET /.well-known/rail-receipt/<receipt_id>`. Downstream
+Go/Node clearing verifiers must opt in with an explicit
+`AllowedReceiptOrigins` / `allowedReceiptOrigins` HTTPS allowlist; resolution
+pins DNS, denies private/loopback/metadata addresses and redirects, caps the
+body at 16 KiB, and verifies both the SHA-256 digest and receipt id against the
+header. Unallowlisted origins, SSRF attempts, redirects, conflicting headers,
+and digest mismatches fail closed with HTTP `403`. Rust verifies a
+caller-supplied resolved receipt after allowlist/digest/id checks; its live
+HTTPS fetch is not bundled in the zero-dependency crate.
+
+### Trust-bundle key rotation, revocation, and equivocation
+
+Trust bundles may include signed `previous_keys` (`log_public_key`,
+optional `mldsa65_public_key`, `valid_until_ms`) and `revoked_key_ids`
+(`hex(sha256("RAIL-KEY-ID-V1" || log_public_key))`). Historical receipts signed
+by a previous key verify offline while `issued_at_ms <= valid_until_ms`
+(otherwise `KEY_GRACE_EXPIRED`); revoked keys fail immediately with
+`KEY_REVOKED`. Checkpoint set verification fails with `WITNESS_EQUIVOCATION`
+when two valid checkpoints share the same tree size and epoch but disagree on
+root or previous-checkpoint hash.
+
 ## 4. Gateway and proxy (`rail serve`)
 
 From a workspace directory (in its own terminal, because `serve` runs in the
@@ -247,6 +273,7 @@ enables the flag.
 | `/.well-known/rail-trust-bundle.json` | `GET`, `HEAD` | Signed canonical-JSON trust bundle (Ed25519 + optional ML-DSA-65) with log key, policy hash, witness epochs, attestation policy, and escrow approvers. Cacheable (`ETag`, `304`, `Cache-Control: public, max-age=30`). |
 | `/.well-known/agent-plugin.json` | `GET` | Rail discovery metadata (`extensions["org.rail"]` advertises the MCP endpoint, proxy URL, tools, trust-bundle URL/digest, and clearing headers). This is a Rail discovery document, **not** a claim of Agent Plugins specification conformance; the published Agent Plugins 1.x specification uses `plugin.json` at the plugin root and Rail ships no plugin manifest. |
 | `/rail/proof/<sequence>` | `GET` | Self-contained offline clearing proof bundle for a recorded sequence. Unknown sequences return `404`; other methods return `405`. |
+| `/.well-known/rail-receipt/<receipt_id>` | `GET`, `HEAD` | Compact pointer mode (`compact_receipt_pointers = true`): serves the full signed COSE/hybrid clearing receipt for a 64-hex receipt id retained for 5 minutes (256-entry cap). Malformed/uppercase ids return `400`; unknown or expired ids `404`; other methods `405`. |
 
 ## 5. Agent and downstream API integration
 

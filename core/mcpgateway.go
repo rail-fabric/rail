@@ -65,6 +65,9 @@ type AgentEgressConfig struct {
 	// AllowPrivateHosts mirrors the explicit development opt-in used by
 	// rail serve --allow-private-hosts. It is false by default.
 	AllowPrivateHosts bool
+	// CompactReceiptPointers emits Rail-Receipt-Ref instead of the full
+	// Rail-Clearing-Receipt header; the full receipt is served by the origin.
+	CompactReceiptPointers bool
 	// Authority, when non-nil, enforces policy, amount, cumulative spend,
 	// escrow threshold, and rate limits identically to rail exec before any
 	// egress mutation is authorized.
@@ -413,6 +416,10 @@ func (c *AgentEgressConfig) executeEgressWithApprovalAmount(secretID [16]byte, r
 	if rerr != nil {
 		return out, rerr
 	}
+	receiptHeader := EgressHeader{Name: ClearingHeaderReceipt, Value: FormatClearingReceiptHeader(clearingReceipt)}
+	if c.CompactReceiptPointers {
+		receiptHeader = EgressHeader{Name: ClearingHeaderReceiptRef, Value: FormatReceiptRef(clearingReceipt)}
+	}
 	req := &EgressRequest{
 		Method:         method,
 		Scheme:         1,
@@ -426,7 +433,7 @@ func (c *AgentEgressConfig) executeEgressWithApprovalAmount(secretID [16]byte, r
 		IdempotencyKey: idemKey,
 		RequestDigest:  digest,
 		Clearing: []EgressHeader{
-			{Name: ClearingHeaderReceipt, Value: FormatClearingReceiptHeader(clearingReceipt)},
+			receiptHeader,
 			{Name: ClearingHeaderContentDigest, Value: ContentDigestHeader(bodyDigest)},
 		},
 	}

@@ -37,6 +37,7 @@ const (
 	ClearingReceiptHardCap  = 16384
 
 	ClearingHeaderReceipt       = "Rail-Clearing-Receipt"
+	ClearingHeaderReceiptRef    = "Rail-Receipt-Ref"
 	ClearingHeaderContentDigest = "Content-Digest"
 	ClearingHeaderApproval      = "X-Rail-Approval"
 	RailReservedHeaderPrefix    = "rail-"
@@ -52,6 +53,8 @@ const (
 	ClearingReceiptDomain    = "RAIL-CLEARING-ID-V1"
 	ClearingStatementMagic   = "RAILCLR1"
 	ClearingCredentialHeader = "authorization"
+	ReceiptRefMaxLen         = 256
+	ReceiptRefPathPrefix     = "/.well-known/rail-receipt/"
 )
 
 // ClearingStatement is the canonical request-bound clearing payload. It is
@@ -802,6 +805,13 @@ func ValidateClearingHeaders(headers []EgressHeader) *Error {
 			if _, err := ParseClearingReceiptHeader(h.Value); err != nil {
 				return err
 			}
+		case ClearingHeaderReceiptRef:
+			if seen[h.Name] || len(h.Value) == 0 || len(h.Value) > ReceiptRefMaxLen {
+				return errCode(ErrEgressRequestInvalid, "receipt-ref header")
+			}
+			if _, _, err := ParseReceiptRef(h.Value); err != nil {
+				return err
+			}
 		case ClearingHeaderContentDigest:
 			if seen[h.Name] || len(h.Value) == 0 || len(h.Value) > 128 {
 				return errCode(ErrEgressRequestInvalid, "content-digest header")
@@ -901,4 +911,38 @@ func PolicyRuleLimits(snap *Snapshot, resourceID uint64) (PolicyRule, bool) {
 func PolicyRuleHasAmountLimits(rule PolicyRule) bool {
 	return rule.MaxAmountMinor > 0 || rule.SpendLimitMinor > 0 ||
 		rule.EscrowThresholdMinor > 0 || rule.Flags&PolicyRuleFlagRequireEscrow != 0
+}
+
+// VerifyClearingReceiptWithKeySet verifies a clearing receipt with the
+// trust bundle's current key, falling back to previous keys inside their
+// signed grace window and rejecting revoked keys immediately.
+func VerifyClearingReceiptWithKeySet(receipt []byte, ks *TrustBundleKeySet, policy SuitePolicy, allowPrivate bool) (*ClearingStatement, []byte, *Error) {
+	if ks == nil || len(ks.LogPub) != ed25519.PublicKeySize {
+		return nil, nil, errCode(ErrInvalidArgument, "clearing key set required")
+	}
+	st, payload, err := VerifyClearingReceiptWithMode(receipt, ks.LogPub, ks.MLDSAPub, policy, allowPrivate)
+	if err == nil {
+		return st, payload, nil
+	}
+	for _, pk := range ks.PreviousKeys {
+		if ks.RevokedKeyIDs[pk.KeyID] {
+			continue
+		}
+		st2, p2, e2 := VerifyClearingReceiptWithMode(receipt, pk.LogPub, pk.MLDSAPub, policy, allowPrivate)
+		if e2 == nil {
+			if st2.IssuedAtMs > pk.ValidUntilMs {
+				return nil, nil, errCode(ErrKeyGraceExpired, "receipt signed by rotated key outside grace window")
+			}
+			return st2, p2, nil
+		}
+	}
+	for _, pk := range ks.PreviousKeys {
+		if !ks.RevokedKeyIDs[pk.KeyID] {
+			continue
+		}
+		if _, _, e2 := VerifyClearingReceiptWithMode(receipt, pk.LogPub, pk.MLDSAPub, policy, allowPrivate); e2 == nil {
+			return nil, nil, errCode(ErrKeyRevoked, "receipt signed by revoked key")
+		}
+	}
+	return nil, nil, err
 }
