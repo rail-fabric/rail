@@ -58,6 +58,8 @@ func run(args []string) int {
 		return runServe(args[1:])
 	case "proof":
 		return runProof(args[1:])
+	case "doctor":
+		return runDoctor(args[1:])
 	case "help", "-h", "--help":
 		usage()
 		return exitOK
@@ -74,6 +76,9 @@ func usage() {
   rail policy compile --file F [--out F] [--json]
   rail policy check --file F [--json]
   rail policy explain --file F [--resource ID] [--op OP] [--amount N] [--json|--pretty]
+  rail policy test --file F --cases F [--json]
+  rail policy diff --old F --new F --cases F [--json]
+  rail doctor [--workspace D] [--json]
   rail exec [--config F] [--workload-id HEX32] [--amount N] [--resource N] [--no-policy]
             [--require-i1] [--external-isolation] [--namespace] [--json] -- CMD [ARGS...]
   rail approve --workspace D [--escrow-id HEX32] [--json]

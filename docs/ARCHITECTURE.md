@@ -173,6 +173,7 @@ timings are `UNVERIFIED`; Linux functional CI is observed separately below.
 | SPEC-012 | GATE-0018 workflow hardening | `rail-gate verify-range` verifies multi-commit PR and merge-group ranges; trusted builds run from `tools/rail-gate`; `FuzzNormalizeRangeRefs` 100,663 execs; `FuzzParseWorkflow` 110,079 execs; `BenchmarkNormalizeRangeRefs` 1,478 ns/op 0 allocs |
 | SPEC-013 | GATE-0019 audit remediation | Durable CLI WAL across processes: replay `REPLAY_DETECTED`, cumulative `spend_limit_minor` denial, escrow approve executes held child once, second approve refused; 65-rule `RAILPOL2` compile/check/explain and Go/Node/Rust decode hash parity `51b3ae78…`; honest `--external-isolation` reporting; `--allow-private-hosts` live `rail serve` → Node clearing middleware handshake; MCP error id echo; all Go/Rust/Node/Python suites pass |
 | SPEC-020 | GATE-0026 serve hardening | Background lease renewal, strict proxy amount parser, durable `serve-auth.state`, Node stream buffering, 0.1.4 package sync; all Go/Rust/Node suites and black-box gateway seal pass |
+| SPEC-022 | GATE-0028 diagnostics, packaging, release artifacts | `rail doctor` 8 checks on initialized workspace (healthy, 0 residue); `policy test` 5/5 cases + strict-JSON rejections; `BenchmarkPolicyTestEvaluate` 15,851 ns/op (5 cases, 25 allocs/op); `BenchmarkBuildSBOM` 559,948 ns/op; 6/6 `CGO_ENABLED=0` cross-builds; SBOM 17 components; quickstart after build 1,306 ms; `FuzzParsePolicyCases` 89,492 execs / `FuzzParseWorkflow` 52,839 execs (bounded) |
 
 Fuzz targets (`go test -fuzz`): 35 Go targets across the repository — 23 in
 `core`, 2 in `core/policyfile`, 2 in `core/transport`, 2 in `cmd/rail`, 3 in
@@ -204,7 +205,7 @@ provenance attestations are produced by GitHub Actions for published packages.
 | Path | Contents | License |
 |------|----------|---------|
 | `core/` | Go 1.26 standard-library-only core: decision kernel, mutation authority, wire formats, receipts, WAL, custodian, egress, clearing, trust bundle, proof bundles, middleware, `policyfile/` (strict TOML/JSON compiler), `transport/` (DNS-pinned TLS 1.3 sender), `localipc/` (Unix-domain-socket IPC; Linux `SO_PEERCRED` peer-UID checks), `hostiso/` (isolation adapters and cross-OS matrix) | `AGPL-3.0-only` |
-| `cmd/rail/` | Unified `rail` CLI (`init`, `serve`, `exec`, `approve`, `verify`, `proof`, `policy`, `platforms`, `selftest`) | `Apache-2.0` source; combined binary distributed as `AGPL-3.0-only` |
+| `cmd/rail/` | Unified `rail` CLI (`init`, `serve`, `exec`, `approve`, `verify`, `proof`, `policy` incl. `test`/`diff`, `doctor`, `platforms`, `selftest`) | `Apache-2.0` source; combined binary distributed as `AGPL-3.0-only` |
 | `specs/` | Frozen specifications `SPEC-000`–`SPEC-020`, post-MVP specs `SPEC-021+`, and the hash-chained gate ledger `specs/gates/LEDGER.md` | `Apache-2.0` |
 | `tools/rail-gate/` | Deterministic offline commit gatekeeper: verifies trailers, ledger hash chain, frozen spec hashes, change manifests, and multi-commit ranges | `Apache-2.0` |
 | `tools/release-check/` | License/SPDX, workflow, ruleset, DCO/CLA, benchmark-diff, and five-package registry dry-run verifier | `Apache-2.0` |
@@ -214,6 +215,8 @@ provenance attestations are produced by GitHub Actions for published packages.
 | `packages/npm/sdk/` | `0.1.4` npm package `@rail-fabric/sdk`: verification incl. pure-JS ML-DSA-65, RAILCIP1 frames, `CustodianClient`, egress codecs, `createRail`/`wrapTool`, `./agent` MCP client, `./clearing` downstream middleware, zero runtime dependencies | `Apache-2.0` |
 | `packages/python/` | Stdlib-only agent adapter (`rail_agent.py`, `MCP_PROTOCOL_VERSION = "2026-07-28"`) with unit tests | `Apache-2.0` |
 | `docs/` | Architecture, CLI, and threat-model deep documentation | `Apache-2.0` |
+| `scripts/install.sh` | Checksum-verifying binary installer (`SHA256SUMS.txt` mandatory, no skip flag) | `Apache-2.0` |
+| `Dockerfile`, `.devcontainer/` | Distroless non-root read-only-rootfs image and dev container definition | `Apache-2.0` |
 | `ROADMAP.md` | Post-MVP roadmap and sequential spec-ID policy (`SPEC-021+`) | `Apache-2.0` |
 | `.github/` | Workflows, ruleset, issue/PR templates, CODEOWNERS | `Apache-2.0` |
 

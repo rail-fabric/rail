@@ -126,6 +126,18 @@ func TestLicenseRepositoryAndTamper(t *testing.T) {
 	if res := checkLicense(root); res.Verdict != "REJECT" || !hasReason(res, "PACKAGE_LICENSE_MISMATCH") {
 		t.Fatalf("wrong package license not rejected: %v", res.Reasons)
 	}
+	copyFile(t, filepath.Join(repoRoot(t), "packages", "npm", "rail-wire", "package.json"), npm)
+
+	// Apache-2.0 tools/packages importing AGPL core must be rejected.
+	writeFile(t, filepath.Join(root, "tools", "a.go"), "// SPDX-FileCopyrightText: 2026 Rail Contributors\n// SPDX-License-Identifier: Apache-2.0\n\npackage main\n\nimport _ \"rail/core\"\n")
+	if res := checkLicense(root); res.Verdict != "REJECT" || !hasReason(res, "LICENSE_BOUNDARY_VIOLATION tools/a.go") {
+		t.Fatalf("AGPL import from tools not rejected: %v", res.Reasons)
+	}
+	writeFile(t, filepath.Join(root, "tools", "a.go"), "// SPDX-FileCopyrightText: 2026 Rail Contributors\n// SPDX-License-Identifier: Apache-2.0\n\npackage main\n")
+	writeFile(t, filepath.Join(root, "packages", "python", "adapter.py"), "# SPDX-FileCopyrightText: 2026 Rail Contributors\n# SPDX-License-Identifier: Apache-2.0\nimport rail_core\n")
+	if res := checkLicense(root); res.Verdict != "REJECT" || !hasReason(res, "LICENSE_BOUNDARY_VIOLATION packages/python/adapter.py") {
+		t.Fatalf("AGPL python import not rejected: %v", res.Reasons)
+	}
 }
 
 func makeWorkflowRepo(t *testing.T) string {
@@ -225,8 +237,8 @@ func TestWorkflowRepositoryAndTamper(t *testing.T) {
 		}
 		const attest = "uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2"
 		const checkout = "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
-		if strings.Count(string(data), attest) != 2 {
-			t.Fatalf("fixture expected two attestation steps, got %d", strings.Count(string(data), attest))
+		if strings.Count(string(data), attest) != 3 {
+			t.Fatalf("fixture expected three attestation steps, got %d", strings.Count(string(data), attest))
 		}
 		writeFile(t, p, strings.ReplaceAll(string(data), attest, checkout))
 		res := checkWorkflows(root)
@@ -234,6 +246,37 @@ func TestWorkflowRepositoryAndTamper(t *testing.T) {
 			t.Fatalf("want WORKFLOW_RELEASE_ATTESTATION_MISSING, got %v", res.Reasons)
 		}
 	})
+	releaseMutations := []struct {
+		name string
+		old  string
+		new  string
+		want string
+	}{
+		{"target", "windows/arm64", "windows/arm32", "WORKFLOW_RELEASE_TARGET_MISSING windows/arm64"},
+		{"cgo", "CGO_ENABLED=0", "CGO_ENABLED=1", "WORKFLOW_RELEASE_CGO_MISSING"},
+		{"checksum", "SHA256SUMS.txt", "SUMS.txt", "WORKFLOW_RELEASE_CHECKSUM_MISSING"},
+		{"sbom", "sbom --repo", "bom --repo", "WORKFLOW_RELEASE_SBOM_MISSING"},
+		{"upload", "gh release upload", "gh release create", "WORKFLOW_RELEASE_UPLOAD_MISSING"},
+	}
+	for _, tc := range releaseMutations {
+		t.Run("release_"+tc.name, func(t *testing.T) {
+			root := makeWorkflowRepo(t)
+			p := filepath.Join(root, ".github", "workflows", "release-publish.yml")
+			data, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mutated := strings.ReplaceAll(string(data), tc.old, tc.new)
+			if mutated == string(data) {
+				t.Fatalf("mutation %s did not change fixture", tc.name)
+			}
+			writeFile(t, p, mutated)
+			res := checkWorkflows(root)
+			if res.Verdict != "REJECT" || !hasReason(res, tc.want) {
+				t.Fatalf("want %s, got %v", tc.want, res.Reasons)
+			}
+		})
+	}
 }
 
 func TestRulesetRepositoryAndTamper(t *testing.T) {

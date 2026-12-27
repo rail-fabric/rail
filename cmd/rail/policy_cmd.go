@@ -38,8 +38,12 @@ func runPolicy(args []string) int {
 		return policyCheck(args[1:])
 	case "explain":
 		return policyExplain(args[1:])
+	case "test":
+		return runPolicyTest(args[1:])
+	case "diff":
+		return runPolicyDiff(args[1:])
 	default:
-		fmt.Fprintln(os.Stderr, "USAGE: policy compile|check|explain ...")
+		fmt.Fprintln(os.Stderr, "USAGE: policy compile|check|explain|test|diff ...")
 		return exitUsage
 	}
 }

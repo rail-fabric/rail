@@ -113,3 +113,65 @@ jobs:
           set -euo pipefail
           (cd packages/npm/rail-wire && npm publish ./rail-fabric-rail-wire-0.1.4.tgz --provenance --access public)
           (cd packages/npm/sdk && npm publish ./rail-fabric-sdk-0.1.4.tgz --provenance --access public)
+
+  release-binaries:
+    name: release-binaries
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - name: Verify governance before release build
+        run: |
+          set -euo pipefail
+          (cd tools/release-check && go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail-release-check" .)
+          "$RUNNER_TEMP/rail-release-check" license --repo "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/rail-release-check" workflows --repo "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/rail-release-check" ruleset --repo "$GITHUB_WORKSPACE"
+      - name: Build cross-OS rail binaries
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          OUT="$RUNNER_TEMP/release"
+          mkdir -p "$OUT"
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            ext=""
+            if [ "$goos" = "windows" ]; then ext=".exe"; fi
+            (cd cmd/rail && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$OUT/rail_${VERSION}_${goos}_${goarch}${ext}" .)
+          done
+          (cd "$OUT" && sha256sum rail_* > SHA256SUMS.txt && LC_ALL=C sort -o SHA256SUMS.txt SHA256SUMS.txt)
+      - name: Generate CycloneDX SBOM
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          "$RUNNER_TEMP/rail-release-check" sbom --repo "$GITHUB_WORKSPACE" --version "$VERSION" --artifacts "$RUNNER_TEMP/release" --output "$RUNNER_TEMP/release/bom.json"
+      - name: Attest release artifact provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/release/rail_*
+            ${{ runner.temp }}/release/SHA256SUMS.txt
+            ${{ runner.temp }}/release/bom.json
+      - name: Attach binaries, checksums, and SBOM to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes "Rail release $GITHUB_REF_NAME"
+          fi
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP"/release/rail_* "$RUNNER_TEMP"/release/SHA256SUMS.txt "$RUNNER_TEMP"/release/bom.json --clobber

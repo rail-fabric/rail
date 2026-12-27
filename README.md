@@ -79,6 +79,28 @@ evidence: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Full CLI and gateway
 reference: [`docs/CLI.md`](docs/CLI.md). Threat model and residual risks:
 [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md).
 
+## Install, diagnose, and deploy
+
+```bash
+# Verified binary install (checks SHA256SUMS.txt; no skip-verification flag).
+bash scripts/install.sh --version 0.1.4
+
+# Read-only 3 AM diagnostic with concrete next actions (redacts secrets).
+rail doctor --workspace .
+
+# Hardened container: distroless, non-root, read-only-rootfs compatible.
+docker build -t rail:0.1.4 .
+docker run --rm --read-only --cap-drop=ALL --security-opt no-new-privileges \
+  -v rail-state:/workspace -v "$PWD/rail.toml:/workspace/rail.toml:ro" \
+  rail:0.1.4 doctor --workspace /workspace
+```
+
+Release `v*` tags publish `rail` binaries for `linux/amd64`, `linux/arm64`,
+`darwin/amd64`, `darwin/arm64`, `windows/amd64`, and `windows/arm64` with
+`SHA256SUMS.txt`, a CycloneDX 1.7 JSON SBOM (`bom.json`), and GitHub build
+provenance. See [`docs/CLI.md`](docs/CLI.md) for `rail doctor` and
+`rail policy test`/`diff`.
+
 ## 20-second quickstart
 
 All steps run offline from a fresh clone (Go 1.26.3, standard library only).

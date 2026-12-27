@@ -31,7 +31,10 @@ rail exec               [--config F] [--workload-id HEX32] [--amount N] [--resou
                         [--idempotency-key HEX32] [--policy F] [--no-policy]
                         [--require-i1] [--external-isolation] [--namespace] [--json]
                         -- <command...>
+rail policy test        --file F --cases F [--json]
+rail policy diff        --old F --new F --cases F [--json]
 rail approve            [--workspace D] [--escrow-id HEX32] [--no-exec] [--json]
+rail doctor             [--workspace D] [--json]
 rail platforms          [--json]
 rail serve              [--config F] [--listen ADDR] [--allow-private-hosts] [--json]
 rail proof export       --url URL --sequence N --out F [--json]
@@ -72,6 +75,62 @@ always emits the canonical `RAILPOL2` arena (up to 100,000 rules), so
 and multi-rule policies; `policy check` and `policy explain` accept both
 `RAILPOL1` and `RAILPOL2`, and `@rail-fabric/rail-wire` (Node.js) and
 `rail-wire` (Rust) decode and validate the same `RAILPOL2` wire format.
+
+### Policy unit tests and diffs
+
+`rail policy test --file F --cases F [--json]` compiles the policy (source or
+compiled binary) and evaluates a JSON case file of resource, op, amount, and
+expected decision/reason assertions. It exits `0` only when every case matches
+and `2` on any assertion mismatch or malformed case. `rail policy diff --old F
+--new F --cases F [--json]` evaluates the same cases against both policies and
+reports every decision change, exiting `0` when behavior is identical and `2`
+when a case changes. Both are deterministic, offline, and never read secrets.
+
+Case file schema (strict JSON; unknown fields, duplicate keys, BOM, trailing
+data, and nesting deeper than 8 are rejected; 1–10,000 cases, 1 MiB max):
+
+```json
+{
+  "cases": [
+    {"name": "small mutation", "resource": 1, "op": "authorize_mutation",
+     "amount": 100, "expect": "ALLOW", "reason": "OK"},
+    {"name": "escrow hold", "resource": 1, "op": "authorize_mutation",
+     "amount": 600, "expect": "ESCROW", "reason": "ESCROW_REQUIRED"}
+  ]
+}
+```
+
+`op` is `read`, `authorize_mutation`, or `escrow_release`; `expect` is
+`ALLOW`, `DENY`, or `ESCROW`; `reason` is an optional stable reason name
+(`OK`, `AMOUNT_INVALID`, `ESCROW_REQUIRED`, `RESOURCE_NOT_ALLOWED`,
+`SPEND_LIMIT_EXCEEDED`, `RATE_LIMIT_EXCEEDED`, ...). Each case evaluates from
+a clean policy snapshot.
+
+### `rail doctor`
+
+`rail doctor [--workspace D] [--json]` is a read-only 3 AM SRE diagnostic. It
+does not mutate workspace state (the only write is an ephemeral writability
+probe file that is immediately removed) and redacts secret values and key
+material from its output. It checks:
+
+- OS substrate, architecture, and whether `SO_PEERCRED` peer-UID enforcement is
+  available on this target;
+- memory locking support (`mlock`/`VirtualLock`) and the locked-secret
+  self-test;
+- monotonic vs. wall clock sanity (no backwards jump, boot clock advancing);
+- key file permissions (`0600`) for `rail.secret`, `.rail/approver.key`,
+  `.rail/attest.key`, and `.rail/mldsa.key` (Windows reports NTFS ACL advisory
+  warnings because POSIX bits are not enforced there);
+- TLS/CA and corporate proxy environment variables (`HTTPS_PROXY`,
+  `HTTP_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, and workspace
+  `tls_ca_file`); proxy credentials are redacted;
+- read-only root filesystem and writable state paths (`.rail`, receipts,
+  pending escrow);
+- durable state health (CLI and serve WAL framing, authority state checksum,
+  and `.rail/freeze` marker state when present).
+
+Each failed check emits a concrete next action. The command exits `0` when all
+checks are `PASS`/`WARN` and `2` when any check fails (`FAIL`).
 
 ## 3. Quickstart details
 

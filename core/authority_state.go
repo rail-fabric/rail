@@ -463,3 +463,13 @@ func (a *MutationAuthority) persistLocked() *Error {
 	}
 	return nil
 }
+
+// ValidateAuthorityStateFile performs a read-only validation of a persisted
+// authority state file. It returns (false, nil) when the file does not exist.
+func ValidateAuthorityStateFile(path string) (bool, *Error) {
+	st, err := loadAuthorityState(path)
+	if err != nil {
+		return false, err
+	}
+	return st != nil, nil
+}

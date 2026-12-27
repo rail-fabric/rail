@@ -1,0 +1,14 @@
+{
+  "name": "Rail",
+  "image": "mcr.microsoft.com/devcontainers/go:1-1.26-bookworm",
+  "remoteUser": "vscode",
+  "forwardPorts": [8787],
+  "postCreateCommand": "cd cmd/rail && go build -o /tmp/rail . && /tmp/rail --help >/dev/null",
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "go.toolsManagement.autoUpdate": true
+      }
+    }
+  }
+}
