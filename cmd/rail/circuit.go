@@ -48,6 +48,9 @@ func runCircuitStatus(args []string) int {
 		return code
 	}
 	entries, err := core.ReadAuthorityCircuitStatus(circuitStatePath(*workspace))
+	if err == nil && entries == nil {
+		entries = []core.CircuitStatusEntry{}
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Code+": "+sanitizeTerminal(err.Detail))
 		return exitVerify

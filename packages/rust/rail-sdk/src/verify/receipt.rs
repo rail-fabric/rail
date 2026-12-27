@@ -281,11 +281,10 @@ pub fn verify_consistency(
     }
     let mut fr = buf[0];
     let mut sr = buf[0];
-    for i in 1..buf.len() {
+    for c in buf.iter().skip(1) {
         if sn == 0 {
             return Err(proof_err("consistency path extra hashes"));
         }
-        let c = &buf[i];
         if fn_ & 1 == 1 || fn_ == sn {
             fr = hash_node(c, &fr);
             sr = hash_node(c, &sr);
@@ -770,10 +769,10 @@ pub fn verify_checkpoint_bundle(
             }
         }
         let Some(ki) = matched else {
-            if let Err(e) = verify_checkpoint_cose(ws, body_raw, &witnesses[0], policy) {
-                if e.code == "ALGORITHM_UNSUPPORTED" {
-                    return Err(e);
-                }
+            if let Err(e) = verify_checkpoint_cose(ws, body_raw, &witnesses[0], policy)
+                && e.code == "ALGORITHM_UNSUPPORTED"
+            {
+                return Err(e);
             }
             return Err(cp_err("unknown or invalid witness signature"));
         };

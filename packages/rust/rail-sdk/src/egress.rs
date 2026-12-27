@@ -138,10 +138,11 @@ pub fn validate_host(host: &str) -> Result<(), SdkError> {
     {
         return Err(host_err("host metadata or localhost"));
     }
-    if let Some(last) = labels.last() {
-        if !last.is_empty() && last.bytes().all(|c| c.is_ascii_digit()) {
-            return Err(host_err("host numeric literal"));
-        }
+    if let Some(last) = labels.last()
+        && !last.is_empty()
+        && last.bytes().all(|c| c.is_ascii_digit())
+    {
+        return Err(host_err("host numeric literal"));
     }
     Ok(())
 }
@@ -333,10 +334,8 @@ pub fn decode_request(b: &[u8]) -> Result<EgressRequest, SdkError> {
     let path_len = u16_le(b, 22) as usize;
     let header_count = u16_le(b, 24) as usize;
     let body_len = u32_le(b, 28) as usize;
-    if host_len < 1
-        || host_len > MAX_HOST_LEN
-        || path_len < 1
-        || path_len > MAX_PATH_LEN
+    if !(1..=MAX_HOST_LEN).contains(&host_len)
+        || !(1..=MAX_PATH_LEN).contains(&path_len)
         || header_count > MAX_HEADERS
         || body_len > MAX_BODY_LEN
     {
@@ -362,8 +361,7 @@ pub fn decode_request(b: &[u8]) -> Result<EgressRequest, SdkError> {
         let name_len = u16_le(b, off) as usize;
         let val_len = u16_le(b, off + 2) as usize;
         off += 4;
-        if name_len < 1
-            || name_len > MAX_HEADER_NAME_LEN
+        if !(1..=MAX_HEADER_NAME_LEN).contains(&name_len)
             || val_len > MAX_HEADER_VALUE_LEN
             || off + name_len + val_len > b.len()
         {
@@ -492,8 +490,7 @@ pub fn decode_response(b: &[u8]) -> Result<EgressResponse, SdkError> {
         let name_len = u16_le(b, off) as usize;
         let val_len = u16_le(b, off + 2) as usize;
         off += 4;
-        if name_len < 1
-            || name_len > MAX_HEADER_NAME_LEN
+        if !(1..=MAX_HEADER_NAME_LEN).contains(&name_len)
             || val_len > MAX_HEADER_VALUE_LEN
             || off + name_len + val_len > b.len()
         {

@@ -14,7 +14,7 @@ use rail_verify::sha256::sha256;
 use rail_verify::sha512::sha512;
 
 fn unhex(s: &str) -> Vec<u8> {
-    assert!(s.len() % 2 == 0, "odd hex length");
+    assert!(s.len().is_multiple_of(2), "odd hex length");
     let mut out = Vec::with_capacity(s.len() / 2);
     let b = s.as_bytes();
     for i in (0..b.len()).step_by(2) {

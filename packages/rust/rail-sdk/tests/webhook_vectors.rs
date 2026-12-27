@@ -25,7 +25,7 @@ fn s<'a>(v: &'a JsonValue, key: &str) -> &'a str {
 
 fn from_hex(h: &str) -> Vec<u8> {
     let b = h.as_bytes();
-    assert_eq!(b.len() % 2, 0);
+    assert!(b.len().is_multiple_of(2));
     let mut out = Vec::with_capacity(b.len() / 2);
     for pair in b.chunks(2) {
         let hi = (pair[0] as char).to_digit(16).unwrap() as u8;

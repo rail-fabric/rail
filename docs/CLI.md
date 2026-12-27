@@ -22,6 +22,7 @@ labels, and diagnostics cannot inject ANSI or terminal control sequences.
 ## 2. CLI reference
 
 ```text
+rail version
 rail init               [--dir D] [--force] [--json]
 rail policy compile     --file F [--out F] [--json]
 rail policy check       --file F [--json]

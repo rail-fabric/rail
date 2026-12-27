@@ -8,7 +8,7 @@
 
 set -euo pipefail
 
-VERSION="0.1.4"
+VERSION="0.2.0"
 INSTALL_DIR="${HOME:-/tmp}/.local/bin"
 BASE_URL=""
 RELEASE_DIR=""
@@ -19,7 +19,7 @@ usage() {
   cat <<'EOF'
 usage: install.sh [--version V] [--install-dir DIR] [--release-dir DIR] [--base-url URL]
 
-  --version V       release version without leading v (default: 0.1.4)
+  --version V       release version without leading v (default: 0.2.0)
   --install-dir DIR destination directory for the rail binary (default: ~/.local/bin)
   --release-dir DIR local directory containing rail binaries and SHA256SUMS.txt
   --base-url URL    https:// or file:// release base URL (default: GitHub release)

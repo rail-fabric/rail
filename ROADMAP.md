@@ -23,7 +23,8 @@ identifiers starting at `SPEC-021`:
 | `SPEC-026` | Phase 3B: sub-agent budget delegation and signed webhooks (`GATE-0032`). |
 | `SPEC-027` | Phase 4A: crash recovery, egress guard, bounded-cardinality telemetry, audit query (`GATE-0033`). |
 | `SPEC-028` | Phase 4B: Kubernetes/Helm/Kustomize/Envoy pack, cross-language conformance, `v0.2.0` readiness (`GATE-0034`). |
-| `SPEC-029+` | Next free identifiers for the transport, custody, and scale tracks below; each MUST be frozen in a new gate before implementation. |
+| `SPEC-029` | Final enterprise audit and `v0.2.0` release readiness (`GATE-0035`). |
+| `SPEC-030+` | Next free identifiers for the transport, custody, and scale tracks below; each MUST be frozen in a new gate before implementation. |
 
 ## 0A. Phase status (`GATE-0027`–`GATE-0034`)
 
@@ -35,7 +36,8 @@ identifiers starting at `SPEC-021`:
 - [x] `GATE-0032` — Phase 3B budget delegation and signed webhooks (`SPEC-026`).
 - [x] `GATE-0033` — Phase 4A crash recovery, egress guard, metrics, audit query (`SPEC-027`).
 - [x] `GATE-0034` — Phase 4B Kubernetes/Helm pack, conformance suite, `v0.2.0` candidate docs (`SPEC-028`).
-- [ ] `v0.2.0` release cut — requires explicit human approval, push/tag, hosted CI, and registry publication; `main` stays at `89021f0` (`0.1.4`).
+- [x] `GATE-0035` — Final enterprise audit and `v0.2.0` release readiness (`SPEC-029`): version alignment, governance/SKILL audit, static analysis, E2E lifecycle drill.
+- [ ] `v0.2.0` release cut — requires explicit human approval, push/tag, hosted CI (including Linux sandbox probe), and registry publication; `main` stays at `89021f0` (`0.1.4`).
 
 ## 1. Autonomy Track (`SPEC-023+`)
 

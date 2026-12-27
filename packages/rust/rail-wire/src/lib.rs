@@ -146,7 +146,7 @@ pub fn decode_wal_frame(
         return Err(WireError::Corrupt("frame length"));
     }
     let frame_len = u32_le(&header[12..16]) as usize;
-    if frame_len > WAL_MAX_FRAME || frame_len < WAL_FRAME_HEADER_SIZE + 1 + WAL_FRAME_TRAILER_SIZE {
+    if !(WAL_FRAME_HEADER_SIZE + 1 + WAL_FRAME_TRAILER_SIZE..=WAL_MAX_FRAME).contains(&frame_len) {
         return Err(WireError::Corrupt("frame length bounds"));
     }
     if u16::from_le_bytes([header[10], header[11]]) != 0 {

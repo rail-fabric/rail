@@ -483,7 +483,7 @@ fn decode_b64(s: &str, url_safe: bool) -> Result<Vec<u8>, SdkError> {
     for &c in bytes {
         if c == b'=' {
             pad += 1;
-            if pad > 2 || bytes.len() % 4 != 0 {
+            if pad > 2 || !bytes.len().is_multiple_of(4) {
                 return Err(err("RECEIPT_MALFORMED", "base64 padding"));
             }
             continue;
@@ -523,7 +523,7 @@ fn decode_b64(s: &str, url_safe: bool) -> Result<Vec<u8>, SdkError> {
 /// Decodes a Rail-Clearing-Receipt header (unpadded base64url).
 pub fn parse_clearing_receipt_header(v: &str) -> Result<Vec<u8>, SdkError> {
     let v = v.trim();
-    if v.is_empty() || v.len() > (CLEARING_RECEIPT_MAX_BYTES * 4 + 2) / 3 {
+    if v.is_empty() || v.len() > (CLEARING_RECEIPT_MAX_BYTES * 4).div_ceil(3) {
         return Err(err("RECEIPT_MALFORMED", "clearing receipt header length"));
     }
     if !v

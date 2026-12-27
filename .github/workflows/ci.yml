@@ -69,6 +69,10 @@ jobs:
         run: |
           set -euo pipefail
           bash tools/blackbox/gateway_seal.sh
+      - name: Enterprise v0.2.0 lifecycle drill
+        run: |
+          set -euo pipefail
+          bash tools/blackbox/e2e_v020_drill.sh
       - name: Rust format and tests
         run: |
           set -euo pipefail
@@ -83,7 +87,7 @@ jobs:
       - name: Python adapter tests
         run: |
           set -euo pipefail
-          (cd packages/python && python3 -m unittest -v test_rail_agent)
+          (cd packages/python && python3 -m unittest -v test_conformance_vectors test_rail_agent)
       - name: Verify contributor terms
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:

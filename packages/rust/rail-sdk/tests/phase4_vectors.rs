@@ -34,7 +34,7 @@ fn s<'a>(v: &'a JsonValue, key: &str) -> &'a str {
     }
 }
 
-fn u<'a>(v: &'a JsonValue, key: &str) -> u64 {
+fn u(v: &JsonValue, key: &str) -> u64 {
     match get(v, key) {
         JsonValue::UInt(x) => *x,
         JsonValue::Int(x) => *x as u64,
@@ -86,21 +86,21 @@ fn check_guard(rule: &JsonValue, content_type: &str, body: &str, canaries: &[Str
             return Some("max_request_bytes");
         }
     }
-    if let Some(JsonValue::Str(list)) = get_opt(rule, "allowed_content_types") {
-        if !list.is_empty() {
-            let ct = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-            let allowed: Vec<String> = list.split(',').map(|x| x.trim().to_ascii_lowercase()).collect();
-            if ct.is_empty() || !allowed.contains(&ct) {
-                return Some("allowed_content_types");
-            }
+    if let Some(JsonValue::Str(list)) = get_opt(rule, "allowed_content_types")
+        && !list.is_empty()
+    {
+        let ct = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        let allowed: Vec<String> = list.split(',').map(|x| x.trim().to_ascii_lowercase()).collect();
+        if ct.is_empty() || !allowed.contains(&ct) {
+            return Some("allowed_content_types");
         }
     }
-    if let Some(JsonValue::Str(pats)) = get_opt(rule, "deny_body_patterns") {
-        if !pats.is_empty() {
-            for p in pats.split('\n') {
-                if !p.is_empty() && body.contains(p) {
-                    return Some("deny_body_patterns");
-                }
+    if let Some(JsonValue::Str(pats)) = get_opt(rule, "deny_body_patterns")
+        && !pats.is_empty()
+    {
+        for p in pats.split('\n') {
+            if !p.is_empty() && body.contains(p) {
+                return Some("deny_body_patterns");
             }
         }
     }
@@ -152,10 +152,10 @@ fn phase4_egress_guard_and_scrub_golden_vectors() {
             _ => panic!("blocked not bool"),
         };
         assert_eq!(got.is_some(), blocked, "{name}");
-        if blocked {
-            if let Some(JsonValue::Str(detail)) = get_opt(expect, "detail") {
-                assert_eq!(got.unwrap(), detail.as_str(), "{name}");
-            }
+        if blocked
+            && let Some(JsonValue::Str(detail)) = get_opt(expect, "detail")
+        {
+            assert_eq!(got.unwrap(), detail.as_str(), "{name}");
         }
     }
     for tc in arr(&v, "scrub") {
@@ -163,10 +163,10 @@ fn phase4_egress_guard_and_scrub_golden_vectors() {
         let mut out = s(tc, "input").to_string();
         if let JsonValue::Array(values) = get(tc, "values") {
             for val in values {
-                if let JsonValue::Str(x) = val {
-                    if !x.is_empty() {
-                        out = out.replace(x.as_str(), "[REDACTED]");
-                    }
+                if let JsonValue::Str(x) = val
+                    && !x.is_empty()
+                {
+                    out = out.replace(x.as_str(), "[REDACTED]");
                 }
             }
         }

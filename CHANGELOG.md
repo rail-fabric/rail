@@ -3,12 +3,14 @@
 
 # Changelog
 
-## v0.2.0 (candidate) — GATE-0034
+## [0.2.0] — 2026-12-27 — GATE-0035
 
-Release candidate on `feat/frontier-2027-v2` covering everything after
-`v0.1.4` (`GATE-0026`, commit `89021f0`); `main` remains at `v0.1.4`
-(`89021f0`) until a human-approved release is performed. No package registry
-publication, tag, push, or hosted CI run is performed by the gate work.
+`v0.2.0` final enterprise audit and release-readiness gate (`SPEC-029`,
+`GATE-0035`) covering everything after `v0.1.4` (`GATE-0026`, commit
+`89021f0`). All manifests and code constants are aligned to `0.2.0`. `main`
+remains at `v0.1.4` (`89021f0`) until a human-approved release is performed;
+no package registry publication, tag, push, or hosted CI run is performed by
+the gate work.
 
 ### Added
 
@@ -66,3 +68,17 @@ publication, tag, push, or hosted CI run is performed by the gate work.
   required).
 - Rust live HTTPS receipt-pointer fetch remains `BLOCKED` (zero-dependency
   no-TLS design; caller-supplied resolved receipt is verified).
+
+### Release-readiness audit (`SPEC-029`, `GATE-0035`)
+
+- Canonical `0.2.0` version alignment across Go (`rail version`), Rust crates
+  and lockfiles, Node packages, Python `pyproject.toml`, Helm chart, workflows,
+  installer, and documentation.
+- Governance docs (`SECURITY.md` 0.2.x support and cryptographic disclosure,
+  `CONTRIBUTING.md` SPDX/boundary/conformance rules) and canonical `SKILL.md`
+  audited against the compiled CLI.
+- Static analysis and supply-chain sweep: `gofmt`, `go vet`, `cargo clippy
+  --all-targets -- -D warnings`, Node/Python tests, workflow/deploy YAML
+  validation, SPDX/license boundary check.
+- Automated enterprise lifecycle drill (`tools/blackbox/e2e_v020_drill.sh` /
+  `.ps1`) covering all 11 stages from `rail init` through crash recovery.

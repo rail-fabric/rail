@@ -196,13 +196,13 @@ pub fn verify_trust_bundle(
     let log_hex = as_str(obj(&root, "log_public_key").unwrap_or(&JsonValue::Null))
         .ok_or_else(|| err("INVALID_ARGUMENT", "trust bundle log key"))?;
     let log_public_key = fixed32(log_hex, "trust bundle log key")?;
-    if let Some(pin) = pinned_ed {
-        if pin != &log_public_key {
-            return Err(err(
-                "RECEIPT_SIGNATURE_INVALID",
-                "trust bundle log key mismatch",
-            ));
-        }
+    if let Some(pin) = pinned_ed
+        && pin != &log_public_key
+    {
+        return Err(err(
+            "RECEIPT_SIGNATURE_INVALID",
+            "trust bundle log key mismatch",
+        ));
     }
     let sig_hex = as_str(obj(&root, "signature").unwrap_or(&JsonValue::Null))
         .ok_or_else(|| err("RECEIPT_SIGNATURE_INVALID", "trust bundle signature"))?;
@@ -229,13 +229,13 @@ pub fn verify_trust_bundle(
         Some(h) if !h.is_empty() => {
             let pk = hex_decode(h, 1952)
                 .map_err(|_| err("INVALID_ARGUMENT", "trust bundle mldsa key"))?;
-            if let Some(pin) = pinned_mldsa {
-                if pin != pk.as_slice() {
-                    return Err(err(
-                        "RECEIPT_SIGNATURE_INVALID",
-                        "trust bundle mldsa key mismatch",
-                    ));
-                }
+            if let Some(pin) = pinned_mldsa
+                && pin != pk.as_slice()
+            {
+                return Err(err(
+                    "RECEIPT_SIGNATURE_INVALID",
+                    "trust bundle mldsa key mismatch",
+                ));
             }
             let sig_hex = obj(&root, "mldsa65_signature")
                 .and_then(as_str)

@@ -5,7 +5,7 @@
 
 This document covers the Kubernetes/Helm pack, Kustomize base, Envoy
 integration template, operational probes, metrics, crash recovery, and audit
-queries shipped for the `v0.2.0` candidate. All manifests are examples that
+queries shipped for `v0.2.0` (`GATE-0035`). All manifests are examples that
 must be reviewed against your cluster's admission, network, and secret
 policies before production use.
 

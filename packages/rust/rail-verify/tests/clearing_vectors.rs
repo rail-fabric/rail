@@ -21,7 +21,7 @@ const BINDING_DIGEST: &str = "1b374f63946dc091b1dd4ce901df22731b9bc232ad712d5603
 const HEADERS_DIGEST: &str = "256d52c7d0046e632a0a67f571dee925bd122cea73a638a585f9c2a030e099ee";
 
 fn unhex(s: &str) -> Vec<u8> {
-    assert!(s.len() % 2 == 0);
+    assert!(s.len().is_multiple_of(2));
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len() / 2);
     for i in (0..b.len()).step_by(2) {

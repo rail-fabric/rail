@@ -34,32 +34,57 @@
 3. **Gate trailers:** non-bootstrap commits need `Rail-Change` and `Rail-Gate`
    trailers matching `specs/gates/LEDGER.md`. Run `rail-gate verify-staged`
    before committing and `rail-gate verify` after.
+4. **Signed commits:** maintainers use SSH-signed commits
+   (`git commit -S -s`). Never commit unsigned.
 
-## License headers
+## License headers and open-core boundary
 
-Source and configuration files require the two-line SPDX header from
-`specs/SPEC-004.md` section 3.3:
+Source and configuration files require the exact two-line SPDX header from
+`specs/SPEC-004.md` section 3.3 (checked by `rail-release-check license`):
 
 - `core/**`: `AGPL-3.0-only`
-- everything else in the matrix: `Apache-2.0`
+- everything else in the matrix (`cmd/**`, `tools/**`, `packages/**`,
+  `scripts/**`, `deploy/**`): `Apache-2.0`
+
+**Apache-2.0 vs AGPL-3.0-only import boundary:** `Apache-2.0` components
+(`packages/**`, `tools/**`, SDKs, wire codecs, specs) MUST NOT import, depend
+on, link, or copy `AGPL-3.0-only` core code. `cmd/rail` is the combined
+binary and may import `rail/core` because the binary is distributed under
+`AGPL-3.0-only`. Any cross-boundary change that would require an Apache
+component to depend on AGPL code is rejected; keep shared wire logic in the
+frozen specs and permissive SDK modules.
 
 Do not modify canonical license texts, frozen specs, or the gate ledger except
-through a new gate and explicit amendment.
+through a new gate and explicit amendment. Every new `.go`, `.rs`, `.js`,
+`.ts`, `.py`, `.sh`, `.yml`, or `.yaml` file needs the SPDX header on its
+first two lines (after any shebang).
 
-## Local checks
+## Local checks and conformance tests
 
 ```sh
-(cd core && gofmt -l . && go vet ./... && go test ./...)
-(cd tools/rail-gate && go test ./...)
-(cd tools/release-check && go test ./... && go run . license --repo ../.. && go run . workflows --repo ../.. && go run . ruleset --repo ../..)
-(cd packages/rust/rail-wire && cargo test --locked && cargo publish --dry-run --locked)
-(cd packages/npm/rail-wire && npm test && npm pack --dry-run)
-```
+# Go static checks and race tests
+for mod in core cmd/rail tools/rail-gate tools/release-check; do
+  (cd "$mod" && test -z "$(gofmt -l .)" && go vet ./... && go test -race ./... -count=1)
+done
 
-Differential performance: run `rail-bench decision` for the base and your
-change with identical flags and compare with
-`rail-release-check benchdiff --baseline <files> --candidate <files>`.
-Allocation increases and latency or throughput regressions fail the gate.
+# Rust, Node.js, Python, and cross-language golden vectors
+(cd packages/rust/rail-wire && cargo test --locked && cargo clippy --all-targets -- -D warnings)
+(cd packages/rust/rail-verify && cargo test --locked && cargo clippy --all-targets -- -D warnings)
+(cd packages/rust/rail-sdk && cargo test --locked && cargo clippy --all-targets -- -D warnings)
+(cd packages/npm/rail-wire && npm test)
+(cd packages/npm/sdk && npm test)
+(cd packages/python && python -m pytest -q && python -m unittest test_conformance_vectors test_rail_agent)
+
+# Unified conformance suite over specs/vectors/phase1..phase4.json
+bash scripts/conformance.sh          # Linux/macOS/Git Bash
+scripts/conformance.ps1              # Windows PowerShell
+
+# License/SPDX boundary, workflow hardening, ruleset, package dry-runs
+(cd tools/release-check && go run . license --repo ../.. && go run . workflows --repo ../.. && go run . ruleset --repo ../.. && go run . package --repo ../..)
+
+# Enterprise end-to-end lifecycle drill
+bash tools/blackbox/e2e_v020_drill.sh
+```
 
 ## Pull requests
 
