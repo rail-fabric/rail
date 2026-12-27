@@ -131,6 +131,12 @@ All modules cross-compile with `CGO_ENABLED=0` for six targets. `rail platforms
 | `windows/amd64` | `VirtualAlloc` + `VirtualLock` | substrate policy | unavailable without verifiable external isolation | enforced | build `PROVEN`; runtime `MEASURED` on Windows 11 |
 | `windows/arm64` | `VirtualAlloc` + `VirtualLock` | substrate policy | unavailable without verifiable external isolation | enforced | build `PROVEN`; runtime `UNVERIFIED` |
 
+Linux `rail exec --sandbox` adds a turnkey kernel sandbox substrate
+(`linux-sandbox`): user/mount/PID/net namespaces, `pivot_root` to a fresh root
+without the workspace, a namespace-local `/proc`, and a seccomp filter denying
+`ptrace`, `process_vm_readv`/`writev`, and non-`AF_UNIX` or raw sockets. It is
+probed on Linux and fails closed on non-Linux targets.
+
 Substrates: `unix-socket-custodian` is available on every target;
 `virtio-vsock-custodian`, `linux-namespace-workload`, and `linux-ebpf-egress`
 are available on `linux/*` only (probed at runtime; refuse to start when

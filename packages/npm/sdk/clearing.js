@@ -5,6 +5,10 @@
 // Node.js. Works with Express/Fastify/Hono-style (req, res, next) handlers and
 // with Fetch API handlers via withRailClearing.
 
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { SdkError, verifyTrustBundle, verifyClearingRequestDigestHeaders } from './index.js';
 
 export class RailClearingError extends Error {
@@ -115,7 +119,7 @@ export function createReplayGuard({ windowMs = 300000, maxEntries = 8192, now = 
   };
 }
 
-export function verifyClearingRequest({ method, host, path = '/', headers, body, trust, requireHybrid = false, allowClassicalDowngrade = false, requireHardware = false, requireEscrow = false, pinnedLogPublicKey = null, pinnedMldsaPublicKey = null, nowMs, now, replayWindowMs = RECEIPT_TTL_MS }) {
+export function verifyClearingRequest({ method, host, path = '/', headers, body, bodyDigest, bodyLen, trust, requireHybrid = false, allowClassicalDowngrade = false, requireHardware = false, requireEscrow = false, pinnedLogPublicKey = null, pinnedMldsaPublicKey = null, nowMs, now, replayWindowMs = RECEIPT_TTL_MS }) {
   const keys = normalizeTrust(trust, pinnedLogPublicKey, pinnedMldsaPublicKey);
   const receiptHeader = headerValue(headers, 'rail-clearing-receipt');
   const digestHeader = headerValue(headers, 'content-digest');
@@ -124,7 +128,7 @@ export function verifyClearingRequest({ method, host, path = '/', headers, body,
   }
   try {
     const verified = verifyClearingRequestDigestHeaders(receiptHeader, digestHeader, {
-      method, host, path, headers, body, trust: keys,
+      method, host, path, headers, body, bodyDigest, bodyLen, trust: keys,
       requireHybrid, allowClassicalDowngrade, requireHardware, requireEscrow,
     });
     const t = nowMs !== undefined ? nowMs : (typeof now === 'function' ? now() : Date.now());
@@ -209,6 +213,136 @@ function bufferRequestStream(req, maxBodyBytes) {
   });
 }
 
+// streamContentDigest hashes a readable stream with SHA-256 in O(1) memory.
+export function streamContentDigest(readable, { maxBytes = 16 * 1024 * 1024 } = {}) {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256');
+    let total = 0;
+    let settled = false;
+    const cleanup = () => {
+      if (typeof readable.off === 'function') {
+        readable.off('data', onData);
+        readable.off('end', onEnd);
+        readable.off('aborted', onAborted);
+        readable.off('error', onError);
+      }
+    };
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn(value);
+    };
+    const onData = (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        if (typeof readable.pause === 'function') readable.pause();
+        finish(reject, new RailClearingError('RESOURCE_EXHAUSTED', 'body too large', 413));
+        return;
+      }
+      hash.update(buf);
+    };
+    const onEnd = () => finish(resolve, { digest: hash.digest(), length: BigInt(total) });
+    const onAborted = () => {
+      const err = new RailClearingError('CLEARING_DENIED', 'raw request body required', 400);
+      err.aborted = true;
+      finish(reject, err);
+    };
+    const onError = () => {
+      const err = new RailClearingError('CLEARING_DENIED', 'raw request body required', 400);
+      err.aborted = true;
+      finish(reject, err);
+    };
+    readable.on('data', onData);
+    readable.on('end', onEnd);
+    readable.on('aborted', onAborted);
+    readable.on('error', onError);
+    if (typeof readable.resume === 'function') readable.resume();
+  });
+}
+
+// spoolRequestStream streams a request body to a temporary file while hashing
+// it with SHA-256, keeping memory bounded for multi-megabyte payloads.
+function spoolRequestStream(req, maxBodyBytes) {
+  return new Promise((resolve, reject) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rail-clearing-'));
+    const filePath = path.join(dir, 'body.bin');
+    const ws = fs.createWriteStream(filePath, { flags: 'wx', mode: 0o600 });
+    const hash = createHash('sha256');
+    let total = 0;
+    let settled = false;
+    const cleanup = () => {
+      if (typeof req.off === 'function') {
+        req.off('data', onData);
+        req.off('end', onEnd);
+        req.off('aborted', onAborted);
+        req.off('error', onError);
+      }
+      if (typeof ws.removeListener === 'function') {
+        ws.removeListener('finish', onFinish);
+        ws.removeListener('error', onWsError);
+        ws.removeListener('drain', onDrain);
+      }
+    };
+    const removeFile = () => {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+    };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try { ws.destroy(); } catch { /* ignore */ }
+      removeFile();
+      reject(err);
+    };
+    const onWsError = () => fail(new RailClearingError('CLEARING_DENIED', 'request body spool failed', 400));
+    const onFinish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ path: filePath, dir, digest: hash.digest(), length: BigInt(total) });
+    };
+    const onDrain = () => { if (typeof req.resume === 'function') req.resume(); };
+    const onData = (chunk) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBodyBytes) {
+        if (typeof req.pause === 'function') req.pause();
+        fail(new RailClearingError('RESOURCE_EXHAUSTED', 'body too large', 413));
+        return;
+      }
+      hash.update(buf);
+      if (!ws.write(buf) && typeof req.pause === 'function') {
+        req.pause();
+        ws.once('drain', onDrain);
+      }
+    };
+    const onEnd = () => {
+      if (settled) return;
+      ws.end();
+    };
+    const onAborted = () => {
+      const err = new RailClearingError('CLEARING_DENIED', 'raw request body required', 400);
+      err.aborted = true;
+      fail(err);
+    };
+    const onError = () => {
+      const err = new RailClearingError('CLEARING_DENIED', 'raw request body required', 400);
+      err.aborted = true;
+      fail(err);
+    };
+    ws.on('finish', onFinish);
+    ws.on('error', onWsError);
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('aborted', onAborted);
+    req.on('error', onError);
+    if (typeof req.resume === 'function') req.resume();
+  });
+}
+
 export function createClearingMiddleware(options = {}) {
   if (!options || !options.trust) throw new RailClearingError('INVALID_ARGUMENT', 'trust is required', 500);
   const trust = normalizeTrust(options.trust, options.pinnedLogPublicKey, options.pinnedMldsaPublicKey);
@@ -225,22 +359,33 @@ export function createClearingMiddleware(options = {}) {
       const headers = req.headers || {};
       const host = headerValue(headers, 'host') || '';
       let body;
+      let streamed = null;
       if (typeof options.getBody === 'function') body = await options.getBody(req);
       else if (Buffer.isBuffer(req.rawBody) || typeof req.rawBody === 'string') body = req.rawBody;
       else if (isReadableRequest(req)) {
         if (req.readableEnded || req.destroyed || req.aborted) {
           throw new RailClearingError('CLEARING_DENIED', 'raw request body required', 400);
         }
-        body = await bufferRequestStream(req, maxBodyBytes);
-        req.rawBody = body;
+        streamed = await spoolRequestStream(req, maxBodyBytes);
+        req.railBodyFile = streamed.path;
+        const cleanup = () => { try { fs.rmSync(streamed.dir, { recursive: true, force: true }); } catch { /* best effort */ } };
+        if (res && typeof res.once === 'function') {
+          res.once('finish', cleanup);
+          res.once('close', cleanup);
+        } else {
+          cleanup();
+        }
       } else if (Buffer.isBuffer(req.body) || typeof req.body === 'string') body = req.body;
       else if (req.body === undefined) body = Buffer.alloc(0);
       else throw new RailClearingError('CLEARING_DENIED', 'raw request body required', 400);
-      if (Buffer.byteLength(body) > maxBodyBytes) throw new RailClearingError('RESOURCE_EXHAUSTED', 'body too large', 413);
+      if (!streamed && Buffer.byteLength(body) > maxBodyBytes) throw new RailClearingError('RESOURCE_EXHAUSTED', 'body too large', 413);
       const nowFn = typeof options.now === 'function' ? options.now : Date.now;
       const windowMs = options.replayWindowMs === 0 || options.replayWindowMs === undefined ? RECEIPT_TTL_MS : options.replayWindowMs;
       const result = verifyClearingRequest({
-        method, host, path, headers, body, trust,
+        method, host, path, headers, body,
+        bodyDigest: streamed ? streamed.digest : undefined,
+        bodyLen: streamed ? streamed.length : undefined,
+        trust,
         requireHybrid: Boolean(options.requireHybrid),
         allowClassicalDowngrade: Boolean(options.allowClassicalDowngrade),
         requireHardware: Boolean(options.requireHardware),

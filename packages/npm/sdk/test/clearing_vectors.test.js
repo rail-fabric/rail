@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import { Readable } from 'node:stream';
+import { createHash } from 'node:crypto';
 import {
   SdkError,
   verifyClearingReceipt,
@@ -26,6 +27,7 @@ import {
   createReplayGuard,
   verifyClearingRequest,
   withRailClearing,
+  streamContentDigest,
 } from '../clearing.js';
 
 const hex = (s) => Buffer.from(s, 'hex');
@@ -358,4 +360,32 @@ test('bare node:http middleware rejects consumed streams and ignores aborted soc
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(abortedNext, 0);
   await new Promise((r) => server.close(r));
+});
+
+
+test('streaming Content-Digest hashes multi-megabyte payloads in O(1) memory and tamper fails 403', async () => {
+  const chunk = Buffer.alloc(64 * 1024, 0x5a);
+  const chunks = 90;
+  const expected = createHash('sha256');
+  for (let i = 0; i < chunks; i++) expected.update(chunk);
+  const readable = Readable.from(Array.from({ length: chunks }, () => chunk));
+  const got = await streamContentDigest(readable, { maxBytes: 16 * 1024 * 1024 });
+  assert.equal(got.length, BigInt(chunks * chunk.length));
+  assert.equal(got.digest.toString('hex'), expected.digest('hex'));
+  const over = Readable.from([chunk, chunk]);
+  await assert.rejects(
+    () => streamContentDigest(over, { maxBytes: chunk.length + 1 }),
+    (e) => e instanceof RailClearingError && e.code === 'RESOURCE_EXHAUSTED' && e.status === 413,
+  );
+  const trust = verifyTrustBundle(TRUST_BUNDLE);
+  const mw = createClearingMiddleware({ trust, replayWindowMs: 300000, now: () => VECTOR_NOW });
+  const tampered = Buffer.from(BODY);
+  tampered[tampered.length - 1] ^= 0x01;
+  const req = { method: 'POST', url: '/v1/echo?x=1', headers: headersFor(HYBRID_RECEIPT_HEADER), rawBody: tampered };
+  const res = { statusCode: 0, body: null, status(c) { this.statusCode = c; return this; }, json(v) { this.body = v; return this; } };
+  let nextCalls = 0;
+  await mw(req, res, () => { nextCalls += 1; });
+  assert.equal(nextCalls, 0);
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.body.error, 'CONTENT_DIGEST_INVALID');
 });

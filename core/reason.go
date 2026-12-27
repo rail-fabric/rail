@@ -254,6 +254,7 @@ const (
 	ErrAuthorityStateCorrupt = "AUTHORITY_STATE_CORRUPT"
 	ErrAuthorityStateIO      = "AUTHORITY_STATE_IO_ERROR"
 	ErrAmountInvalid         = "AMOUNT_INVALID"
+	ErrContentDigestInvalid  = "CONTENT_DIGEST_INVALID"
 	ErrSpendLimitExceeded    = "SPEND_LIMIT_EXCEEDED"
 	ErrRateLimitExceeded     = "RATE_LIMIT_EXCEEDED"
 )

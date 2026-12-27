@@ -2669,7 +2669,7 @@ export function verifyTrustBundle(bundleRaw, pinnedEdPublicKey = null, pinnedMld
   };
 }
 
-export function verifyClearingRequestDigestHeaders(receiptHeader, contentDigestHeader, { method, host, path, headers, body, trust, requireHybrid = false, allowClassicalDowngrade = false, requireHardware = false, requireEscrow = false }) {
+export function verifyClearingRequestDigestHeaders(receiptHeader, contentDigestHeader, { method, host, path, headers, body, bodyDigest, bodyLen, trust, requireHybrid = false, allowClassicalDowngrade = false, requireHardware = false, requireEscrow = false }) {
   if (!trust || !trust.logPublicKey) throw err('INVALID_ARGUMENT', 'trust keys required');
   const receiptText = String(receiptHeader ?? '').trim();
   if (!receiptText || !/^[A-Za-z0-9_-]+$/.test(receiptText)) throw err('RECEIPT_UNAVAILABLE', 'clearing receipt header missing');
@@ -2678,13 +2678,17 @@ export function verifyClearingRequestDigestHeaders(receiptHeader, contentDigestH
   const needHybrid = Boolean(requireHybrid || (trust.mldsa65PublicKey && !allowClassicalDowngrade));
   const keySet = { ed25519: trust.logPublicKey, mldsa65: trust.mldsa65PublicKey || null };
   const { statement, receiptId, hybrid } = verifyClearingReceipt(receipt, keySet, { requireHybrid: needHybrid });
-  const bodyBuf = typeof body === 'string' ? Buffer.from(body, 'utf8') : body === null || body === undefined ? Buffer.alloc(0) : asBytes(body, 'body');
+  const hasStreamedDigest = bodyDigest !== undefined && bodyDigest !== null;
+  const bodyBuf = typeof body === 'string' ? Buffer.from(body, 'utf8') : body === null || body === undefined ? null : asBytes(body, 'body');
   if (statement.credentialHeader.toLowerCase() !== String(trust.credentialHeader || 'authorization').toLowerCase()) {
     throw err('CLEARING_DENIED', 'credential header mismatch');
   }
   const cd = parseContentDigest(contentDigestHeader);
-  const bodyDigest = sha256(bodyBuf);
-  if (!cd.equals(bodyDigest) || !statement.contentDigest.equals(bodyDigest) || statement.bodyLen !== BigInt(bodyBuf.length)) {
+  const computedDigest = hasStreamedDigest ? asBytes(bodyDigest, 'bodyDigest') : bodyBuf ? sha256(bodyBuf) : sha256(Buffer.alloc(0));
+  const computedLen = hasStreamedDigest
+    ? (typeof bodyLen === 'bigint' ? bodyLen : BigInt(bodyLen ?? 0))
+    : BigInt(bodyBuf ? bodyBuf.length : 0);
+  if (!cd.equals(computedDigest) || !statement.contentDigest.equals(computedDigest) || statement.bodyLen !== computedLen) {
     throw err('CONTENT_DIGEST_INVALID', 'content digest mismatch');
   }
   let hostName = String(host || '');
@@ -2705,7 +2709,7 @@ export function verifyClearingRequestDigestHeaders(receiptHeader, contentDigestH
   }
   const hd = canonicalClearingHeadersDigest(headers, statement.credentialHeader);
   if (!hd.equals(statement.headersDigest)) throw err('CLEARING_DENIED', 'headers mismatch');
-  const binding = canonicalRequestBindingDigest(statement.method, statement.scheme, statement.host, statement.port, statement.path, hd, bodyDigest, statement.bodyLen);
+  const binding = canonicalRequestBindingDigest(statement.method, statement.scheme, statement.host, statement.port, statement.path, hd, computedDigest, statement.bodyLen);
   if (!binding.equals(statement.requestBindingDigest)) throw err('CLEARING_DENIED', 'request binding mismatch');
   if (trust.policyHash && trust.policyHash.length === 32 && !trust.policyHash.equals(statement.policyHash)) {
     throw err('POLICY_HASH_MISMATCH', 'clearing policy hash mismatch');
@@ -2721,5 +2725,5 @@ export function verifyClearingRequestDigestHeaders(receiptHeader, contentDigestH
     }
   }
   if (requireEscrow && statement.escrowApprovalDigest.every((b) => b === 0)) throw err('ESCROW_REQUIRED', 'escrow approval required');
-  return { statement, receiptId, hybrid, bindingDigest: binding, bodyDigest };
+  return { statement, receiptId, hybrid, bindingDigest: binding, bodyDigest: computedDigest };
 }

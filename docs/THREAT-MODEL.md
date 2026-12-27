@@ -60,7 +60,7 @@ substrate silently weakens I1–I4.
 
 | Attacker | Capability | Mitigation / status |
 |----------|-----------|---------------------|
-| Hostile workload `root` | Arbitrary code inside the workload sandbox | I1 requires verifiable external isolation; without it a same-UID child can read workspace files and run `rail approve`. `--require-i1` refuses with exit `3`. |
+| Hostile workload `root` | Arbitrary code inside the workload sandbox | I1 requires verifiable external isolation; without it a same-UID child can read workspace files and run `rail approve`. `--require-i1` refuses with exit `3`. On Linux, `rail exec --sandbox` provides a probed user/mount/PID/net namespace + pivot_root + seccomp boundary (blocks ptrace, process_vm_readv, and raw/internet sockets) and satisfies `--require-i1`; on Windows/macOS it fails closed. |
 | Same-UID OS child (no external isolation) | Read `rail.secret`, parent environment, delete `.rail` state, run `rail approve` | **Not mitigated without external isolation.** Prominent warning in README and docs; `rail selftest --require-i1` refuses. |
 | Prompt-injected / confused-deputy agent | Issue authorized-looking tool calls to exfiltrate or mutate | Capability-bound destinations, deterministic policy, amount/spend/escrow/rate limits, receipt binding, reserved header stripping |
 | Lying network / MITM | Redirect, DNS rebinding, TLS downgrade | Resolve-once public-IP pinning, no redirects, TLS 1.3 verification, explicit scoped CA trust (never disable verification) |

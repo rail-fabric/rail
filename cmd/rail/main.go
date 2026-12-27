@@ -60,6 +60,8 @@ func run(args []string) int {
 		return runProof(args[1:])
 	case "doctor":
 		return runDoctor(args[1:])
+	case "__sandbox-init":
+		return runSandboxInit(args[1:])
 	case "help", "-h", "--help":
 		usage()
 		return exitOK
@@ -80,7 +82,7 @@ func usage() {
   rail policy diff --old F --new F --cases F [--json]
   rail doctor [--workspace D] [--json]
   rail exec [--config F] [--workload-id HEX32] [--amount N] [--resource N] [--no-policy]
-            [--require-i1] [--external-isolation] [--namespace] [--json] -- CMD [ARGS...]
+            [--require-i1] [--external-isolation] [--namespace] [--sandbox] [--json] -- CMD [ARGS...]
   rail approve --workspace D [--escrow-id HEX32] [--json]
   rail verify receipt --receipt F --entry F --pub HEX [--alg 8|19] [--json|--pretty]
   rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX [--json|--pretty]

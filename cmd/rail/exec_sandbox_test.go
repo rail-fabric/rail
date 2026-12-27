@@ -1,0 +1,56 @@
+// SPDX-FileCopyrightText: 2026 Rail Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestExecSandboxFailsClosedOnNonLinux(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("linux runtime sandbox is exercised by tools/blackbox/gateway_seal.sh")
+	}
+	dir := t.TempDir()
+	if code, out, errOut := captureRun(t, "init", "--dir", dir, "--json"); code != exitOK {
+		t.Fatalf("init failed: %d %s %s", code, out, errOut)
+	}
+	marker := filepath.Join(dir, "child-ran.marker")
+	code, stdout, stderr := captureRun(t, "exec", "--config", filepath.Join(dir, "rail.workspace.json"), "--sandbox", "--require-i1", "--", "sh", "-c", "echo ran > "+marker)
+	if code != exitUnsupported {
+		t.Fatalf("sandbox on %s exit %d, want %d: stdout=%s stderr=%s", runtime.GOOS, code, exitUnsupported, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "UNSUPPORTED_SUBSTRATE") {
+		t.Fatalf("missing UNSUPPORTED_SUBSTRATE: %s", stderr)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("child executed despite unsupported sandbox")
+	}
+	// Workspace config sandbox=true must fail closed identically.
+	cfgPath := filepath.Join(dir, "rail.workspace.json")
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg["sandbox"] = true
+	patched, _ := json.MarshalIndent(cfg, "", "  ")
+	if err := os.WriteFile(cfgPath, patched, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr = captureRun(t, "exec", "--config", cfgPath, "--require-i1", "--", "sh", "-c", "echo ran > "+marker)
+	if code != exitUnsupported || !strings.Contains(stderr, "UNSUPPORTED_SUBSTRATE") {
+		t.Fatalf("config sandbox=true exit %d stderr=%s, want %d", code, stderr, exitUnsupported)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("child executed with config sandbox=true on unsupported host")
+	}
+}

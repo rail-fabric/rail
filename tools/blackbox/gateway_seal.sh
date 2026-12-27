@@ -526,6 +526,26 @@ else
   FAILED=1
 fi
 
+# 11. Linux namespace + seccomp I1 sandbox probe (Linux CI only).
+if [ "$(uname -s)" = "Linux" ]; then
+  "$RAIL" init --dir "$WORK/ws-sandbox" --json >/dev/null
+  printf 'rail-sandbox-secret-sentinel-0123456789\n' > "$WORK/ws-sandbox/rail.secret"
+  chmod 600 "$WORK/ws-sandbox/rail.secret"
+  set +e
+  SANDBOX_OUT="$("$RAIL" exec --config "$WORK/ws-sandbox/rail.workspace.json" --sandbox --require-i1 -- /bin/sh -c 'set -eu; test ! -e /workspace/rail.secret; test ! -e /workspace/.rail; test ! -e rail.secret; test ! -e .rail; if grep -aq rail-sandbox-secret-sentinel /proc/*/environ 2>/dev/null; then exit 9; fi; grep -q "^Seccomp:[[:space:]]*2" /proc/self/status; echo SANDBOX_CHILD_OK' 2>"$WORK/sandbox.err")"
+  SANDBOX_CODE=$?
+  set -e
+  if [ "$SANDBOX_CODE" = "0" ] && [ "$SANDBOX_OUT" = "SANDBOX_CHILD_OK" ]; then
+    echo "PROBE linux_sandbox_isolation PASS expected=0/SANDBOX_CHILD_OK actual=$SANDBOX_CODE/$SANDBOX_OUT"
+  else
+    echo "PROBE linux_sandbox_isolation FAIL expected=0/SANDBOX_CHILD_OK actual=$SANDBOX_CODE/$SANDBOX_OUT"
+    cat "$WORK/sandbox.err" >&2 || true
+    FAILED=1
+  fi
+else
+  echo "PROBE linux_sandbox_isolation SKIP non-linux host"
+fi
+
 if [ "$FAILED" -ne 0 ]; then
   exit 1
 fi

@@ -121,6 +121,9 @@ func ByName(name string, externalIsolation bool) (Adapter, *core.Error) {
 // unverified rather than i1_enforced. Future TEE providers can extend this
 // function with attestation-backed checks.
 func ExternalIsolationEvidence(name string) (bool, string) {
+	if name == "linux-sandbox" || name == "linux-namespace-sandbox" {
+		return SandboxEvidence(context.Background())
+	}
 	return false, "no verifiable hardware or sandbox isolation evidence for substrate " + name
 }
 

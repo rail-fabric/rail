@@ -89,6 +89,7 @@ func runExec(args []string) int {
 	requireI1 := fs.Bool("require-i1", false, "require I1 boundary and external isolation")
 	external := fs.Bool("external-isolation", false, "declare external isolation boundary")
 	namespace := fs.Bool("namespace", false, "run child in Linux user/net/mount namespaces")
+	sandbox := fs.Bool("sandbox", false, "run child in Linux user/mount/PID/net namespace + seccomp sandbox")
 	jsonOut := fs.Bool("json", false, "emit startup JSON (stderr diagnostics only)")
 	if ok, code := parse(fs, args); !ok {
 		return code
@@ -137,11 +138,24 @@ func runExec(args []string) int {
 	// Honest I1 substrate check: a bare --external-isolation flag is a
 	// self-declaration without verifiable hardware or sandbox evidence, so
 	// --require-i1 refuses before any durable launch authorization is written.
-	verifiedIsolation := false
-	if *external {
-		verifiedIsolation, _ = hostiso.ExternalIsolationEvidence("unix-socket-custodian")
+	// The Linux namespace+seccomp sandbox is probed and fails closed on
+	// non-Linux targets before any receipt is written.
+	effectiveSandbox := *sandbox || cfg.Sandbox
+	sandboxVerified := false
+	if effectiveSandbox {
+		if serr := sandboxPreflight(); serr != nil {
+			fmt.Fprintln(os.Stderr, serr.Code+": "+sanitizeTerminal(serr.Detail))
+			return exitUnsupported
+		}
+		sandboxVerified, _ = hostiso.SandboxEvidence(context.Background())
 	}
-	if *requireI1 && *external && !verifiedIsolation {
+	verifiedIsolation := sandboxVerified
+	if *external {
+		if ev, _ := hostiso.ExternalIsolationEvidence("unix-socket-custodian"); ev {
+			verifiedIsolation = true
+		}
+	}
+	if *requireI1 && *external && !effectiveSandbox && !verifiedIsolation {
 		fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": external isolation is self-declared without verifiable substrate evidence")
 		return exitUnsupported
 	}
@@ -216,7 +230,7 @@ func runExec(args []string) int {
 						fmt.Fprintln(os.Stderr, berr.Code+": "+sanitizeTerminal(berr.Detail))
 						return exitVerify
 					}
-					if werr := writePendingEscrow(baseDir, cfg, p, idem, env, wlHex, resourceID, amount, 0, childArgs, *namespace); werr != nil {
+					if werr := writePendingEscrow(baseDir, cfg, p, idem, env, wlHex, resourceID, amount, 0, childArgs, *namespace, effectiveSandbox); werr != nil {
 						fmt.Fprintln(os.Stderr, werr.Code+": "+sanitizeTerminal(werr.Detail))
 						return exitVerify
 					}
@@ -257,7 +271,7 @@ func runExec(args []string) int {
 			})
 			return exitVerify
 		case core.DecisionEscrow:
-			if werr := writePendingEscrow(baseDir, cfg, p, idem, env, wlHex, resourceID, amount, resp.FencingToken(), childArgs, *namespace); werr != nil {
+			if werr := writePendingEscrow(baseDir, cfg, p, idem, env, wlHex, resourceID, amount, resp.FencingToken(), childArgs, *namespace, effectiveSandbox); werr != nil {
 				fmt.Fprintln(os.Stderr, werr.Code+": "+sanitizeTerminal(werr.Detail))
 				return exitVerify
 			}
@@ -302,8 +316,10 @@ func runExec(args []string) int {
 			"ipc_socket":                  sockPath,
 			"external_isolation":          *external,
 			"external_isolation_verified": verifiedIsolation,
+			"sandbox":                     effectiveSandbox,
+			"sandbox_verified":            effectiveSandbox && sandboxVerified,
 			"i1_self_declared":            *external && !verifiedIsolation,
-			"i1_enforced":                 *requireI1 && *external && verifiedIsolation,
+			"i1_enforced":                 *requireI1 && verifiedIsolation && (*external || effectiveSandbox),
 		}
 		if artifacts != nil {
 			m["receipt"] = artifacts
@@ -311,10 +327,10 @@ func runExec(args []string) int {
 		}
 		emitJSON(m)
 	}
-	return runChildWorkload(baseDir, cfg, wlHex, childArgs, *external, *requireI1, *namespace, "", os.Stdout, beforeRun)
+	return runChildWorkload(baseDir, cfg, wlHex, childArgs, *external, *requireI1, *namespace, effectiveSandbox, "", os.Stdout, beforeRun)
 }
 
-func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPolicy, idem [16]byte, env []byte, wlHex string, resourceID uint64, amount int64, fencing uint64, childArgs []string, namespace bool) *core.Error {
+func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPolicy, idem [16]byte, env []byte, wlHex string, resourceID uint64, amount int64, fencing uint64, childArgs []string, namespace, sandbox bool) *core.Error {
 	pendingDir := resolvePath(baseDir, cfg.PendingDir)
 	if pendingDir == "" {
 		pendingDir = filepath.Join(baseDir, ".rail", "pending")
@@ -332,7 +348,7 @@ func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPo
 	meta := pendingEscrowMeta{
 		EscrowID: idHex, WorkloadID: wlHex, ResourceID: resourceID, AmountMinor: amount,
 		PolicyHash: hex.EncodeToString(p.Hash[:]), FencingToken: fencing,
-		Command: cmdCopy, Namespace: namespace,
+		Command: cmdCopy, Namespace: namespace, Sandbox: sandbox,
 		WorkingDir: wd, WorkingDirSHA256: pendingWorkingDirDigest(wd),
 	}
 	if serr := signPendingEscrow(baseDir, cfg, &meta); serr != nil {
@@ -345,7 +361,7 @@ func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPo
 	return nil
 }
 
-func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childArgs []string, external, requireI1, namespace bool, workingDir string, stdout io.Writer, beforeRun func(sockPath string)) int {
+func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childArgs []string, external, requireI1, namespace, sandbox bool, workingDir string, stdout io.Writer, beforeRun func(sockPath string)) int {
 	secretPath := resolvePath(baseDir, cfg.SecretFile)
 	secretBuf, secretLen, serr := core.ReadLockedFile(secretPath, core.MaxSecretBytes)
 	if serr != nil {
@@ -367,9 +383,17 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 	}
 
 	ctx := context.Background()
-	adapter := hostiso.NewUnixSocketAdapter(external)
+	boundary := external
+	if sandbox {
+		if serr := sandboxPreflight(); serr != nil {
+			fmt.Fprintln(os.Stderr, serr.Code+": "+sanitizeTerminal(serr.Detail))
+			return exitUnsupported
+		}
+		boundary = true
+	}
+	adapter := hostiso.NewUnixSocketAdapter(boundary)
 	if err := adapter.Start(ctx, hostiso.StartConfig{
-		ExternalIsolation: external, RequireI1: requireI1, NowTick: 1000,
+		ExternalIsolation: boundary, RequireI1: requireI1, NowTick: 1000,
 	}); err != nil {
 		fmt.Fprintln(os.Stderr, sanitizeTerminal(err.Error()))
 		return exitUnsupported
@@ -500,15 +524,28 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": missing child command")
 		return exitUsage
 	}
-	cmd := exec.CommandContext(ctx, childArgs[0], childArgs[1:]...)
-	if workingDir != "" {
-		cmd.Dir = workingDir
+	var cmd *exec.Cmd
+	if sandbox {
+		scmd, serr := newSandboxedCommand(ctx, childArgs)
+		if serr != nil {
+			fmt.Fprintln(os.Stderr, serr.Code+": "+sanitizeTerminal(serr.Detail))
+			return exitUnsupported
+		}
+		cmd = scmd
+	} else {
+		cmd = exec.CommandContext(ctx, childArgs[0], childArgs[1:]...)
+		if workingDir != "" {
+			cmd.Dir = workingDir
+		}
 	}
 	childExtra := map[string]string{
 		"RAIL_IPC_SOCKET":  sockPath,
 		"RAIL_WORKLOAD_ID": wlHex,
 	}
-	if cfg.AttestKeyFile != "" {
+	if sandbox {
+		childExtra["RAIL_SANDBOX_HOST_SOCKET_DIR"] = filepath.Dir(sockPath)
+		childExtra["RAIL_SANDBOX_SOCKET_NAME"] = filepath.Base(sockPath)
+	} else if cfg.AttestKeyFile != "" {
 		childExtra["RAIL_ATTEST_KEY_FILE"] = resolvePath(baseDir, cfg.AttestKeyFile)
 	}
 	cmd.Env = buildChildEnv(os.Environ(), childExtra)
@@ -519,7 +556,7 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 	cmd.Stdout = stdout
 	cmd.Stderr = os.Stderr
 	cmd.ExtraFiles = nil
-	if namespace {
+	if namespace && !sandbox {
 		if err := applyIsolation(cmd); err != nil {
 			fmt.Fprintln(os.Stderr, sanitizeTerminal(err.Error()))
 			return exitUnsupported
@@ -535,6 +572,10 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		code := exitErr.ExitCode()
+		if sandbox && code == sandboxSetupExitCode {
+			fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": linux sandbox setup failed")
+			return exitUnsupported
+		}
 		if code < 0 {
 			return exitUsage
 		}

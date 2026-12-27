@@ -29,7 +29,7 @@ rail policy explain     --file F [--resource ID] [--op read|authorize_mutation|e
                         [--amount N] [--json] [--pretty]
 rail exec               [--config F] [--workload-id HEX32] [--amount N] [--resource N]
                         [--idempotency-key HEX32] [--policy F] [--no-policy]
-                        [--require-i1] [--external-isolation] [--namespace] [--json]
+                        [--require-i1] [--external-isolation] [--namespace] [--sandbox] [--json]
                         -- <command...>
 rail policy test        --file F --cases F [--json]
 rail policy diff        --old F --new F --cases F [--json]
@@ -105,6 +105,19 @@ data, and nesting deeper than 8 are rejected; 1–10,000 cases, 1 MiB max):
 (`OK`, `AMOUNT_INVALID`, `ESCROW_REQUIRED`, `RESOURCE_NOT_ALLOWED`,
 `SPEND_LIMIT_EXCEEDED`, `RATE_LIMIT_EXCEEDED`, ...). Each case evaluates from
 a clean policy snapshot.
+
+### Linux I1 sandbox (`rail exec --sandbox`)
+
+`rail exec --sandbox` (or workspace config `"sandbox": true`) runs the child
+inside a Linux user, mount, PID, and network namespace created with
+`CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWNET`, pivots to a fresh
+tmpfs root that does not contain the workspace (`rail.secret` and `.rail/` are
+absent), mounts a namespace-local `/proc`, and installs a seccomp BPF filter
+blocking `ptrace`, `process_vm_readv`, `process_vm_writev`, and non-`AF_UNIX`
+or raw sockets. On Linux the sandbox is probed before launch and satisfies
+`--require-i1` as kernel sandbox isolation; on Windows and macOS the command
+fails closed with `UNSUPPORTED_SUBSTRATE` (exit `3`) before writing a receipt.
+The custodian IPC socket is bind-mounted at `/run/rail/<name>`.
 
 ### `rail doctor`
 
