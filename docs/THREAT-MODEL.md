@@ -1,0 +1,130 @@
+<!-- SPDX-FileCopyrightText: 2026 Rail Contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# Rail Threat Model
+
+This is an operational summary. The normative threat model, assets, attackers,
+trust boundaries, and residual risks are frozen in
+[`../specs/SPEC-000.md`](../specs/SPEC-000.md); supporting analyses live in
+`specs/SPEC-008.md`, `SPEC-009.md`, `SPEC-011.md`, `SPEC-012.md`,
+`SPEC-013.md`, and `SPEC-017.md`. For architecture see
+[`ARCHITECTURE.md`](ARCHITECTURE.md); for CLI behavior see [`CLI.md`](CLI.md).
+
+## 1. Assets and security invariants
+
+| Asset | Protection |
+|-------|------------|
+| Upstream credentials / secret bytes | Never in workload memory, environment, logs, errors, or serializers; custodian-only, locked memory, wiped after use (**I1**) |
+| Policy and spend authority | Deterministic, bounded, no LLM or ambient state in the decision path (**I2**) |
+| Mutation integrity | Fail-closed default deny, capability-bound destinations, replay immunity, monotonic fencing, atomic escrow (**I3**) |
+| Audit evidence | Durable receipt WAL, Merkle transparency log, COSE_Sign1 hybrid receipts, 2-of-3 witness checkpoints, offline verification (**I4**) |
+| Portability and supply chain | Explicit substrate capability declarations, cross-OS adapters, pinned dependencies, portable wire formats (**I5**) |
+
+**I1 falsifier:** a secret, or anything that reconstructs or uses one outside
+policy, is observable from inside the workload, including by its `root`.
+**I2 falsifier:** identical inputs and state produce different decisions, or a
+stated latency/allocation budget is exceeded. **I3 falsifier:** a stale,
+duplicated, reordered, or unauthorized mutation takes effect, or an escrowed
+one runs before release. **I4 falsifier:** an action lacks a durable receipt,
+or alteration, omission, reordering, or forking goes undetected by the
+specified verifier. **I5 falsifier:** the core depends on one substrate, or a
+substrate silently weakens I1–I4.
+
+## 2. Trust boundaries and assumptions
+
+- **Workload boundary.** The workload is untrusted. It receives a sanitized
+  environment (allowlist only), no raw secrets, and no extra file descriptors.
+  It talks to the custodian over a local Unix-domain socket using the
+  `RAILCIP1` frame protocol.
+- **Custodian boundary.** Raw secrets and derived key material live only in
+  the custodian, in locked, non-dumpable memory it controls, and are wiped
+  after use. Secret bytes never enter a garbage-collected heap, immutable
+  string, movable stack, log, error, or serializer.
+- **Custodian IPC.** On Linux, `SO_PEERCRED` enforces same-UID peer credentials
+  on every accepted connection. On macOS and Windows the Go standard library
+  exposes no equivalent peer-UID check, so the socket path and filesystem
+  permissions are the trust boundary and `localipc.PeerCredSupported()` reports
+  `false`. Linux-specific isolation substrates are unavailable there and fail
+  closed when requested.
+- **Egress boundary.** Upstreams are HTTPS only. The sender resolves once,
+  filters private/link-local/metadata addresses by default, pins the resolved
+  address, verifies TLS 1.3, sends one HTTP/1.1 request, and refuses redirects
+  before reading the body. `--allow-private-hosts` is an explicit local
+  development opt-in for `rail serve` only and never applies to `rail exec`.
+- **Trust-bundle boundary.** Offline verification trusts only the log and
+  witness keys pinned in the trust bundle; it does not fetch live Intel PCS or
+  AMD KDS collateral. `--pub` is mandatory unless the development-only
+  `--allow-embedded-keys` flag is passed.
+
+## 3. Attackers considered
+
+| Attacker | Capability | Mitigation / status |
+|----------|-----------|---------------------|
+| Hostile workload `root` | Arbitrary code inside the workload sandbox | I1 requires verifiable external isolation; without it a same-UID child can read workspace files and run `rail approve`. `--require-i1` refuses with exit `3`. |
+| Same-UID OS child (no external isolation) | Read `rail.secret`, parent environment, delete `.rail` state, run `rail approve` | **Not mitigated without external isolation.** Prominent warning in README and docs; `rail selftest --require-i1` refuses. |
+| Prompt-injected / confused-deputy agent | Issue authorized-looking tool calls to exfiltrate or mutate | Capability-bound destinations, deterministic policy, amount/spend/escrow/rate limits, receipt binding, reserved header stripping |
+| Lying network / MITM | Redirect, DNS rebinding, TLS downgrade | Resolve-once public-IP pinning, no redirects, TLS 1.3 verification, explicit scoped CA trust (never disable verification) |
+| Replay / duplicate mutation | Re-submit old requests or crash between effect and receipt | Per-workload sequence, monotonic fencing, idempotency keys, durable WAL, `UNKNOWN` hold instead of auto-retry for non-idempotent effects |
+| Clock discontinuity / suspend / restore | Jump wall clock or VM pause to revive expired leases/receipts | Boot-advancing clock (`CLOCK_BOOTTIME`, `QueryInterruptTimePrecise`), lease renewal/lapse recovery, receipt `exp_ms` + replay window + 5 s future-skew bound |
+| Compromised host where isolation is claimed | Kernel-level attacker outside the workload | Only verifiable hardware/platform root of trust (TEE/TPM quote with nonce, measurement policy, expiry, revocation) supports isolation claims; a workload identity such as SPIFFE is not attestation by itself |
+| Malicious dependency / supply chain | Tampered package or build artifact | Pinned dependencies, license/SPDX and workflow validators, cross-OS release artifacts, SHA-256 sums, CycloneDX SBOM, GitHub build provenance |
+
+## 4. Attestation levels
+
+| Provider | Evidence / binding | Level |
+|----------|--------------------|-------|
+| `aws-nitro-nsm` | COSE_Sign1 ES384 NSM attestation document bound to workload nonce and measurement | hardware-rooted |
+| `tpm2-quote` | TPM 2.0 quote over nonce-bound workload digest with pinned AK | hardware-rooted |
+| `spiffe-x509-svid` | X.509-SVID chain plus `RAILSPF1` workload binding | platform identity |
+| `intel-tdx` | DCAP Quote v4 with QE/PCK verification, report-data binding, deterministic measurements | hardware-rooted |
+| `amd-sev-snp` | 1184-byte SEV-SNP attestation report with signature chain and report-data binding | hardware-rooted |
+| development key | `rail init` software attestation key (explicitly software level) | software |
+
+Replayed attestations are rejected (`ATTESTATION_REPLAYED`). Operator
+declaration grants nothing: isolation claims require a verified hardware or
+platform root of trust with verifier nonce, measurement policy, expiry, and
+revocation. A substrate without this refuses workloads that require I1 against
+host `root`. `rail verify bundle --require-hardware` fails closed with
+`ATTESTATION_REQUIRED` (exit `2`) for software-only bundles.
+
+## 5. Clearing and middleware failure semantics
+
+Every mediated egress call carries `Rail-Clearing-Receipt` and RFC 9530
+`Content-Digest`. The receipt binds request method, scheme, host, port, path,
+headers digest, content digest, policy hash, attestation level/measurement/
+result digest, escrow approval digest, action digest, idempotency key, fencing
+token, epochs, and issuance/expiry timestamps. Reserved `rail-*`,
+`Content-Digest`, and `X-Rail-Approval` headers are rejected from clients and
+stripped by the proxy.
+
+Middleware denials: missing receipt `401`; malformed input `400`; exhausted
+body or replay cache `413`; replay `REPLAY_DETECTED` (`409`); idempotency
+conflict `IDEMPOTENCY_CONFLICT` (`409`); expired or future-skewed receipts
+`RECEIPT_EXPIRED` (`403`); other policy, attestation, escrow, or signature
+failures `403`. Hybrid receipts are required by default when the trust bundle
+publishes an ML-DSA-65 key; `allowClassicalDowngrade` is an explicit opt-out.
+Replay caches are per verifier instance.
+
+## 6. Out of scope and residual risks
+
+- "Un-bypassable" is relative to the `SPEC-000` threat model; no claim is made
+  against a compromised host kernel when hardware-rooted isolation is not
+  present. A bare `--external-isolation` flag is self-declared and refused by
+  `--require-i1`.
+- Offline verification does not fetch live Intel PCS or AMD KDS collateral.
+- Replay caches are per verifier instance; horizontally scaled downstream
+  services need sticky routing or a shared idempotency store for global replay
+  prevention. CLI replay and spend state is local to one workspace and assumes
+  a single writer. `rail serve` persists spend, rate, escrow, and fencing
+  high-water state to `.rail/receipts/serve-auth.state` before egress.
+- On macOS and Windows, `SO_PEERCRED` is unavailable; Linux-specific isolation
+  substrates are unavailable there.
+- Node.js ML-DSA-65 verification is pure JavaScript and slower than native
+  code; hybrid receipts require `8192`-byte `Rail-Clearing-Receipt` header
+  support.
+- TLS record buffers inside Go `crypto/tls` remain on the Go heap (named
+  residual risk); the Rust `ml-dsa` crate is not independently audited.
+- Bounded fuzz, mutation, and model-check runs are not universal proofs.
+- Algorithm choice alone supports no FIPS or GDPR compliance claim.
+- No external security audit or certification (SLSA, SOC 2, ISO 42001) is
+  claimed; build provenance attestations are produced by GitHub Actions.

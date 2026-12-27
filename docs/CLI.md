@@ -1,0 +1,306 @@
+<!-- SPDX-FileCopyrightText: 2026 Rail Contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# Rail CLI and Gateway Reference
+
+Full command reference, gateway and proxy behavior, SDK integration, offline
+proof export, and local checks. For the 20-second quickstart see
+[`../README.md`](../README.md); for architecture and benchmarks see
+[`ARCHITECTURE.md`](ARCHITECTURE.md); for the threat model see
+[`THREAT-MODEL.md`](THREAT-MODEL.md).
+
+## 1. Exit codes and output hygiene
+
+- `0` success.
+- `1` usage, I/O, or config error (including `--json` with `--pretty`).
+- `2` verification, policy, denial, escrow, or refusal negative.
+- `3` unsupported substrate or refused I1/I4 gate.
+
+Human-readable output passes through `sanitizeTerminal` so untrusted paths,
+labels, and diagnostics cannot inject ANSI or terminal control sequences.
+
+## 2. CLI reference
+
+```text
+rail init               [--dir D] [--force] [--json]
+rail policy compile     --file F [--out F] [--json]
+rail policy check       --file F [--json]
+rail policy explain     --file F [--resource ID] [--op read|authorize_mutation|escrow_release]
+                        [--amount N] [--json] [--pretty]
+rail exec               [--config F] [--workload-id HEX32] [--amount N] [--resource N]
+                        [--idempotency-key HEX32] [--policy F] [--no-policy]
+                        [--require-i1] [--external-isolation] [--namespace] [--json]
+                        -- <command...>
+rail approve            [--workspace D] [--escrow-id HEX32] [--no-exec] [--json]
+rail platforms          [--json]
+rail serve              [--config F] [--listen ADDR] [--allow-private-hosts] [--json]
+rail proof export       --url URL --sequence N --out F [--json]
+rail verify receipt     --receipt F --entry F --pub HEX [--mldsa-pub HEX] [--alg 8|19|both]
+                        [--json] [--pretty]
+rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX
+                        [--mldsa-pub HEX] [--alg 8|19|both] [--json] [--pretty]
+rail verify checkpoint  --body F --bundle F --log-pub HEX --witness-pubs HEX,HEX[,HEX]
+                        [--alg 8|19|both] [--json] [--pretty]
+rail verify entry       --entry F [--json] [--pretty]
+                        (structural canonical-CBOR decode only; no signature check)
+rail verify bundle      --bundle F --pub HEX [--mldsa-pub HEX] [--require-hardware]
+                        [--allow-private-hosts] [--allow-embedded-keys] [--json] [--pretty]
+rail verify trust-bundle --bundle F --pub HEX [--mldsa-pub HEX]
+                        [--allow-embedded-keys] [--json]
+rail selftest           [--json] [--substrate unix|vsock|namespace|ebpf]
+                        [--require-i1] [--external-isolation] [--multi-node]
+```
+
+`rail verify bundle --require-hardware` fails closed with
+`ATTESTATION_REQUIRED` (exit `2`) when the bundle carries only software-level
+attestation. `rail verify bundle` and `rail verify trust-bundle` require
+`--pub` (and reject an unpinned invocation with `INVALID_ARGUMENT`) unless the
+development-only `--allow-embedded-keys` flag is explicitly passed. Proof
+bundles exported by `rail serve --allow-private-hosts` record
+`allow_private_hosts: true`; verifying their loopback statements requires
+`rail verify bundle --allow-private-hosts`. `rail verify entry` is a structural
+canonical-CBOR decoding check only: it validates entry fields and encoding but
+does not verify any signature, inclusion proof, or checkpoint, so it must not
+be used as authorization evidence. `rail proof export` fetches
+`/rail/proof/<sequence>` from a running `rail serve` and writes a self-contained
+JSON bundle for offline verification with `rail verify bundle`. `rail approve`
+releases an escrowed launch exactly once and executes the held child command
+(with the same custodian boundary and sanitized environment as `rail exec`);
+pass `--no-exec` to write only the approval receipt. `rail policy compile`
+always emits the canonical `RAILPOL2` arena (up to 100,000 rules), so
+`policy compile` and `rail serve` report the same policy hash for single-rule
+and multi-rule policies; `policy check` and `policy explain` accept both
+`RAILPOL1` and `RAILPOL2`, and `@rail-fabric/rail-wire` (Node.js) and
+`rail-wire` (Rust) decode and validate the same `RAILPOL2` wire format.
+
+## 3. Quickstart details
+
+The starter workspace created by `rail init` contains `rail.toml`,
+`rail.workspace.json`, `rail.secret` (0600), `.rail/approver.key`,
+`.rail/attest.key`, `.rail/mldsa.key`, `.rail/receipts`, and `.rail/pending`.
+The starter serve tool `echo` targets `api.example.com:443 POST /v1/echo`.
+
+Expected highlights:
+
+- `rail init` prints the policy hash, workload ID, created files, and a `next`
+  list whose verify command includes `--mldsa-pub`.
+- `rail exec` prints `rail: launch receipt written: ...` and the exact verify
+  command (including `--mldsa-pub`) on stderr; the child sees no
+  `RAIL_SECRET`, `*_KEY`, `*_TOKEN`, or `*_PASSWORD` variables from the parent
+  environment.
+- `rail verify receipt --pretty` prints `RAIL RECEIPT VERIFIED` with root,
+  sequence, and source and exits `0`. A tampered receipt or entry prints
+  `RAIL VERIFY FAILED` and exits `2`; omitting `--mldsa-pub` on a hybrid
+  receipt fails closed with `RECEIPT_MALFORMED: receipt tag` (exit `2`).
+- The `--amount 600` run prints `reason: ESCROW_REQUIRED`, `request_id`, and a
+  one-line `rail approve` command, starts no child, and exits `2`. A second
+  `rail approve` exits `2` (`FILE_NOT_FOUND: no pending escrow`). Re-running the
+  same launch is refused with `REPLAY_DETECTED` (exit `2`); pass a new
+  `--idempotency-key` for a new launch. Spend limits are enforced cumulatively
+  across separate CLI processes.
+- `rail selftest --json` reports `"passed":true`, `"memory_locked":true`,
+  `"i1_boundary_verified":true`, `"i4_verified":true`; `--require-i1` exits `3`
+  with `UNSUPPORTED_SUBSTRATE`. A bare `--external-isolation` flag is a
+  self-declaration without verifiable hardware or sandbox evidence, so
+  `selftest --external-isolation --require-i1` reports
+  `"i1_self_declared":true`, `"i1_enforced":false`, and exits `3`;
+  `--multi-node --json` adds `multi_node_election`, `multi_node_replication`,
+  and `multi_node_partition_fencing`.
+
+## 4. Gateway and proxy (`rail serve`)
+
+From a workspace directory (in its own terminal, because `serve` runs in the
+foreground until `SIGINT`/`SIGTERM`):
+
+```bash
+rail serve --config rail.workspace.json --json
+```
+
+`rail serve` prints startup diagnostics (listening address, MCP endpoint,
+discovery URL, proxy URL, tool count, policy hash). The starter workspace binds
+one example tool (`echo`) to `api.example.com:443` and listens on
+`127.0.0.1:8787`; edit `rail.workspace.json` (`hosts`, `serve_tools`,
+`serve_addr`) and `rail.toml` for your upstreams before production use.
+Upstreams are **HTTPS only**; plain HTTP upstreams are not supported. For a
+local test CA, set `tls_ca_file` in `rail.workspace.json` to the CA PEM file
+used to verify the upstream certificate. Every MCP and proxy mutation is routed
+through `MutationAuthority`: `max_amount_minor`, cumulative `spend_limit_minor`,
+`escrow_threshold_minor`, and `rate_limit` are enforced identically to
+`rail exec`. A `serve_tools` entry may set an explicit `amount_field` (argument
+name carrying minor units) or a fixed `amount`; otherwise integer `amount` /
+`amount_minor` arguments are auto-detected, and a missing or malformed amount
+fails closed (`AMOUNT_INVALID`) when the policy sets amount, spend, escrow, or
+rate limits. `rail serve` persists authority spend, rate, escrow, and fencing
+high-water state in `.rail/receipts/serve-auth.state` before egress; corrupt or
+truncated state fails closed at startup. A background loop renews the authority
+lease before `lease_ttl` expiry (respecting the 2000-tick renewal floor) and
+recovers a lapsed lease after host suspend/stall without resetting state;
+`/healthz` returns non-200 whenever the authority cannot currently authorize.
+
+**Proxy amount and idempotency rules.** The forward proxy and `CONNECT` path
+accept monetary amounts only from a top-level JSON object (surrounding JSON
+whitespace allowed) with `amount` and/or `amount_minor`, or from an
+`application/x-www-form-urlencoded` body with top-level `amount` /
+`amount_minor`. Missing amounts, parse errors, trailing data, BOM, non-object
+JSON, duplicate keys, `amount != amount_minor`, case variants or nested amount
+keys (for example `{"Amount":1}` or `{"payment":{"amount":1000000}}`),
+negative/fractional/exponent/string/null/overflow values, mismatched
+`Content-Type`, non-identity `Content-Encoding`, multipart bodies, and
+query-string amounts all fail closed with `403 AMOUNT_INVALID` and zero
+upstream calls. A bodyless `GET` fails closed unless the operator explicitly
+configured a fixed `default_amount_minor` (unset is distinct from `0`).
+`POST`/`PUT`/`PATCH`/`DELETE` requests without a client `Idempotency-Key`
+execute and charge spend on every call; supplying `Idempotency-Key` preserves
+deterministic de-duplication and returns `IDEMPOTENCY_CONFLICT` on body
+mismatch.
+
+Private and loopback upstreams are refused by default (SSRF protection). For
+local development only, opt in explicitly with `--allow-private-hosts`:
+
+```bash
+rail serve --config rail.workspace.json --allow-private-hosts --json
+```
+
+`--allow-private-hosts` permits loopback and RFC 1918/ULA literal hosts (and
+`localhost`) in `rail serve` for local integration testing with a downstream
+middleware on `127.0.0.1`. Link-local, metadata (`169.254.169.254`),
+unspecified, and multicast destinations remain denied, and `rail exec` never
+enables the flag.
+
+| Endpoint | Method | Purpose |
+|----------|--------|---------|
+| `/mcp` | `POST` | Stateless MCP `2026-07-28` `tools/call` endpoint. Requires `Mcp-Method: tools/call`, `Mcp-Name: <tool>`, and `MCP-Protocol-Version: 2026-07-28`; optional `Idempotency-Key`. Sessions are rejected. JSON-RPC error responses echo the request `id` when the body is a strict JSON object. |
+| `http://127.0.0.1:8787` | `HTTP` proxy / `CONNECT` | Forward proxy for `HTTP_PROXY`/`HTTPS_PROXY` clients. Disallowed hosts return `403`; redirects are refused. |
+| `/healthz` | `GET` | Authority liveness: `200 {"status":"ok"}` only while the authority lease can authorize; `503` with the authority error code otherwise. |
+| `/.well-known/rail-trust-bundle.json` | `GET`, `HEAD` | Signed canonical-JSON trust bundle (Ed25519 + optional ML-DSA-65) with log key, policy hash, witness epochs, attestation policy, and escrow approvers. Cacheable (`ETag`, `304`, `Cache-Control: public, max-age=30`). |
+| `/.well-known/agent-plugin.json` | `GET` | Rail discovery metadata (`extensions["org.rail"]` advertises the MCP endpoint, proxy URL, tools, trust-bundle URL/digest, and clearing headers). This is a Rail discovery document, **not** a claim of Agent Plugins specification conformance; the published Agent Plugins 1.x specification uses `plugin.json` at the plugin root and Rail ships no plugin manifest. |
+| `/rail/proof/<sequence>` | `GET` | Self-contained offline clearing proof bundle for a recorded sequence. Unknown sequences return `404`; other methods return `405`. |
+
+## 5. Agent and downstream API integration
+
+The Python and Node.js clients are drop-in adapters with zero dependencies.
+The same handlers can be mounted in a Go service via `core.NewMCPGateway` and
+`core.NewProxyHandler`.
+
+```python
+# Python (packages/python/rail_agent.py) — existing tool loop, two lines:
+from rail_agent import RailMCPClient, rail_proxy
+
+client = RailMCPClient("http://127.0.0.1:8787/mcp")
+result = client.call_tool("search", {"query": "hello"}, idempotency_key="req-1")
+
+with rail_proxy("http://127.0.0.1:8787"):   # route raw HTTP clients through Rail
+    ...  # unmodified SDK calls now receive JIT credentials and receipts
+```
+
+```typescript
+// TypeScript / Node.js (@rail-fabric/sdk/agent):
+import { RailMCPClient, railProxyEnv } from '@rail-fabric/sdk/agent';
+
+const client = new RailMCPClient({ endpoint: 'http://127.0.0.1:8787/mcp' });
+const result = await client.callTool('search', { query: 'hello' }, { idempotencyKey: 'req-1' });
+const env = railProxyEnv('http://127.0.0.1:8787');
+```
+
+Every mediated egress call carries `Rail-Clearing-Receipt` (a COSE_Sign1 or
+tag-399 hybrid Ed25519 + ML-DSA-65 receipt embedding a canonical 26-item
+version 2 statement) and RFC 9530 `Content-Digest`. The statement binds request
+method, scheme, host, port, path, headers digest, content digest, policy hash,
+attestation level/measurement/result digest, escrow approval digest, action
+digest, idempotency key, fencing token, epochs, and issuance/expiry timestamps
+(`issued_at_ms`, `exp_ms`). Verification is offline and needs only the
+trust-bundle keys. Receipts older than `replay_window_ms`, expired receipts,
+and future timestamps beyond 5 seconds of clock skew are rejected with
+`RECEIPT_EXPIRED` (`403`), including after a replay-cache entry is evicted.
+Reserved `rail-*`, `Content-Digest`, and `X-Rail-Approval` headers are rejected
+from clients and stripped by the proxy.
+
+```go
+// Go net/http (core.ClearingMiddleware):
+trustRaw, _ := os.ReadFile("trust-bundle.json")
+handler := core.ClearingMiddleware(core.ClearingMiddlewareConfig{
+    TrustBundleRaw: trustRaw, // or Trust: *core.TrustBundleKeySet
+    RequireEscrow:  false,
+    // AllowPrivateHosts: true, // local development only
+}, next)
+// Inside next: stmt, ok := core.ClearingStatementFromContext(r.Context())
+```
+
+```javascript
+// Node.js (@rail-fabric/sdk/clearing) — Express/Fastify/Hono-style and Fetch:
+import { verifyTrustBundle } from '@rail-fabric/sdk';
+import { createClearingMiddleware, withRailClearing } from '@rail-fabric/sdk/clearing';
+
+const trust = verifyTrustBundle(
+  await (await fetch('https://api.example.com/.well-known/rail-trust-bundle.json')).text(),
+);
+app.use(createClearingMiddleware({ trust }));
+
+const handler = withRailClearing(async (request, clearing) => {
+  return Response.json({ resourceId: clearing.statement.resourceId.toString() });
+}, { trust });
+```
+
+```rust
+// Rust (rail_sdk::middleware):
+use rail_sdk::middleware::{ClearingVerifier, ClearingVerifierConfig, verify_trust_bundle};
+
+let trust = verify_trust_bundle(&trust_bundle_bytes, None, None)?;
+let verifier = ClearingVerifier::new(ClearingVerifierConfig {
+    trust,
+    require_hybrid: true,
+    allow_classical_downgrade: false,
+    require_hardware: false,
+    require_escrow: false,
+    replay_window_ms: Some(300_000),
+})?;
+let verified = verifier.verify_parts(
+    "POST", "api.example.com", "/v1/echo", &headers, &body, now_ms,
+)?;
+```
+
+Middleware denial semantics: missing receipt `401`; malformed input `400`;
+exhausted body or replay cache `413`; replay `REPLAY_DETECTED` (`409`);
+idempotency conflict `IDEMPOTENCY_CONFLICT` (`409`); expired or future-skewed
+receipts `RECEIPT_EXPIRED` (`403`); other policy, attestation, escrow, or
+signature failures `403`. Hybrid receipts are required by default when the
+trust bundle publishes an ML-DSA-65 key; `allowClassicalDowngrade` is an
+explicit opt-out. Replay caches are per verifier instance; receipt lifetime is
+bound independently of cache retention.
+
+### Export and verify a proof bundle offline
+
+```bash
+# With rail serve running (start it with --allow-private-hosts when the tool
+# targets a loopback upstream), export the proof bundle for sequence 1 and
+# verify it offline with the served trust keys. Exported development bundles
+# record "allow_private_hosts": true; verification requires the explicit
+# --allow-private-hosts opt-in. --pub is mandatory unless the development-only
+# --allow-embedded-keys flag is passed.
+curl -fsS http://127.0.0.1:8787/.well-known/rail-trust-bundle.json -o /tmp/rail-trust-bundle.json
+LOG_PUB=$(python -c "import json;print(json.load(open('/tmp/rail-trust-bundle.json'))['log_public_key'])")
+MLDSA_PUB=$(python -c "import json;print(json.load(open('/tmp/rail-trust-bundle.json'))['mldsa65_public_key'])")
+rail verify trust-bundle --bundle /tmp/rail-trust-bundle.json --pub "$LOG_PUB" --mldsa-pub "$MLDSA_PUB" --json
+rail proof export --url http://127.0.0.1:8787 --sequence 1 --out /tmp/rail-proof-1.json --json
+rail verify bundle --bundle /tmp/rail-proof-1.json --pub "$LOG_PUB" --mldsa-pub "$MLDSA_PUB" --allow-private-hosts --pretty
+```
+
+## 6. Local checks
+
+```bash
+(cd core && gofmt -l . && go vet ./... && go test ./...)
+(cd cmd/rail && gofmt -l . && go vet ./... && go test ./...)
+(cd tools/rail-gate && go test ./...)
+(cd tools/release-check && go test ./...)
+(cd tools/release-check && go run . license --repo ../.. --json)
+(cd tools/release-check && go run . workflows --repo ../.. --json)
+(cd tools/release-check && go run . ruleset --repo ../.. --json)
+(cd tools/release-check && go run . package --repo ../.. --json)
+(cd tools/rail-gate && go run . verify --repo ../.. --base "$(git -C ../.. rev-parse HEAD^)" --head "$(git -C ../.. rev-parse HEAD)" --json)
+(cd packages/rust/rail-wire && cargo test --locked)
+(cd packages/rust/rail-verify && cargo test --locked)
+(cd packages/rust/rail-sdk && cargo test --locked)
+(cd packages/npm/rail-wire && npm test)
+(cd packages/npm/sdk && npm test)
+(cd packages/python && python -m unittest -v test_rail_agent)
+```

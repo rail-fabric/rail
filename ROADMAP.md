@@ -1,19 +1,34 @@
 # Rail Roadmap
 
 This roadmap covers the work after the January 7, 2026 MVP audit closure
-(`GATE-0023`, Rail `0.1.3`). It is a planning document, not a claim that any
-item is implemented, certified, or production-ready. Every change still
-requires the four-gate protocol and a frozen specification before code.
+(`GATE-0023`, Rail `0.1.3`) and the 2026-12-27 Phase 1 front-door/tooling
+checkpoints (`GATE-0027`/`GATE-0028`). It is a planning document, not a claim
+that any item is implemented, certified, or production-ready. Every change
+still requires the four-gate protocol and a frozen specification before code.
 
-## 1. SPEC-014 Autonomy Track
+## 0. Specification identifier policy
+
+`SPEC-000` through `SPEC-020` are **frozen** and MUST NOT be reused, renamed,
+or reassigned. Post-MVP specifications use sequential, non-colliding
+identifiers starting at `SPEC-021`:
+
+| Range | Status |
+|-------|--------|
+| `SPEC-000`–`SPEC-020` | Frozen historical specifications; content hashes are recorded in the gate ledger. |
+| `SPEC-021` | Phase 1A: engineering front door, `docs/` split, spec-ID governance, licensing clarity. |
+| `SPEC-022` | Phase 1B: `rail doctor`, `rail policy test`/`diff`, install script, hardened container, cross-OS release artifacts and SBOM. |
+| `SPEC-023+` | Next free identifiers for the autonomy, transport, custody, and scale tracks below; each MUST be frozen in a new gate before implementation. |
+
+## 1. Autonomy Track (`SPEC-023+`)
 
 The autonomy track extends Rail from per-call authorization to bounded,
 policy-governed agent autonomy while keeping the deterministic hot path free
-of LLMs. The repository's frozen `specs/SPEC-014.md` currently records the
-2026 security-closure change; the autonomy contract below will be assigned
-the next free specification identifier and frozen before implementation.
+of LLMs. The autonomy contract below will be assigned the next free
+specification identifier (`SPEC-023` or later) and frozen before
+implementation; the frozen `specs/SPEC-014.md` records an earlier 2026
+security-closure change and is not reused.
 
-1. **Sliding-window velocity tripwires (`SPEC-014` autonomy).** Replace the
+1. **Sliding-window velocity tripwires (next free `SPEC-023+`).** Replace the
    per-rule fixed-window rate counter with deterministic sliding-window and
    token-bucket velocity budgets per workload, resource, destination, and
    amount bucket. Tripwires must fail closed, preserve I2 (no LLM, bounded
@@ -87,7 +102,7 @@ the next free specification identifier and frozen before implementation.
 
 ## 6. Verification and Release Milestones
 
-- **M1 — Autonomy controls:** `SPEC-014` autonomy contract frozen, sliding
+- **M1 — Autonomy controls:** autonomy contract (next free `SPEC-023+`) frozen, sliding
   window tripwires, `auto_release_after_ms` escrow, signed webhooks, and
   detached receipt pointer vectors in Go, Node.js, and Rust.
 - **M2 — Streaming and custody:** HTTP/2 + SSE gateway, Vault/KMS and
