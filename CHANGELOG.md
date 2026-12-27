@@ -1,0 +1,68 @@
+<!-- SPDX-FileCopyrightText: 2026 Rail Contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# Changelog
+
+## v0.2.0 (candidate) — GATE-0034
+
+Release candidate on `feat/frontier-2027-v2` covering everything after
+`v0.1.4` (`GATE-0026`, commit `89021f0`); `main` remains at `v0.1.4`
+(`89021f0`) until a human-approved release is performed. No package registry
+publication, tag, push, or hosted CI run is performed by the gate work.
+
+### Added
+
+- **Phase 1 (`GATE-0027`/`GATE-0028`, `SPEC-021`/`SPEC-022`)**: split `docs/`
+  front door, spec-ID governance and licensing clarity; `rail doctor`,
+  `rail policy test`/`diff`, verified install script, hardened container,
+  cross-OS release artifacts, SBOM, and workflow/ruleset checks.
+- **Phase 2A (`GATE-0029`, `SPEC-023`)**: Linux namespace + seccomp I1 sandbox
+  helper, streaming RFC 9530 `Content-Digest` middleware, and Go/Node
+  streaming parity.
+- **Phase 2B (`GATE-0030`, `SPEC-024`)**: compact `Rail-Receipt-Ref` pointers
+  with pinned-origin resolution, trust-bundle key rotation/revocation grace
+  windows, and witness equivocation detection with shared golden vectors.
+- **Phase 3A (`GATE-0031`, `SPEC-025`)**: RAILPOL2 v2 extended rules,
+  autonomous time-delayed escrow tickets with `rail escrow list|poll|approve|veto`
+  and signed `AUTO_RELEASED` clearing receipts, sub-microsecond zero-allocation
+  velocity circuit breakers with `rail circuit status|reset`, and signed
+  clearing-statement extension metadata.
+- **Phase 3B (`GATE-0032`, `SPEC-026`)**: attenuated sub-agent lease
+  delegation (`rail lease delegate`, loopback `/rail/ipc/delegate`, cascading
+  revocation), signed outbound webhooks with SSRF protection and Go/Rust/Node
+  verification helpers, and shared `phase3.json` vectors.
+- **Phase 4A (`GATE-0033`, `SPEC-027`)**: `rail recover` WAL/escrow/delegation
+  inspection and safe tail repair, RAILPOL2 v3 egress guard
+  (`max_request_bytes`, `allowed_content_types`, `deny_body_patterns`) with
+  response secret/canary scrubbing, bounded-cardinality OpenMetrics telemetry,
+  distinct `/healthz` and `/readyz`, graceful SIGTERM drain, and
+  `rail audit query`.
+- **Phase 4B (`GATE-0034`, `SPEC-028`)**: Kubernetes Helm chart, Kustomize
+  base, Envoy ext_authz template, unified cross-language conformance scripts
+  (`scripts/conformance.sh` / `scripts/conformance.ps1`) over
+  `phase1.json`–`phase4.json`, and deployment documentation.
+
+### Changed
+
+- `rail serve` now accepts `--webhook-url`, `--webhook-secret-file`,
+  `--webhook-signing-key-file`, and `--metrics-addr`; workspace config accepts
+  `webhook_*`, `scrub_response_secrets`, and `canary_tokens`.
+- Clearing statements accept an optional signed 27-item extension map; legacy
+  26-item statements remain verifiable.
+- `/healthz` reports process liveness; `/readyz` reports custodian, policy,
+  witness, and authority-lease readiness.
+
+### Fixed
+
+- Escrow ticket store magic aligned to an 8-byte header (`RAILETK1`).
+- Rust SDK clearing decoder kept in sync with the clearing-statement
+  extension fields.
+- Policyfile and RAILPOL2 parsers reject malformed/out-of-range guard fields.
+
+### Blocked / known limitations
+
+- Linux namespace/seccomp sandbox runtime is `BLOCKED` on the Windows
+  development host (implementation cross-compiles; Linux CI/runtime evidence
+  required).
+- Rust live HTTPS receipt-pointer fetch remains `BLOCKED` (zero-dependency
+  no-TLS design; caller-supplied resolved receipt is verified).

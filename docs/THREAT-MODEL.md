@@ -82,6 +82,31 @@ substrate silently weakens I1–I4.
   the HMAC-SHA256 `v1` signature and optional Ed25519 signature over
   `timestamp + "." + body`.
 
+## 2B. Phase 4 recovery, egress guard, and telemetry controls (SPEC-027, SPEC-028)
+
+- **Crash recovery.** `rail recover` validates WAL frame magic/length/hash
+  chain, checksummed escrow ticket state, and checksummed delegation state
+  without modifying files unless `--repair-tail` is given. Tail repair
+  truncates only an incomplete trailing WAL frame at the last valid boundary;
+  mid-log corruption and store checksum failures fail closed and are never
+  silently dropped or forged.
+- **Egress guard.** RAILPOL2 v3 rules bound request size, allowed content
+  types, and denied body substrings with deterministic, allocation-free scans
+  (no regular expressions). Requests echoing registered canary tokens or
+  secret values are denied with `EGRESS_GUARD_BLOCKED`; optional response
+  scrubbing replaces registered canary values with `[REDACTED]`. Raw custodian
+  secrets are never copied into the gateway heap; canary tokens are
+  non-secret sentinels.
+- **Telemetry and probes.** OpenMetrics labels are restricted to static
+  decision and reason codes; workload IDs, receipt IDs, and URLs are never
+  emitted. `/healthz` reports process liveness only; `/readyz` fails closed
+  when custodian, policy, witness set, or authority lease readiness is lost.
+- **Deployment pack.** Helm and Kustomize manifests enforce non-root UID 65532,
+  read-only root filesystem, dropped capabilities, seccomp RuntimeDefault,
+  liveness/readiness probes, a 30-second termination grace period, and a
+  default-deny NetworkPolicy. The Envoy ext_authz template sets
+  `failure_mode_allow: false` and a bounded request body.
+
 ## 3. Attackers considered
 
 | Attacker | Capability | Mitigation / status |

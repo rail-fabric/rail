@@ -165,6 +165,8 @@ Full benchmark and verification evidence: [`docs/ARCHITECTURE.md`](docs/ARCHITEC
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Trust domain, egress lifecycle, custodian IPC, hardware attestation providers, cross-OS matrix, measured benchmarks, CI/release automation, repository layout, scope and limitations |
 | [`docs/CLI.md`](docs/CLI.md) | Full CLI reference, exit codes, gateway and proxy endpoints, proxy amount/idempotency rules, SDK integration, offline proof export, local checks |
 | [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md) | Assets, attackers, trust boundaries, I1–I5 invariants, same-UID warning, attestation levels, residual risks |
+| [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Kubernetes/Helm chart, Kustomize base, Envoy ext_authz template, probes, metrics, crash recovery, and audit query |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release notes from `v0.1.4` (`GATE-0026`) through the `v0.2.0` candidate (`GATE-0034`) |
 | [`specs/SPEC-000.md`](specs/SPEC-000.md) | Frozen governing specification and threat model |
 | [`specs/`](specs/) | Frozen specifications `SPEC-000`–`SPEC-020` plus new post-MVP specs `SPEC-021+` and the hash-chained gate ledger |
 | [`LICENSING.md`](LICENSING.md) | Plain-English open-core boundary: `AGPL-3.0-only` core vs. permissive `Apache-2.0` |

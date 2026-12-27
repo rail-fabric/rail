@@ -1,0 +1,99 @@
+# SPDX-FileCopyrightText: 2026 Rail Contributors
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "rail.fullname" . | default "rail-gateway" }}
+  labels:
+    app.kubernetes.io/name: rail
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rail
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rail
+        app.kubernetes.io/instance: {{ .Release.Name }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: rail
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - serve
+            - --config
+            - /etc/rail/rail.workspace.json
+            - --listen
+            - 0.0.0.0:{{ .Values.service.httpPort }}
+            - --metrics-addr
+            - 0.0.0.0:{{ .Values.service.metricsPort }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.httpPort }}
+            - name: metrics
+              containerPort: {{ .Values.service.metricsPort }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities:
+              drop: ["ALL"]
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: workspace-config
+              mountPath: /etc/rail/rail.workspace.json
+              subPath: rail.workspace.json
+              readOnly: true
+            - name: workspace-config
+              mountPath: /etc/rail/rail.toml
+              subPath: rail.toml
+              readOnly: true
+            - name: workspace-secret
+              mountPath: /etc/rail/rail.secret
+              subPath: rail.secret
+              readOnly: true
+            - name: rail-state
+              mountPath: /etc/rail/.rail
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: workspace-config
+          configMap:
+            name: {{ .Values.workspace.configMapName }}
+        - name: workspace-secret
+          secret:
+            secretName: {{ .Values.workspace.secretName }}
+        - name: rail-state
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

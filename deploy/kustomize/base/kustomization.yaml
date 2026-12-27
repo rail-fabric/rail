@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Rail Contributors
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: rail
+resources:
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml
