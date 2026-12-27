@@ -50,6 +50,9 @@ func (rt *serveRuntime) onCircuitTripped(scope [16]byte, resourceID uint64, call
 	if rt.ticketPath != "" {
 		_, _ = core.FreezeEscrowTicketsByScope(rt.ticketPath, scopeHex, core.ErrVelocityTripped, nowMs)
 	}
+	if rt.metrics != nil {
+		rt.metrics.observeVelocityTrip()
+	}
 	rt.webhook.Enqueue(WebhookEventVelocityTripped, map[string]any{
 		"scope": scopeHex, "resource_id": resourceID, "calls": calls,
 		"spend_micros": spend, "reason": core.ErrVelocityTripped,

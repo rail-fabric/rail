@@ -468,13 +468,15 @@ func (p *tomlParser) assignRule(key string, v tval, lineNo, keyCol, valCol int) 
 	field := "rules[" + itoa(p.ruleIdx) + "]." + key
 	switch key {
 	case "resource_id", "rate_limit", "max_amount_minor", "spend_limit_minor", "escrow_threshold_minor",
-		"auto_release_after_ms", "max_calls_per_window", "max_spend_micros_per_window", "window_ms":
+		"auto_release_after_ms", "max_calls_per_window", "max_spend_micros_per_window", "window_ms",
+		"max_request_bytes":
 		if v.kind != 'i' {
 			p.err(lineNo, valCol, field, CodeField, "expected integer")
 			return false
 		}
 		if key == "resource_id" || key == "rate_limit" || key == "auto_release_after_ms" ||
-			key == "max_calls_per_window" || key == "max_spend_micros_per_window" || key == "window_ms" {
+			key == "max_calls_per_window" || key == "max_spend_micros_per_window" || key == "window_ms" ||
+			key == "max_request_bytes" {
 			n, st := parseU64Token(v.num)
 			if st != 0 {
 				p.err(lineNo, valCol, field, CodeRange, rangeMessage(st))
@@ -484,6 +486,7 @@ func (p *tomlParser) assignRule(key string, v tval, lineNo, keyCol, valCol int) 
 				"resource_id": rfResourceID, "rate_limit": rfRateLimit,
 				"auto_release_after_ms": rfAutoRelease, "max_calls_per_window": rfMaxCalls,
 				"max_spend_micros_per_window": rfMaxSpend, "window_ms": rfWindowMs,
+				"max_request_bytes": rfMaxRequest,
 			}
 			bit := bits[key]
 			if key == "resource_id" && n < 1 {
@@ -509,6 +512,8 @@ func (p *tomlParser) assignRule(key string, v tval, lineNo, keyCol, valCol int) 
 				r.maxSpendMicros = n
 			case "window_ms":
 				r.windowMs = n
+			case "max_request_bytes":
+				r.maxRequestBytes = n
 			}
 			return true
 		}
@@ -558,6 +563,27 @@ func (p *tomlParser) assignRule(key string, v tval, lineNo, keyCol, valCol int) 
 		}
 		r.seen |= rfOps
 		r.ops = mask
+		return true
+	case "allowed_content_types", "deny_body_patterns":
+		if v.kind != 'a' {
+			p.err(lineNo, valCol, field, CodeField, "expected string array")
+			return false
+		}
+		if key == "allowed_content_types" {
+			if r.seen&rfContentTypes != 0 {
+				p.err(lineNo, keyCol, field, CodeDuplicateKey, "duplicate key")
+				return false
+			}
+			r.seen |= rfContentTypes
+			r.contentTypes = append([]string(nil), v.arr...)
+		} else {
+			if r.seen&rfDenyPatterns != 0 {
+				p.err(lineNo, keyCol, field, CodeDuplicateKey, "duplicate key")
+				return false
+			}
+			r.seen |= rfDenyPatterns
+			r.denyPatterns = append([]string(nil), v.arr...)
+		}
 		return true
 	case "require_escrow":
 		if v.kind != 'b' {

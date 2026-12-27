@@ -43,12 +43,14 @@ const (
 	serveReceiptPrefix   = "/.well-known/rail-receipt/"
 	serveIPCDelegatePath = "/rail/ipc/delegate"
 	serveHealthPath      = "/healthz"
+	serveReadyPath       = "/readyz"
+	serveMetricsPath     = "/metrics"
 	serveReadHeaderLimit = 5 * time.Second
 	serveReadLimit       = 60 * time.Second
 	serveWriteLimit      = 120 * time.Second
 	serveIdleLimit       = 60 * time.Second
 	serveMaxHeaderBytes  = 64 << 10
-	serveShutdownLimit   = 10 * time.Second
+	serveShutdownLimit   = 30 * time.Second
 )
 
 // serveTickSource is the logical tick source used by serve runtimes. Tests may
@@ -102,6 +104,7 @@ type serveRuntime struct {
 	delegationPath   string
 	controlPath      string
 	webhook          *webhookDispatcher
+	metrics          *metricsRegistry
 	stopWorker       chan struct{}
 	workerWG         sync.WaitGroup
 	seenMu           sync.Mutex
@@ -837,6 +840,7 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 		delegationPath: filepath.Join(baseDir, ".rail", "delegations.json"),
 		controlPath:    filepath.Join(baseDir, ".rail", "circuit-control.json"),
 		webhook:        webhookDisp,
+		metrics:        newMetricsRegistry(),
 		seenVetoes:     map[string]bool{}, seenLeases: map[string]bool{}, seenReleased: map[string]bool{},
 	}
 	rtRef = rt
@@ -857,7 +861,17 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 		OnClearing: rt.recordClearing, AllowPrivateHosts: cfg.AllowPrivateHosts,
 		CompactReceiptPointers: cfg.CompactReceiptPointers,
 		Authority:              auth, NextSequence: rt.nextSequence, AuthorityMu: &rt.authMu,
-		EscrowTicketPath: rt.ticketPath,
+		EscrowTicketPath:     rt.ticketPath,
+		ScrubResponseSecrets: cfg.ScrubResponseSecrets,
+		CanaryTokens:         cfg.CanaryTokens,
+		OnEgressGuardBlocked: func(resourceID uint64, detail string) {
+			rt.webhook.Enqueue(WebhookEventEgressGuardBlocked, map[string]any{
+				"resource_id": resourceID, "detail": detail, "reason": core.ErrEgressGuardBlocked,
+			})
+		},
+		OnDecision: func(decision uint8, reason core.ReasonCode, latency time.Duration) {
+			rt.observeDecision(decision, reason, latency)
+		},
 		OnEscrowRequired: func(t core.EscrowTicket) {
 			rt.webhook.Enqueue(WebhookEventEscrowRequired, map[string]any{
 				"escrow_id": t.EscrowID, "request_digest": t.RequestDigest,
@@ -1063,8 +1077,19 @@ func (h *serveHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeServeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 			return
 		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"status":"ok"}` + "\n"))
+		}
+	case serveReadyPath:
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET")
+			writeServeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+			return
+		}
 		if h.rt != nil {
-			if herr := h.rt.authorityHealthy(); herr != nil {
+			if herr := h.rt.readyError(); herr != nil {
 				writeServeError(w, http.StatusServiceUnavailable, herr.Code)
 				return
 			}
@@ -1072,8 +1097,10 @@ func (h *serveHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		if r.Method == http.MethodGet {
-			_, _ = w.Write([]byte(`{"status":"ok"}` + "\n"))
+			_, _ = w.Write([]byte(`{"status":"ready"}` + "\n"))
 		}
+	case serveMetricsPath:
+		h.rt.handleMetrics(w, r)
 	case serveMCPPath:
 		h.mcp.ServeHTTP(w, r)
 	case serveIPCDelegatePath:
@@ -1230,12 +1257,13 @@ func serve(ctx context.Context, args []string) int {
 	webhookURL := fs.String("webhook-url", "", "signed outbound webhook URL (SPEC-026)")
 	webhookSecretFile := fs.String("webhook-secret-file", "", "file containing webhook HMAC secret (hex or text)")
 	webhookSigningKeyFile := fs.String("webhook-signing-key-file", "", "file containing Ed25519 webhook signing seed (hex)")
+	metricsAddrFlag := fs.String("metrics-addr", "", "optional separate listen address for OpenMetrics /metrics (SPEC-027)")
 	jsonOut := fs.Bool("json", false, "emit JSON startup diagnostics")
 	if ok, code := parse(fs, args); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "USAGE: serve [--config F] [--listen ADDR] [--allow-private-hosts] [--webhook-url URL] [--webhook-secret-file F] [--webhook-signing-key-file F] [--json]")
+		fmt.Fprintln(os.Stderr, "USAGE: serve [--config F] [--listen ADDR] [--allow-private-hosts] [--webhook-url URL] [--webhook-secret-file F] [--webhook-signing-key-file F] [--metrics-addr ADDR] [--json]")
 		return exitUsage
 	}
 	configPath := *cfgPath
@@ -1245,7 +1273,7 @@ func serve(ctx context.Context, args []string) int {
 		}
 	}
 	if configPath == "" {
-		fmt.Fprintln(os.Stderr, "USAGE: serve [--config F] [--listen ADDR] [--allow-private-hosts] [--webhook-url URL] [--webhook-secret-file F] [--webhook-signing-key-file F] [--json]")
+		fmt.Fprintln(os.Stderr, "USAGE: serve [--config F] [--listen ADDR] [--allow-private-hosts] [--webhook-url URL] [--webhook-secret-file F] [--webhook-signing-key-file F] [--metrics-addr ADDR] [--json]")
 		return exitUsage
 	}
 	cfg, cerr := loadWorkspaceConfig(configPath)
@@ -1331,6 +1359,26 @@ func serve(ctx context.Context, args []string) int {
 		IdleTimeout:       serveIdleLimit,
 		MaxHeaderBytes:    serveMaxHeaderBytes,
 	}
+	var metricsSrv *http.Server
+	if strings.TrimSpace(*metricsAddrFlag) != "" {
+		mln, merr := net.Listen("tcp", strings.TrimSpace(*metricsAddrFlag))
+		if merr != nil {
+			fmt.Fprintln(os.Stderr, "IO_ERROR: metrics listen failed")
+			return exitUsage
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc(serveMetricsPath, rt.handleMetrics)
+		mux.HandleFunc(serveHealthPath, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}` + "\n"))
+		})
+		metricsSrv = &http.Server{
+			Handler: mux, ReadHeaderTimeout: serveReadHeaderLimit,
+			ReadTimeout: serveReadLimit, WriteTimeout: serveWriteLimit, IdleTimeout: serveIdleLimit,
+		}
+		go func() { _ = metricsSrv.Serve(mln) }()
+	}
 	diag := serveDiagnostics{
 		Listening: listenAddr, MCPEndpoint: "http://" + listenAddr + serveMCPPath,
 		DiscoveryURL: "http://" + listenAddr + serveDiscoveryPath, ProxyURL: "http://" + listenAddr,
@@ -1357,6 +1405,9 @@ func serve(ctx context.Context, args []string) int {
 		defer cancel()
 		if serr := srv.Shutdown(shutdownCtx); serr != nil {
 			_ = srv.Close()
+		}
+		if metricsSrv != nil {
+			_ = metricsSrv.Shutdown(shutdownCtx)
 		}
 		if !*jsonOut {
 			fmt.Fprintln(os.Stderr, "rail serve stopped")

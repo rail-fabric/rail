@@ -123,6 +123,9 @@ const (
 	rfMaxCalls
 	rfMaxSpend
 	rfWindowMs
+	rfMaxRequest
+	rfContentTypes
+	rfDenyPatterns
 )
 
 type rawRule struct {
@@ -137,6 +140,9 @@ type rawRule struct {
 	maxCalls        uint64
 	maxSpendMicros  uint64
 	windowMs        uint64
+	maxRequestBytes uint64
+	contentTypes    []string
+	denyPatterns    []string
 	label           string
 	seen            uint32
 	line, col       int
@@ -294,6 +300,61 @@ func compileRaw(raw rawPolicy) Result {
 		} else if r.windowMs < 1 || r.windowMs > 86400000 {
 			add(r.line, r.col, field("window_ms"), CodeRange, "window_ms must be 1..86400000")
 		}
+		if r.seen&rfMaxRequest != 0 && (r.maxRequestBytes < 1 || r.maxRequestBytes > uint64(core.MaxStreamBodyBytes)) {
+			add(r.line, r.col, field("max_request_bytes"), CodeRange, "max_request_bytes must be 1..16777216")
+		}
+		if r.seen&rfContentTypes != 0 {
+			if len(r.contentTypes) < 1 || len(r.contentTypes) > core.MaxGuardContentTypes {
+				add(r.line, r.col, field("allowed_content_types"), CodeRange, "allowed_content_types must have 1..4 entries")
+			}
+			total := 0
+			for _, ct := range r.contentTypes {
+				if len(ct) < 1 || len(ct) > 64 {
+					add(r.line, r.col, field("allowed_content_types"), CodeRange, "content type must be 1..64 bytes")
+					continue
+				}
+				for i := 0; i < len(ct); i++ {
+					c := ct[i]
+					if c < 0x21 || c > 0x7e || c == ',' || c == ';' {
+						add(r.line, r.col, field("allowed_content_types"), CodeRange, "content type has invalid byte")
+						break
+					}
+				}
+				total += len(ct)
+			}
+			if len(r.contentTypes) > 0 {
+				total += len(r.contentTypes) - 1
+			}
+			if total > core.MaxGuardContentTypeBytes {
+				add(r.line, r.col, field("allowed_content_types"), CodeRange, "allowed_content_types exceeds 64 bytes")
+			}
+		}
+		if r.seen&rfDenyPatterns != 0 {
+			if len(r.denyPatterns) < 1 || len(r.denyPatterns) > core.MaxGuardPatterns {
+				add(r.line, r.col, field("deny_body_patterns"), CodeRange, "deny_body_patterns must have 1..4 entries")
+			}
+			total := 0
+			for _, pat := range r.denyPatterns {
+				if len(pat) < 1 || len(pat) > core.MaxGuardPatternBytes {
+					add(r.line, r.col, field("deny_body_patterns"), CodeRange, "deny pattern must be 1..32 bytes")
+					continue
+				}
+				for i := 0; i < len(pat); i++ {
+					c := pat[i]
+					if c < 0x20 || c > 0x7e {
+						add(r.line, r.col, field("deny_body_patterns"), CodeRange, "deny pattern has invalid byte")
+						break
+					}
+				}
+				total += len(pat)
+			}
+			if len(r.denyPatterns) > 0 {
+				total += len(r.denyPatterns) - 1
+			}
+			if total > core.MaxGuardPatternsBytes {
+				add(r.line, r.col, field("deny_body_patterns"), CodeRange, "deny_body_patterns exceeds 128 bytes")
+			}
+		}
 	}
 	if len(diags) > 0 {
 		return diagResult(diags)
@@ -347,6 +408,9 @@ func compileRaw(raw rawPolicy) Result {
 				MaxCallsPerWindow:       r.maxCalls,
 				MaxSpendMicrosPerWindow: r.maxSpendMicros,
 				WindowMs:                r.windowMs,
+				MaxRequestBytes:         uint32(r.maxRequestBytes),
+				AllowedContentTypes:     strings.Join(r.contentTypes, ","),
+				DenyBodyPatterns:        strings.Join(r.denyPatterns, "\n"),
 			},
 		}
 		infos[i] = RuleInfo{ResourceID: r.resourceID, Label: r.label}

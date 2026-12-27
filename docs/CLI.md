@@ -40,10 +40,13 @@ rail lease delegate     --parent <lease-id|root> --spend-limit MICROS --ttl DURA
                         [--scope PATTERN]... [--method METHOD]... [--workspace D] [--json]
 rail lease list|revoke <id> [--reason TEXT] [--workspace D] [--json]
 rail doctor             [--workspace D] [--json]
+rail recover            --workspace D [--dry-run] [--repair-tail] [--json]
+rail audit query        [--since DURATION] [--decision ALLOW|DENY|ESCROW] [--reason CODE]
+                        [--workspace D] [--json]
 rail platforms          [--json]
 rail serve              [--config F] [--listen ADDR] [--allow-private-hosts]
                         [--webhook-url URL] [--webhook-secret-file F]
-                        [--webhook-signing-key-file F] [--json]
+                        [--webhook-signing-key-file F] [--metrics-addr ADDR] [--json]
 rail proof export       --url URL --sequence N --out F [--json]
 rail verify receipt     --receipt F --entry F --pub HEX [--mldsa-pub HEX] [--alg 8|19|both]
                         [--json] [--pretty]
@@ -281,6 +284,9 @@ enables the flag.
 | `/.well-known/agent-plugin.json` | `GET` | Rail discovery metadata (`extensions["org.rail"]` advertises the MCP endpoint, proxy URL, tools, trust-bundle URL/digest, and clearing headers). This is a Rail discovery document, **not** a claim of Agent Plugins specification conformance; the published Agent Plugins 1.x specification uses `plugin.json` at the plugin root and Rail ships no plugin manifest. |
 | `/rail/proof/<sequence>` | `GET` | Self-contained offline clearing proof bundle for a recorded sequence. Unknown sequences return `404`; other methods return `405`. |
 | `/.well-known/rail-receipt/<receipt_id>` | `GET`, `HEAD` | Compact pointer mode (`compact_receipt_pointers = true`): serves the full signed COSE/hybrid clearing receipt for a 64-hex receipt id retained for 5 minutes (256-entry cap). Malformed/uppercase ids return `400`; unknown or expired ids `404`; other methods `405`. |
+| `/healthz` | `GET` | Process liveness (always `200` while the HTTP server is running). |
+| `/readyz` | `GET` | Readiness: custodian secret loaded, active policy snapshot, witness set, and authority lease healthy; `503` with the failing code otherwise. |
+| `/metrics` | `GET` | OpenMetrics/Prometheus text with bounded-cardinality labels only (`rail_clearing_decisions_total{decision,reason}`, `rail_clearing_latency_seconds`, `rail_velocity_trips_total`, `rail_escrow_pending`, `rail_webhook_queue_depth`, `rail_active_leases`). Also served on `--metrics-addr` when configured. |
 | `/rail/ipc/delegate` | `POST` | Loopback-only local custodian IPC endpoint for programmatic sub-agent budget delegation (SPEC-026). Accepts `{parent_lease_id, spend_limit_micros, ttl_ms, scopes, methods}` and returns the attenuated child lease JSON; non-loopback callers receive `403`. |
 
 **Autonomous escrow and velocity circuits (SPEC-025).** A policy rule with
@@ -300,6 +306,21 @@ the hot-path evaluator uses fixed-size ring buckets with zero heap allocations
 and trips to `VELOCITY_TRIPPED`, blocking later mutations, freezing pending
 tickets for the scope, and emitting a signed denial receipt. `rail circuit
 status` reads persisted trips; `rail circuit reset --lease <id>` clears them.
+
+**Crash recovery, egress guard, and audit (SPEC-027).** `rail recover
+--workspace D [--dry-run] [--repair-tail] [--json]` validates `.rail/cli.wal`,
+`.rail/receipts/serve.wal`, `.rail/escrow-tickets.json`, and
+`.rail/delegations.json`; torn WAL tails and checksum corruption exit `1` with
+structured diagnostics, and `--repair-tail` truncates only an incomplete
+uncommitted trailing WAL frame while preserving intact prior frames. Policy
+rules accept `max_request_bytes`, `allowed_content_types` (1–4 media types),
+and `deny_body_patterns` (1–4 bounded printable substrings; RAILPOL2 v3,
+evaluated deterministically without regex in under 2 microseconds).
+Workspace config `scrub_response_secrets: true` with `canary_tokens` redacts
+registered canary values from upstream responses and denies requests that echo
+them (`EGRESS_GUARD_BLOCKED`, also emitted as a webhook event).
+`rail audit query [--since DURATION] [--decision ALLOW|DENY|ESCROW] [--reason CODE] [--workspace D] [--json]`
+filters local clearing metadata and escrow ticket records.
 
 **Signed webhooks and delegation (SPEC-026).** `rail serve --webhook-url URL`
 dispatches bounded, non-blocking JSON events (`ESCROW_REQUIRED`,

@@ -66,6 +66,10 @@ func run(args []string) int {
 		return runCircuit(args[1:])
 	case "lease":
 		return runLease(args[1:])
+	case "recover":
+		return runRecover(args[1:])
+	case "audit":
+		return runAudit(args[1:])
 	case "__sandbox-init":
 		return runSandboxInit(args[1:])
 	case "help", "-h", "--help":
@@ -87,6 +91,8 @@ func usage() {
   rail policy test --file F --cases F [--json]
   rail policy diff --old F --new F --cases F [--json]
   rail doctor [--workspace D] [--json]
+  rail recover --workspace D [--dry-run] [--repair-tail] [--json]
+  rail audit query [--since DURATION] [--decision ALLOW|DENY|ESCROW] [--reason CODE] [--workspace D] [--json]
   rail exec [--config F] [--workload-id HEX32] [--amount N] [--resource N] [--no-policy]
             [--require-i1] [--external-isolation] [--namespace] [--sandbox] [--json] -- CMD [ARGS...]
   rail approve --workspace D [--escrow-id HEX32] [--json]

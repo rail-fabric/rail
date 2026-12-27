@@ -74,6 +74,8 @@ const (
 	ReasonVelocityTripped   ReasonCode = 158
 	ReasonEscrowPending     ReasonCode = 159
 	ReasonDelegationInvalid ReasonCode = 160
+	// SPEC-027 egress guard reason code.
+	ReasonEgressGuardBlocked ReasonCode = 161
 )
 
 var reasonNames = [...]string{
@@ -140,6 +142,7 @@ var reasonNames = [...]string{
 	ReasonVelocityTripped:       "VELOCITY_TRIPPED",
 	ReasonEscrowPending:         "ESCROW_PENDING",
 	ReasonDelegationInvalid:     "DELEGATION_INVALID",
+	ReasonEgressGuardBlocked:    "EGRESS_GUARD_BLOCKED",
 }
 
 // ReasonName returns the stable ASCII name for a reason code.
@@ -271,9 +274,10 @@ const (
 	ErrSpendLimitExceeded    = "SPEND_LIMIT_EXCEEDED"
 	ErrRateLimitExceeded     = "RATE_LIMIT_EXCEEDED"
 	// SPEC-025 velocity, autonomous escrow, and SPEC-026 delegation codes.
-	ErrVelocityTripped   = "VELOCITY_TRIPPED"
-	ErrEscrowPending     = "ESCROW_PENDING"
-	ErrEscrowVetoed      = "ESCROW_VETOED"
-	ErrDelegationInvalid = "DELEGATION_INVALID"
-	ErrWebhookInvalid    = "WEBHOOK_INVALID"
+	ErrVelocityTripped    = "VELOCITY_TRIPPED"
+	ErrEscrowPending      = "ESCROW_PENDING"
+	ErrEscrowVetoed       = "ESCROW_VETOED"
+	ErrDelegationInvalid  = "DELEGATION_INVALID"
+	ErrWebhookInvalid     = "WEBHOOK_INVALID"
+	ErrEgressGuardBlocked = "EGRESS_GUARD_BLOCKED"
 )

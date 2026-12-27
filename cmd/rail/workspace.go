@@ -63,6 +63,8 @@ type workspaceConfig struct {
 	WebhookURL                 string            `json:"webhook_url,omitempty"`
 	WebhookSecretFile          string            `json:"webhook_secret_file,omitempty"`
 	WebhookSigningKeyFile      string            `json:"webhook_signing_key_file,omitempty"`
+	ScrubResponseSecrets       bool              `json:"scrub_response_secrets,omitempty"`
+	CanaryTokens               []string          `json:"canary_tokens,omitempty"`
 }
 
 // serveToolConfig binds one MCP tool name to a policy resource and a pinned

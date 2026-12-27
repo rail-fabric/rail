@@ -44,6 +44,10 @@ type PolicyRule struct {
 	MaxCallsPerWindow       uint64
 	MaxSpendMicrosPerWindow uint64
 	WindowMs                uint64
+	// SPEC-027 egress guard extensions (RAILPOL2 v3 only).
+	MaxRequestBytes     uint32
+	AllowedContentTypes string // comma-separated media types
+	DenyBodyPatterns    string // newline-separated printable substrings
 }
 
 const PolicyRuleFlagRequireEscrow = 0x0001
@@ -200,7 +204,8 @@ func ParsePolicy(b []byte) (*CompiledPolicy, *Error) {
 		if binary.LittleEndian.Uint32(rb[44:48]) != 0 {
 			return nil, errCode(ErrMalformed, "rule reserved nonzero")
 		}
-		if r.AutoReleaseAfterMs != 0 || r.MaxCallsPerWindow != 0 || r.MaxSpendMicrosPerWindow != 0 || r.WindowMs != 0 {
+		if r.AutoReleaseAfterMs != 0 || r.MaxCallsPerWindow != 0 || r.MaxSpendMicrosPerWindow != 0 || r.WindowMs != 0 ||
+			r.MaxRequestBytes != 0 || r.AllowedContentTypes != "" || r.DenyBodyPatterns != "" {
 			return nil, errCode(ErrMalformed, "rule extended fields on RAILPOL1")
 		}
 		if i > 0 && r.ResourceID <= prev {
@@ -237,7 +242,8 @@ func BuildPolicy(policyEpoch, authorityEpoch, minPolicyEpoch, leaseTTL, maxEscro
 	binary.LittleEndian.PutUint64(out[48:56], maxEscrowTicks)
 	binary.LittleEndian.PutUint16(out[56:58], defaultAllowedOps)
 	for i, r := range rules {
-		if r.AutoReleaseAfterMs != 0 || r.MaxCallsPerWindow != 0 || r.MaxSpendMicrosPerWindow != 0 || r.WindowMs != 0 {
+		if r.AutoReleaseAfterMs != 0 || r.MaxCallsPerWindow != 0 || r.MaxSpendMicrosPerWindow != 0 || r.WindowMs != 0 ||
+			r.MaxRequestBytes != 0 || r.AllowedContentTypes != "" || r.DenyBodyPatterns != "" {
 			return nil, errCode(ErrMalformed, "RAILPOL1 cannot encode extended rule fields")
 		}
 		off := PolicyHeaderSize + i*PolicyRuleSize

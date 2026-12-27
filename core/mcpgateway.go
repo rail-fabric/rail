@@ -95,6 +95,18 @@ type AgentEgressConfig struct {
 	// OnDeny, when set, is called for every denied egress attempt with the
 	// stable error code (used for DENY webhook events, SPEC-026).
 	OnDeny func(resourceID uint64, code string)
+	// ScrubResponseSecrets redacts registered canary/secret values from
+	// upstream response bodies and headers before returning to the workload.
+	ScrubResponseSecrets bool
+	// SecretValues and CanaryTokens are registered values checked by the
+	// egress guard and scrubbed when ScrubResponseSecrets is enabled.
+	SecretValues [][]byte
+	CanaryTokens []string
+	// OnEgressGuardBlocked is invoked when the egress guard denies a request.
+	OnEgressGuardBlocked func(resourceID uint64, detail string)
+	// OnDecision, when set, observes every clearing attempt decision, reason,
+	// and latency for bounded-cardinality telemetry (SPEC-027).
+	OnDecision func(decision uint8, reason ReasonCode, latency time.Duration)
 }
 
 func (c *AgentEgressConfig) validate() *Error {
@@ -220,9 +232,22 @@ func (c *AgentEgressConfig) verifyEgressApproval(approval []byte, digest [32]byt
 // monetary amount (minor units) that policy max_amount_minor, cumulative
 // spend_limit_minor, escrow_threshold_minor, and rate_limit are evaluated on.
 func (c *AgentEgressConfig) executeEgressWithApprovalAmount(secretID [16]byte, resourceID uint64, method uint8, host string, port uint16, path string, headers []EgressHeader, body []byte, idemKey [16]byte, class IdempotencyClass, approval []byte, amountMinor int64) (EgressResult, *Error) {
+	start := time.Now()
 	res, err := c.executeEgressCore(secretID, resourceID, method, host, port, path, headers, body, idemKey, class, approval, amountMinor)
 	if err != nil && c.OnDeny != nil {
 		c.OnDeny(resourceID, err.Code)
+	}
+	if c.OnDecision != nil {
+		decision := uint8(DecisionAllow)
+		reason := ReasonOK
+		if err != nil {
+			decision = DecisionDeny
+			if err.Code == ErrEscrowPending || err.Code == ErrEscrowRequired {
+				decision = DecisionEscrow
+			}
+			reason = ReasonCodeOf(err)
+		}
+		c.OnDecision(decision, reason, time.Since(start))
 	}
 	return res, err
 }
@@ -247,6 +272,16 @@ func (c *AgentEgressConfig) executeEgressCore(secretID [16]byte, resourceID uint
 				return out, errCode(ErrCapabilityDenied, "policy resource not allowed")
 			}
 			return out, errCode(ErrCapabilityDenied, "policy rule constraint")
+		}
+	}
+	if c.Policy != nil {
+		if rule, ok := PolicyRuleLimits(c.Policy, resourceID); ok {
+			if gerr := CheckEgressGuard(&rule, headers, body, c.CanaryTokens, c.SecretValues); gerr != nil {
+				if c.OnEgressGuardBlocked != nil {
+					c.OnEgressGuardBlocked(resourceID, gerr.Detail)
+				}
+				return out, gerr
+			}
 		}
 	}
 	if port == 0 {
@@ -548,6 +583,20 @@ func (c *AgentEgressConfig) executeEgressCore(secretID [16]byte, resourceID uint
 	resp, perr := c.Pipeline.Submit(preq)
 	if perr != nil {
 		return out, perr
+	}
+	if c.ScrubResponseSecrets {
+		var values [][]byte
+		for _, v := range c.SecretValues {
+			if len(v) > 0 {
+				values = append(values, v)
+			}
+		}
+		for _, t := range c.CanaryTokens {
+			if t != "" {
+				values = append(values, []byte(t))
+			}
+		}
+		ScrubEgressResult(&resp.Egress, values)
 	}
 	if c.OnClearing != nil {
 		c.OnClearing(resp.ReceiptSequence, clearingReceipt, statement, attestation)

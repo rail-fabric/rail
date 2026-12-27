@@ -36,6 +36,7 @@ const (
 	WebhookEventLeaseDelegated      = "LEASE_DELEGATED"
 	WebhookEventWitnessEquivocation = "WITNESS_EQUIVOCATION"
 	WebhookEventDeny                = "DENY"
+	WebhookEventEgressGuardBlocked  = "EGRESS_GUARD_BLOCKED"
 
 	webhookQueueSize   = 256
 	webhookMaxAttempts = 3
@@ -177,6 +178,14 @@ func newWebhookDispatcher(rawURL string, secret []byte, signer ed25519.PrivateKe
 	return w, nil
 }
 
+// Depth returns the current bounded queue depth for telemetry.
+func (w *webhookDispatcher) Depth() int {
+	if w == nil {
+		return 0
+	}
+	return len(w.queue)
+}
+
 func (w *webhookDispatcher) Close() {
 	if w == nil {
 		return
@@ -291,7 +300,8 @@ func (w *webhookDispatcher) Enqueue(eventType string, data any) {
 func validWebhookEventType(t string) bool {
 	switch t {
 	case WebhookEventEscrowRequired, WebhookEventEscrowAutoReleased, WebhookEventEscrowVetoed,
-		WebhookEventVelocityTripped, WebhookEventLeaseDelegated, WebhookEventWitnessEquivocation, WebhookEventDeny:
+		WebhookEventVelocityTripped, WebhookEventLeaseDelegated, WebhookEventWitnessEquivocation, WebhookEventDeny,
+		WebhookEventEgressGuardBlocked:
 		return true
 	}
 	return false
