@@ -34,9 +34,16 @@ rail exec               [--config F] [--workload-id HEX32] [--amount N] [--resou
 rail policy test        --file F --cases F [--json]
 rail policy diff        --old F --new F --cases F [--json]
 rail approve            [--workspace D] [--escrow-id HEX32] [--no-exec] [--json]
+rail escrow list|poll <id>|approve <id>|veto <id> --reason TEXT [--workspace D] [--json]
+rail circuit status|reset --lease <id> [--workspace D] [--json]
+rail lease delegate     --parent <lease-id|root> --spend-limit MICROS --ttl DURATION
+                        [--scope PATTERN]... [--method METHOD]... [--workspace D] [--json]
+rail lease list|revoke <id> [--reason TEXT] [--workspace D] [--json]
 rail doctor             [--workspace D] [--json]
 rail platforms          [--json]
-rail serve              [--config F] [--listen ADDR] [--allow-private-hosts] [--json]
+rail serve              [--config F] [--listen ADDR] [--allow-private-hosts]
+                        [--webhook-url URL] [--webhook-secret-file F]
+                        [--webhook-signing-key-file F] [--json]
 rail proof export       --url URL --sequence N --out F [--json]
 rail verify receipt     --receipt F --entry F --pub HEX [--mldsa-pub HEX] [--alg 8|19|both]
                         [--json] [--pretty]
@@ -274,6 +281,38 @@ enables the flag.
 | `/.well-known/agent-plugin.json` | `GET` | Rail discovery metadata (`extensions["org.rail"]` advertises the MCP endpoint, proxy URL, tools, trust-bundle URL/digest, and clearing headers). This is a Rail discovery document, **not** a claim of Agent Plugins specification conformance; the published Agent Plugins 1.x specification uses `plugin.json` at the plugin root and Rail ships no plugin manifest. |
 | `/rail/proof/<sequence>` | `GET` | Self-contained offline clearing proof bundle for a recorded sequence. Unknown sequences return `404`; other methods return `405`. |
 | `/.well-known/rail-receipt/<receipt_id>` | `GET`, `HEAD` | Compact pointer mode (`compact_receipt_pointers = true`): serves the full signed COSE/hybrid clearing receipt for a 64-hex receipt id retained for 5 minutes (256-entry cap). Malformed/uppercase ids return `400`; unknown or expired ids `404`; other methods `405`. |
+| `/rail/ipc/delegate` | `POST` | Loopback-only local custodian IPC endpoint for programmatic sub-agent budget delegation (SPEC-026). Accepts `{parent_lease_id, spend_limit_micros, ttl_ms, scopes, methods}` and returns the attenuated child lease JSON; non-loopback callers receive `403`. |
+
+**Autonomous escrow and velocity circuits (SPEC-025).** A policy rule with
+`require_escrow = true` (or an `escrow_threshold_minor` trigger) may set
+`auto_release_after_ms` in `[100, 86400000]`. An escrow-triggered MCP/proxy
+request then records a deterministic `PENDING` ticket in
+`.rail/escrow-tickets.json` and returns `ESCROW_PENDING`; `rail escrow list`,
+`poll`, `approve`, and `veto --reason` inspect or resolve it. When the delay
+elapses without a veto, a frozen circuit, or an active velocity trip, the serve
+worker commits the escrow, writes a signed clearing receipt under
+`.rail/escrow-receipts/<escrow_id>.receipt` carrying signed extension metadata
+`decision=ALLOW` and `escrow_resolution=AUTO_RELEASED`, and emits
+`ESCROW_AUTO_RELEASED`. `veto` permanently transitions the ticket to `VETOED`
+(`decision=DENY`). Sliding-window rules add optional
+`max_calls_per_window`, `max_spend_micros_per_window`, and `window_ms` fields;
+the hot-path evaluator uses fixed-size ring buckets with zero heap allocations
+and trips to `VELOCITY_TRIPPED`, blocking later mutations, freezing pending
+tickets for the scope, and emitting a signed denial receipt. `rail circuit
+status` reads persisted trips; `rail circuit reset --lease <id>` clears them.
+
+**Signed webhooks and delegation (SPEC-026).** `rail serve --webhook-url URL`
+dispatches bounded, non-blocking JSON events (`ESCROW_REQUIRED`,
+`ESCROW_AUTO_RELEASED`, `ESCROW_VETOED`, `VELOCITY_TRIPPED`, `LEASE_DELEGATED`,
+`WITNESS_EQUIVOCATION`, `DENY`) with `Rail-Webhook-Id`,
+`Rail-Webhook-Timestamp`, and `Rail-Webhook-Signature`
+(`v1=<hex hmac_sha256>` plus optional `ed25519=<hex>` over
+`timestamp + "." + body`). HTTPS is required except for loopback development
+(`http://127.0.0.1` / `localhost`); redirects are refused; retries are bounded
+to 3 attempts with exponential backoff. `rail lease delegate` creates
+attenuated child leases (budget, expiry, scope, method, depth <= 4) and
+revocation cascades to descendants; clearing receipts embed `parent_lease_id`
+and `delegation_depth` extension metadata.
 
 ## 5. Agent and downstream API integration
 

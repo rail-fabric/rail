@@ -56,6 +56,32 @@ substrate silently weakens I1–I4.
   AMD KDS collateral. `--pub` is mandatory unless the development-only
   `--allow-embedded-keys` flag is passed.
 
+## 2A. Phase 3 autonomy controls (SPEC-025, SPEC-026)
+
+- **Autonomous escrow tickets.** A rule-triggered escrow ticket is keyed by the
+  deterministic SHA-256 of domain, request digest, and idempotency key; the
+  ticket store is checksummed and updated under a cross-process lock. A veto
+  is terminal and blocks auto-release; a velocity trip freezes pending tickets
+  for the scope with reason `VELOCITY_TRIPPED`; expired escrows never release.
+  Auto-release mints a signed clearing receipt whose signed extension metadata
+  carries `decision=ALLOW` and `escrow_resolution=AUTO_RELEASED`.
+- **Velocity circuit breaker.** Sliding-window counters are fixed-size and
+  evaluated in the authority hot path without heap allocation. Trips are
+  persisted in the authority state and deny subsequent mutations with a signed
+  `OutcomeFailed` receipt until an explicit operator reset.
+- **Delegation attenuation.** Child leases atomically reserve parent budget
+  under a lock file, require `child.spend_limit <= parent.remaining_budget`,
+  `child.expires_at <= parent.expires_at`, subset scopes and methods, and depth
+  <= 4; revocation cascades to every descendant. The local IPC delegation
+  endpoint rejects non-loopback callers.
+- **Outbound webhooks.** URLs must be HTTPS except loopback development HTTP;
+  userinfo, query, fragment, metadata hosts, and private/link-local resolved
+  addresses are denied and connections are dialed to a validated pinned
+  address with redirects refused. The bounded queue drops overflow instead of
+  stalling clearing; delivery failures retry at most 3 times. Receivers verify
+  the HMAC-SHA256 `v1` signature and optional Ed25519 signature over
+  `timestamp + "." + body`.
+
 ## 3. Attackers considered
 
 | Attacker | Capability | Mitigation / status |
