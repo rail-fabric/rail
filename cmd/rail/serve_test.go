@@ -211,7 +211,7 @@ func TestServeHandlerMCPProxyAndDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	proxyClient := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
-	preq, err := http.NewRequest(http.MethodPost, "http://api.example.test/v1/echo", strings.NewReader(`{"a":1}`))
+	preq, err := http.NewRequest(http.MethodPost, "http://api.example.test/v1/echo", strings.NewReader(`{"amount":0,"a":1}`))
 	if err != nil {
 		t.Fatal(err)
 	}

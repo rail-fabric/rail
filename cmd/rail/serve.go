@@ -49,6 +49,10 @@ const (
 	serveShutdownLimit   = 10 * time.Second
 )
 
+// serveTickSource is the logical tick source used by serve runtimes. Tests may
+// inject a deterministic clock; production uses the monotonic boot clock.
+var serveTickSource core.TickSource = core.BootClock{}
+
 type serveClearingProof struct {
 	receipt     []byte
 	statement   *core.ClearingStatement
@@ -83,6 +87,10 @@ type serveRuntime struct {
 	auth             *core.MutationAuthority
 	authMu           sync.Mutex
 	seq              atomic.Uint64
+	clock            core.TickSource
+	stopRenew        chan struct{}
+	closeOnce        sync.Once
+	renewWG          sync.WaitGroup
 
 	proofMu  sync.Mutex
 	clearing map[uint64]serveClearingProof
@@ -94,19 +102,99 @@ type serveRuntime struct {
 }
 
 func (rt *serveRuntime) Close() {
-	if rt == nil || rt.closed {
+	if rt == nil {
 		return
 	}
-	rt.closed = true
-	if rt.pipeline != nil {
-		rt.pipeline.Close()
+	rt.closeOnce.Do(func() {
+		rt.closed = true
+		if rt.stopRenew != nil {
+			close(rt.stopRenew)
+			rt.renewWG.Wait()
+		}
+		if rt.pipeline != nil {
+			rt.pipeline.Close()
+		}
+		if rt.wal != nil {
+			_ = rt.wal.Close()
+		}
+		if rt.custodian != nil {
+			_ = rt.custodian.Close()
+		}
+	})
+}
+
+// authorityHealthy reports whether the authority can currently authorize a
+// mutation. A lapsed or regressed lease makes /healthz return non-200.
+func (rt *serveRuntime) authorityHealthy() *core.Error {
+	if rt == nil || rt.auth == nil {
+		return nil
 	}
-	if rt.wal != nil {
-		_ = rt.wal.Close()
+	clock := rt.clock
+	if clock == nil {
+		clock = core.BootClock{}
 	}
-	if rt.custodian != nil {
-		_ = rt.custodian.Close()
+	return rt.auth.CheckLease(clock.NowTick())
+}
+
+// renewLeaseOnce renews the authority lease before expiry, or recovers a
+// lapsed lease after a clock jump without resetting authority state.
+func (rt *serveRuntime) renewLeaseOnce() *core.Error {
+	if rt == nil || rt.auth == nil {
+		return nil
 	}
+	clock := rt.clock
+	if clock == nil {
+		clock = core.BootClock{}
+	}
+	now := clock.NowTick()
+	if err := rt.auth.CheckLease(now); err != nil {
+		if err.Code == core.ErrLeaseExpired {
+			return rt.auth.RecoverLease(now)
+		}
+		return err
+	}
+	if err := rt.auth.RenewLease(now); err != nil {
+		if err.Code == core.ErrLeaseRenewTooSoon {
+			return nil
+		}
+		if err.Code == core.ErrLeaseExpired {
+			return rt.auth.RecoverLease(now)
+		}
+		return err
+	}
+	return nil
+}
+
+// startLeaseRenewal launches the background authority lease maintainer. The
+// interval is at least RenewMinInterval (2000 ticks) and at most one third of
+// the configured lease_ttl so renewal always precedes expiry.
+func (rt *serveRuntime) startLeaseRenewal() {
+	if rt == nil || rt.auth == nil || rt.stopRenew != nil {
+		return
+	}
+	ttl := uint64(core.DefaultLeaseTTL)
+	if snap := rt.auth.Snapshot(); snap != nil && snap.LeaseTTL > 0 {
+		ttl = snap.LeaseTTL
+	}
+	intervalMs := ttl / 3
+	if intervalMs < core.RenewMinInterval {
+		intervalMs = core.RenewMinInterval
+	}
+	rt.stopRenew = make(chan struct{})
+	rt.renewWG.Add(1)
+	go func() {
+		defer rt.renewWG.Done()
+		ticker := time.NewTicker(time.Duration(intervalMs) * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-rt.stopRenew:
+				return
+			case <-ticker.C:
+				_ = rt.renewLeaseOnce()
+			}
+		}
+	}()
 }
 
 // nextSequence returns a strictly increasing per-workload envelope sequence
@@ -459,7 +547,11 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 	}
 	var workload [16]byte
 	copy(workload[:], wlBytes)
-	tick := core.BootTick()
+	tickSource := serveTickSource
+	if tickSource == nil {
+		tickSource = core.BootClock{}
+	}
+	tick := tickSource.NowTick()
 	policyPath := resolvePath(baseDir, cfg.Policy)
 	p, rawPolicyBytes, diags, perr := loadCompiledPolicy(policyPath)
 	if perr != nil {
@@ -471,6 +563,9 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 	snap, policyBytes, serr := servePolicySnapshot(p, rawPolicyBytes, tick)
 	if serr != nil {
 		return nil, serr
+	}
+	if snap.LeaseTTL < core.RenewMinInterval {
+		return nil, serveErr(core.ErrInvalidArgument, "serve policy lease_ttl below 2000 ticks")
 	}
 
 	// Attestation identity: the local attest key signs fresh software
@@ -612,7 +707,7 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 		}
 	}
 	pipeline, _, pipeErr := core.OpenEgressPipeline(core.EgressPipelineConfig{
-		Log: receiptLog, WAL: wal, Injector: cust, Sender: sender, StreamSender: streamSender, Tick: core.BootClock{},
+		Log: receiptLog, WAL: wal, Injector: cust, Sender: sender, StreamSender: streamSender, Tick: tickSource,
 		AllowPrivateHosts: cfg.AllowPrivateHosts,
 	})
 	if pipeErr != nil {
@@ -644,8 +739,9 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 		approvers[aid] = escrowApprover
 	}
 	auth, auerr := core.NewMutationAuthority(core.AuthorityConfig{
-		Tick: core.BootClock{}, Log: authLog, Approvers: approvers,
+		Tick: tickSource, Log: authLog, Approvers: approvers,
 		MaxIdempotency: 4096, MaxEscrows: 4096,
+		StatePath: filepath.Join(receiptsDir, "serve-auth.state"),
 	})
 	if auerr != nil {
 		return nil, auerr
@@ -661,12 +757,22 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 		policyBytes: policyBytes, logPriv: logPriv,
 		mldsaSigner: mldsaSigner, mldsaPub: mldsaPub, credentialHeader: credentialHeader,
 		escrowApprover: escrowApprover, escrowRequired: escrowRequired, auth: auth,
+		clock:    tickSource,
 		clearing: map[uint64]serveClearingProof{}, evidence: map[[32]byte][]byte{},
+	}
+	if snap := auth.Snapshot(); snap != nil {
+		var maxSeq uint64
+		for i := 0; i < snap.WorkloadCount; i++ {
+			if snap.Workloads[i].WorkloadID == workload && snap.Workloads[i].LastSequence > maxSeq {
+				maxSeq = snap.Workloads[i].LastSequence
+			}
+		}
+		rt.seq.Store(maxSeq)
 	}
 	agentCfg := core.AgentEgressConfig{
 		Pipeline: pipeline, Custodian: cust, AttestationSource: rt.attest,
 		WorkloadID: workload, FencingToken: 1, PolicyEpoch: 1, AuthorityEpoch: 1,
-		Tick: core.BootClock{}, Policy: snap,
+		Tick: tickSource, Policy: snap,
 		CredentialHeader: credentialHeader, EscrowApprover: escrowApprover,
 		OnClearing: rt.recordClearing, AllowPrivateHosts: cfg.AllowPrivateHosts,
 		Authority: auth, NextSequence: rt.nextSequence, AuthorityMu: &rt.authMu,
@@ -728,13 +834,14 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 	proxy, perr2 := core.NewProxyHandler(core.ProxyConfig{
 		Agent: agentCfg, AllowedHosts: cfg.Hosts, SecretID: secretID, ResourceID: resourceID,
 		PathPrefix: cfg.PathPrefix, MaxBodyBytes: cfg.MaxBodyBytes, TLSConfig: tlsCfg,
-		AllowPrivateHosts: cfg.AllowPrivateHosts, AmountMinor: cfg.AmountMinor,
+		AllowPrivateHosts: cfg.AllowPrivateHosts, DefaultAmountMinor: cfg.DefaultAmountMinor,
 	})
 	if perr2 != nil {
 		return nil, perr2
 	}
 	rt.mcp = gateway
 	rt.proxy = proxy
+	rt.startLeaseRenewal()
 	cleanupCust, cleanupWal, cleanupPipe = false, false, false
 	return rt, nil
 }
@@ -854,6 +961,12 @@ func (h *serveHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Allow", "GET")
 			writeServeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 			return
+		}
+		if h.rt != nil {
+			if herr := h.rt.authorityHealthy(); herr != nil {
+				writeServeError(w, http.StatusServiceUnavailable, herr.Code)
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)

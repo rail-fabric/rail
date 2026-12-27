@@ -1,6 +1,6 @@
 {
   "name": "@rail-fabric/rail-wire",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Strict wire-format codecs for Rail durable receipt WAL frames and RAILPOL2 compiled policies (SPEC-003, SPEC-007)",
   "license": "Apache-2.0",
   "type": "module",
@@ -23,7 +23,6 @@
   "files": [
     "index.js",
     "policy2.js",
-    "policy2.d.ts",
     "index.d.ts",
     "LICENSE",
     "NOTICE",

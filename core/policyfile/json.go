@@ -402,8 +402,8 @@ func (p *jsonParser) convert(root jval) bool {
 				p.raw.seen |= pfMinPolicyEpoch
 				p.raw.minLine, p.raw.minCol = m.keyLine, m.keyCol
 			case "lease_ttl":
-				if n < 1 || n > 60000 {
-					p.err(m.val.line, m.val.col, field, CodeRange, "lease_ttl must be 1..60000")
+				if n < 1 || n > 3600000 {
+					p.err(m.val.line, m.val.col, field, CodeRange, "lease_ttl must be 1..3600000")
 					return false
 				}
 				p.raw.leaseTTL = n

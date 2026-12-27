@@ -6,6 +6,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import net from 'node:net';
+import { Readable } from 'node:stream';
 import {
   SdkError,
   verifyClearingReceipt,
@@ -255,4 +258,104 @@ test('receipt lifetime rejects evicted replays and future timestamps', async () 
     () => verifyClearingRequest({ method: 'POST', host: 'api.example.test', path: '/v1/echo?x=1', headers: headersFor(HYBRID_RECEIPT_HEADER), body: BODY, trust, nowMs: issued - 5001, replayWindowMs: 300000 }),
     (e) => e instanceof RailClearingError && e.code === 'RECEIPT_EXPIRED' && e.status === 403,
   );
+});
+
+
+test('bare node:http middleware buffers streams, chunks, replay 409, and oversize 413', async () => {
+  const trust = verifyTrustBundle(TRUST_BUNDLE);
+  const start = (mw) => new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      mw(req, res, () => { res.statusCode = 204; res.end('ok'); });
+    });
+    server.listen(0, '127.0.0.1', () => resolve(server));
+  });
+  const send = (port, headers, body, chunks = false) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/v1/echo?x=1', headers }, (res) => {
+      const parts = [];
+      res.on('data', (c) => parts.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(parts).toString() }));
+    });
+    req.on('error', reject);
+    if (chunks) {
+      req.write(body.subarray(0, 5));
+      setTimeout(() => req.end(body.subarray(5)), 10);
+    } else {
+      req.end(body);
+    }
+  });
+  const headers = headersFor(HYBRID_RECEIPT_HEADER);
+  let nextCalls = 0;
+  const mw = createClearingMiddleware({ trust, now: () => VECTOR_NOW, replayWindowMs: 300000 });
+  const server = await start((req, res, next) => mw(req, res, () => { nextCalls += 1; next(); }));
+  const port = server.address().port;
+  const r1 = await send(port, headers, BODY, true);
+  assert.equal(r1.status, 204);
+  assert.equal(nextCalls, 1);
+  const r2 = await send(port, headers, BODY);
+  assert.equal(r2.status, 409);
+  assert.equal(r2.body.includes('REPLAY_DETECTED'), true);
+  assert.equal(nextCalls, 1);
+  await new Promise((r) => server.close(r));
+
+  // Oversize body is rejected with 413 and never calls next.
+  let overNext = 0;
+  const mwOver = createClearingMiddleware({ trust, now: () => VECTOR_NOW, maxBodyBytes: 10 });
+  const serverOver = await start((req, res, next) => mwOver(req, res, () => { overNext += 1; next(); }));
+  const rOver = await send(serverOver.address().port, headers, BODY);
+  assert.equal(rOver.status, 413);
+  assert.equal(rOver.body.includes('RESOURCE_EXHAUSTED'), true);
+  assert.equal(overNext, 0);
+  await new Promise((r) => serverOver.close(r));
+
+  // Mid-stream chunked oversize rejects before end on a readable request.
+  const streamReq = Readable.from([Buffer.from('123456'), Buffer.from('789012')]);
+  streamReq.method = 'POST';
+  streamReq.url = '/v1/echo?x=1';
+  streamReq.headers = headers;
+  const streamRes = { statusCode: 0, body: null, status(c) { this.statusCode = c; return this; }, json(v) { this.body = v; return this; } };
+  let streamNext = 0;
+  const mwChunk = createClearingMiddleware({ trust, now: () => VECTOR_NOW, maxBodyBytes: 10 });
+  await mwChunk(streamReq, streamRes, () => { streamNext += 1; });
+  assert.equal(streamRes.statusCode, 413);
+  assert.equal(streamRes.body.error, 'RESOURCE_EXHAUSTED');
+  assert.equal(streamNext, 0);
+});
+
+test('bare node:http middleware rejects consumed streams and ignores aborted sockets', async () => {
+  const trust = verifyTrustBundle(TRUST_BUNDLE);
+  const mw = createClearingMiddleware({ trust, now: () => VECTOR_NOW });
+  const headers = headersFor(HYBRID_RECEIPT_HEADER);
+
+  // Consumed stream: clear raw request body required error, never next.
+  const consumed = {
+    method: 'POST', url: '/v1/echo?x=1', headers,
+    readableEnded: true, destroyed: false, aborted: false,
+    on() {}, off() {}, pipe() {}, resume() {},
+  };
+  const res = { statusCode: 0, body: null, status(c) { this.statusCode = c; return this; }, json(v) { this.body = v; return this; } };
+  let consumedNext = 0;
+  await mw(consumed, res, () => { consumedNext += 1; });
+  assert.equal(res.statusCode, 400);
+  assert.equal(res.body.error, 'CLEARING_DENIED');
+  assert.equal(res.body.detail, 'raw request body required');
+  assert.equal(consumedNext, 0);
+
+  // Aborted socket: middleware must not call next or crash the server.
+  let abortedNext = 0;
+  const server = http.createServer((req, res) => {
+    mw(req, res, () => { abortedNext += 1; res.statusCode = 204; res.end(); });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  await new Promise((resolve, reject) => {
+    const sock = net.connect(port, '127.0.0.1', () => {
+      const hdrs = Object.entries(headers).map(([k, v]) => `${k}: ${v}`).join('\r\n');
+      sock.write(`POST /v1/echo?x=1 HTTP/1.1\r\n${hdrs}\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhello`);
+      setTimeout(() => { sock.destroy(); resolve(); }, 20);
+    });
+    sock.on('error', (e) => { if (e.code !== 'ECONNRESET' && e.code !== 'EPIPE') reject(e); else resolve(); });
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(abortedNext, 0);
+  await new Promise((r) => server.close(r));
 });

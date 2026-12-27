@@ -266,7 +266,7 @@ func TestPolicyRoundTripAndValidation(t *testing.T) {
 		{"authority zero", func(b []byte) { binary.LittleEndian.PutUint64(b[24:32], 0) }},
 		{"min > epoch", func(b []byte) { binary.LittleEndian.PutUint64(b[32:40], 4) }},
 		{"ttl zero", func(b []byte) { binary.LittleEndian.PutUint64(b[40:48], 0) }},
-		{"ttl too big", func(b []byte) { binary.LittleEndian.PutUint64(b[40:48], 60001) }},
+		{"ttl too big", func(b []byte) { binary.LittleEndian.PutUint64(b[40:48], 3600001) }},
 		{"escrow zero", func(b []byte) { binary.LittleEndian.PutUint64(b[48:56], 0) }},
 		{"escrow too big", func(b []byte) { binary.LittleEndian.PutUint64(b[48:56], 86400001) }},
 		{"default ops bits", func(b []byte) { binary.LittleEndian.PutUint16(b[56:58], 8) }},

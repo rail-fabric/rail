@@ -410,8 +410,8 @@ func (p *tomlParser) assignTop(key string, v tval, lineNo, keyCol, valCol int) b
 			bit = pfMinPolicyEpoch
 		case "lease_ttl":
 			bit = pfLeaseTTL
-			if n < 1 || n > 60000 {
-				p.err(lineNo, valCol, field, CodeRange, "lease_ttl must be 1..60000")
+			if n < 1 || n > 3600000 {
+				p.err(lineNo, valCol, field, CodeRange, "lease_ttl must be 1..3600000")
 				return false
 			}
 		case "max_escrow_ticks":

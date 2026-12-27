@@ -145,15 +145,68 @@ function sendDeny(res, err, onDeny) {
     onDeny(res, e);
     return;
   }
-  const payload = JSON.stringify({ error: e.code });
+  const payload = JSON.stringify({ error: e.code, detail: e.detail });
   if (res && typeof res.status === 'function' && typeof res.json === 'function') {
-    res.status(e.status).json({ error: e.code });
+    res.status(e.status).json({ error: e.code, detail: e.detail });
     return;
   }
   if (res && typeof res.writeHead === 'function') {
     res.writeHead(e.status, { 'Content-Type': 'application/json' });
     res.end(payload);
   }
+}
+
+function isReadableRequest(req) {
+  return Boolean(req && typeof req.on === 'function' && typeof req.pipe === 'function');
+}
+
+function bufferRequestStream(req, maxBodyBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const cleanup = () => {
+      if (typeof req.off === 'function') {
+        req.off('data', onData);
+        req.off('end', onEnd);
+        req.off('aborted', onAborted);
+        req.off('error', onError);
+      }
+    };
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn(value);
+    };
+    const onData = (chunk) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBodyBytes) {
+        if (typeof req.pause === 'function') req.pause();
+        finish(reject, new RailClearingError('RESOURCE_EXHAUSTED', 'body too large', 413));
+        return;
+      }
+      chunks.push(buf);
+    };
+    const onEnd = () => finish(resolve, Buffer.concat(chunks, total));
+    const onAborted = () => {
+      const err = new RailClearingError('CLEARING_DENIED', 'raw request body required', 400);
+      err.aborted = true;
+      finish(reject, err);
+    };
+    const onError = () => {
+      const err = new RailClearingError('CLEARING_DENIED', 'raw request body required', 400);
+      err.aborted = true;
+      finish(reject, err);
+    };
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('aborted', onAborted);
+    req.on('error', onError);
+    if (typeof req.resume === 'function') req.resume();
+  });
 }
 
 export function createClearingMiddleware(options = {}) {
@@ -174,7 +227,13 @@ export function createClearingMiddleware(options = {}) {
       let body;
       if (typeof options.getBody === 'function') body = await options.getBody(req);
       else if (Buffer.isBuffer(req.rawBody) || typeof req.rawBody === 'string') body = req.rawBody;
-      else if (Buffer.isBuffer(req.body) || typeof req.body === 'string') body = req.body;
+      else if (isReadableRequest(req)) {
+        if (req.readableEnded || req.destroyed || req.aborted) {
+          throw new RailClearingError('CLEARING_DENIED', 'raw request body required', 400);
+        }
+        body = await bufferRequestStream(req, maxBodyBytes);
+        req.rawBody = body;
+      } else if (Buffer.isBuffer(req.body) || typeof req.body === 'string') body = req.body;
       else if (req.body === undefined) body = Buffer.alloc(0);
       else throw new RailClearingError('CLEARING_DENIED', 'raw request body required', 400);
       if (Buffer.byteLength(body) > maxBodyBytes) throw new RailClearingError('RESOURCE_EXHAUSTED', 'body too large', 413);
@@ -194,6 +253,9 @@ export function createClearingMiddleware(options = {}) {
       if (typeof next === 'function') return next();
       return undefined;
     } catch (e) {
+      if (e && e.aborted) return undefined;
+      if (req && req.aborted) return undefined;
+      if (res && res.destroyed) return undefined;
       sendDeny(res, e, options.onDeny);
       return undefined;
     }
