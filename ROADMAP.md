@@ -32,7 +32,8 @@ identifiers starting at `SPEC-021`:
 | `SPEC-035` | Rust formatting conformance across all crates (`GATE-0041`). |
 | `SPEC-036` | Circuit reset window baseline, reset epoch, and daemon/file sync (`GATE-0042`). |
 | `SPEC-037` | Node.js clearing middleware spool temp-dir cleanup race (`GATE-0043`). |
-| `SPEC-038+` | Next free identifiers for the transport, custody, and scale tracks below; each MUST be frozen in a new gate before implementation. |
+| `SPEC-038` | Atomic GitHub Immutable Release publishing and `0.2.1` version alignment (`GATE-0044`). |
+| `SPEC-039+` | Next free identifiers for the transport, custody, and scale tracks below; each MUST be frozen in a new gate before implementation. |
 
 ## 0A. Phase status (`GATE-0027`–`GATE-0034`)
 
@@ -53,6 +54,7 @@ identifiers starting at `SPEC-021`:
 - [x] `GATE-0041` — Rust formatting conformance across all crates (`SPEC-035`).
 - [x] `GATE-0042` — Circuit reset window baseline, reset epoch, and daemon/file sync (`SPEC-036`).
 - [x] `GATE-0043` — Node.js clearing middleware spool temp-dir cleanup race (`SPEC-037`).
+- [x] `GATE-0044` — Atomic GitHub Immutable Release publishing and `0.2.1` version alignment (`SPEC-038`).
 - [ ] `v0.2.0` release cut — requires explicit human approval, push/tag, hosted CI (including Linux sandbox probe), and registry publication; `main` stays at `89021f0` (`0.1.4`).
 
 ## 1. Autonomy Track (`SPEC-023+`)

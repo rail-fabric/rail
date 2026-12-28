@@ -72,7 +72,7 @@ func TestPhase4DeploymentManifestsAndDocs(t *testing.T) {
 		}
 	}
 	changelog := read("CHANGELOG.md")
-	for _, want := range []string{"v0.2.0", "GATE-0026", "GATE-0034", "89021f0"} {
+	for _, want := range []string{"v0.2.1", "v0.2.0", "GATE-0026", "GATE-0034", "89021f0"} {
 		if !strings.Contains(changelog, want) {
 			t.Fatalf("CHANGELOG missing %q", want)
 		}

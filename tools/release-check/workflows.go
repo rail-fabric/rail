@@ -437,19 +437,27 @@ func checkOneWorkflow(repo string, doc *workflowDoc, res *result) {
 		if !strings.Contains(joined, "gh release upload") {
 			res.reject("WORKFLOW_RELEASE_UPLOAD_MISSING")
 		}
+		if !releaseCreateDraftRe.MatchString(joined) {
+			res.reject("WORKFLOW_RELEASE_DRAFT_MISSING")
+		}
+		if !releasePublishRe.MatchString(joined) {
+			res.reject("WORKFLOW_RELEASE_IMMUTABLE_PUBLISH_MISSING")
+		}
 	}
 	_ = all
 }
 
 var (
-	goVersionFileRe = regexp.MustCompile(`(?m)^\s*go-version-file:\s*['"]?([^'"\s#]+)['"]?`)
-	goCommandRe     = regexp.MustCompile(`\b(?:go\s+(?:build|test|vet|run|install|list)|gofmt)\b`)
-	goToolsPathRe   = regexp.MustCompile(`\bgo\s+(?:build|test|vet|run|install|list)\b[^\n]*\s\./tools/`)
-	cargoCmdRe      = regexp.MustCompile(`\bcargo\s+(?:test|build|check|fmt|clippy|package|publish|run|metadata)\b`)
-	npmCmdRe        = regexp.MustCompile(`\bnpm\s+(?:test|pack|publish|install|ci|run)\b`)
-	pythonCmdRe     = regexp.MustCompile(`\bpython3?\s+-m\s+unittest\b`)
-	cdCommandRe     = regexp.MustCompile(`^\(?cd\s+([^\s&;)]+)(.*)$`)
-	subshellCdRe    = regexp.MustCompile(`\(cd\s+([^\s&)]+)\s*&&\s*(.+)\)`)
+	goVersionFileRe      = regexp.MustCompile(`(?m)^\s*go-version-file:\s*['"]?([^'"\s#]+)['"]?`)
+	goCommandRe          = regexp.MustCompile(`\b(?:go\s+(?:build|test|vet|run|install|list)|gofmt)\b`)
+	goToolsPathRe        = regexp.MustCompile(`\bgo\s+(?:build|test|vet|run|install|list)\b[^\n]*\s\./tools/`)
+	cargoCmdRe           = regexp.MustCompile(`\bcargo\s+(?:test|build|check|fmt|clippy|package|publish|run|metadata)\b`)
+	npmCmdRe             = regexp.MustCompile(`\bnpm\s+(?:test|pack|publish|install|ci|run)\b`)
+	pythonCmdRe          = regexp.MustCompile(`\bpython3?\s+-m\s+unittest\b`)
+	cdCommandRe          = regexp.MustCompile(`^\(?cd\s+([^\s&;)]+)(.*)$`)
+	subshellCdRe         = regexp.MustCompile(`\(cd\s+([^\s&)]+)\s*&&\s*(.+)\)`)
+	releaseCreateDraftRe = regexp.MustCompile(`gh release create[^\n]*--draft(?:\s|$)`)
+	releasePublishRe     = regexp.MustCompile(`gh release edit[^\n]*--draft=false`)
 )
 
 func trimShellToken(s string) string {

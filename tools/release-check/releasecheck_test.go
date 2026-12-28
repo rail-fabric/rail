@@ -257,6 +257,8 @@ func TestWorkflowRepositoryAndTamper(t *testing.T) {
 		{"checksum", "SHA256SUMS.txt", "SUMS.txt", "WORKFLOW_RELEASE_CHECKSUM_MISSING"},
 		{"sbom", "sbom --repo", "bom --repo", "WORKFLOW_RELEASE_SBOM_MISSING"},
 		{"upload", "gh release upload", "gh release create", "WORKFLOW_RELEASE_UPLOAD_MISSING"},
+		{"draft", "--draft --verify-tag", "--verify-tag", "WORKFLOW_RELEASE_DRAFT_MISSING"},
+		{"publish", "--draft=false", "--draft=true", "WORKFLOW_RELEASE_IMMUTABLE_PUBLISH_MISSING"},
 	}
 	for _, tc := range releaseMutations {
 		t.Run("release_"+tc.name, func(t *testing.T) {
