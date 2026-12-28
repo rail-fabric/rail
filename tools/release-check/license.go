@@ -8,9 +8,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"flag"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -260,10 +263,15 @@ func checkLicense(repo string) *result {
 		res.reject("WALK_ERROR " + err.Error())
 	}
 
+	for _, r := range checkLicenseBoundary(repo) {
+		res.reject(r)
+	}
+
 	res.Details = map[string]any{
 		"canonical_license_files": canonical,
 		"spdx_files_checked":      checked,
 		"spdx_headers_valid":      headers,
+		"license_boundary":        "checked",
 	}
 	sort.Strings(res.Reasons)
 	return res
@@ -282,4 +290,89 @@ func runLicense(args []string) int {
 		return 0
 	}
 	return 1
+}
+
+var pyAGPLImportRe = regexp.MustCompile(`(?m)^\s*(?:from|import)\s+(?:rail_core|rail\.core|core)(?:\s|\.|$)`)
+
+// checkLicenseBoundary enforces the open-core rule that permissive Apache-2.0
+// components under packages/ and tools/ must not import, depend on, or link
+// AGPL-3.0-only core code. cmd/rail is intentionally excluded because its
+// combined binary is distributed under AGPL-3.0-only.
+func checkLicenseBoundary(repo string) []string {
+	reasons := []string{}
+	for _, top := range []string{"packages", "tools"} {
+		base := filepath.Join(repo, top)
+		_ = filepath.WalkDir(base, func(path string, d fs.DirEntry, werr error) error {
+			if werr != nil {
+				return nil
+			}
+			if d.IsDir() {
+				if path != base && skipDirs[d.Name()] {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			rel, rerr := filepath.Rel(repo, path)
+			if rerr != nil {
+				return nil
+			}
+			rel = normPath(rel)
+			ext := filepath.Ext(rel)
+			switch ext {
+			case ".go":
+				fset := token.NewFileSet()
+				f, perr := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+				if perr != nil {
+					return nil
+				}
+				for _, imp := range f.Imports {
+					p := strings.Trim(imp.Path.Value, `"`)
+					if p == "rail/core" || strings.HasPrefix(p, "rail/core/") {
+						reasons = append(reasons, "LICENSE_BOUNDARY_VIOLATION "+rel+": imports "+p)
+					}
+				}
+			case ".toml":
+				if filepath.Base(rel) != "Cargo.toml" {
+					return nil
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					return nil
+				}
+				text := string(data)
+				for _, needle := range []string{"rail-core", "rail/core", "path = \"../../core\"", "path = \"../../../core\""} {
+					if strings.Contains(text, needle) {
+						reasons = append(reasons, "LICENSE_BOUNDARY_VIOLATION "+rel+": references "+needle)
+						break
+					}
+				}
+			case ".json":
+				if filepath.Base(rel) != "package.json" {
+					return nil
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					return nil
+				}
+				text := string(data)
+				for _, needle := range []string{`"rail-core"`, `"rail/core"`, "file:../../core", "file:../../../core"} {
+					if strings.Contains(text, needle) {
+						reasons = append(reasons, "LICENSE_BOUNDARY_VIOLATION "+rel+": references "+needle)
+						break
+					}
+				}
+			case ".py":
+				data, err := os.ReadFile(path)
+				if err != nil {
+					return nil
+				}
+				if pyAGPLImportRe.Match(data) {
+					reasons = append(reasons, "LICENSE_BOUNDARY_VIOLATION "+rel+": imports AGPL core module")
+				}
+			}
+			return nil
+		})
+	}
+	sort.Strings(reasons)
+	return reasons
 }

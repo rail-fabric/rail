@@ -90,7 +90,7 @@ func newClearingEnv(t *testing.T, requireEscrow, withMLDSA bool) *clearingEnv {
 	}
 	policyBytes, berr := BuildPolicy2(1, 1, 1, 5000, 900000, 0x0007, []PolicyRule2{{
 		PolicyRule:     PolicyRule{ResourceID: 42, AllowedOps: 0x0007, Flags: flags, MaxAmountMinor: 1000, SpendLimitMinor: 5000, RateLimit: 100},
-		AllowedMethods: 0x3e, MaxBodyBytes: 1 << 20, PathPrefix: "/v1/",
+		AllowedMethods: 0x3e, MaxBodyBytes: MaxStreamBodyBytes, PathPrefix: "/v1/",
 	}})
 	if berr != nil {
 		t.Fatal(berr)

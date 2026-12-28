@@ -70,6 +70,12 @@ const (
 	ReasonCapabilityDenied    ReasonCode = 155
 	ReasonHybridRequired      ReasonCode = 156
 	ReasonReceiptExpired      ReasonCode = 157
+	// SPEC-025 velocity circuit breaker and autonomous escrow reason codes.
+	ReasonVelocityTripped   ReasonCode = 158
+	ReasonEscrowPending     ReasonCode = 159
+	ReasonDelegationInvalid ReasonCode = 160
+	// SPEC-027 egress guard reason code.
+	ReasonEgressGuardBlocked ReasonCode = 161
 )
 
 var reasonNames = [...]string{
@@ -133,6 +139,10 @@ var reasonNames = [...]string{
 	ReasonCapabilityDenied:      "CAPABILITY_DENIED",
 	ReasonHybridRequired:        "HYBRID_REQUIRED",
 	ReasonReceiptExpired:        "RECEIPT_EXPIRED",
+	ReasonVelocityTripped:       "VELOCITY_TRIPPED",
+	ReasonEscrowPending:         "ESCROW_PENDING",
+	ReasonDelegationInvalid:     "DELEGATION_INVALID",
+	ReasonEgressGuardBlocked:    "EGRESS_GUARD_BLOCKED",
 }
 
 // ReasonName returns the stable ASCII name for a reason code.
@@ -254,6 +264,20 @@ const (
 	ErrAuthorityStateCorrupt = "AUTHORITY_STATE_CORRUPT"
 	ErrAuthorityStateIO      = "AUTHORITY_STATE_IO_ERROR"
 	ErrAmountInvalid         = "AMOUNT_INVALID"
+	ErrContentDigestInvalid  = "CONTENT_DIGEST_INVALID"
+	ErrReceiptRefInvalid     = "RECEIPT_REF_INVALID"
+	ErrReceiptOriginDenied   = "RECEIPT_ORIGIN_DENIED"
+	ErrReceiptDigestMismatch = "RECEIPT_DIGEST_MISMATCH"
+	ErrKeyRevoked            = "KEY_REVOKED"
+	ErrKeyGraceExpired       = "KEY_GRACE_EXPIRED"
+	ErrWitnessEquivocation   = "WITNESS_EQUIVOCATION"
 	ErrSpendLimitExceeded    = "SPEND_LIMIT_EXCEEDED"
 	ErrRateLimitExceeded     = "RATE_LIMIT_EXCEEDED"
+	// SPEC-025 velocity, autonomous escrow, and SPEC-026 delegation codes.
+	ErrVelocityTripped    = "VELOCITY_TRIPPED"
+	ErrEscrowPending      = "ESCROW_PENDING"
+	ErrEscrowVetoed       = "ESCROW_VETOED"
+	ErrDelegationInvalid  = "DELEGATION_INVALID"
+	ErrWebhookInvalid     = "WEBHOOK_INVALID"
+	ErrEgressGuardBlocked = "EGRESS_GUARD_BLOCKED"
 )

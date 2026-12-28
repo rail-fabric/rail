@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "webhook": {
+    "secret_hex": "7261696c2d7068617365332d776562686f6f6b2d7365637265742d30313233343536373839616263646566",
+    "ed25519_seed_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+    "ed25519_pub_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+    "timestamp": "1766851200000",
+    "body": "{\"data\":{\"escrow_id\":\"00112233445566778899aabbccddeeff\",\"receipt_seq\":7},\"id\":\"0123456789abcdef0123456789abcdef\",\"timestamp\":1766851200000,\"type\":\"ESCROW_AUTO_RELEASED\"}",
+    "hmac_hex": "7e3ae63adf7571d7b7dbb3b4d6d9dacb49fe1fbc2432c365a6d366a715c3dfb5",
+    "ed25519_sig_hex": "db43dcc7f4c74a578c3d50a7b3b38eaa0eb19173a0146daa30cdf591d26fc6593e4941f74bd7cbb9f841367a636849732d4a84d05e35a4e4c95e982fda75570b",
+    "header_v1": "v1=7e3ae63adf7571d7b7dbb3b4d6d9dacb49fe1fbc2432c365a6d366a715c3dfb5",
+    "header_v1_ed25519": "v1=7e3ae63adf7571d7b7dbb3b4d6d9dacb49fe1fbc2432c365a6d366a715c3dfb5, ed25519=db43dcc7f4c74a578c3d50a7b3b38eaa0eb19173a0146daa30cdf591d26fc6593e4941f74bd7cbb9f841367a636849732d4a84d05e35a4e4c95e982fda75570b",
+    "tampered_body": "{\"data\":{\"escrow_id\":\"00112233445566778899aabbccddeeff\",\"receipt_seq\":8},\"id\":\"0123456789abcdef0123456789abcdef\",\"timestamp\":1766851200000,\"type\":\"ESCROW_AUTO_RELEASED\"}",
+    "tampered_timestamp": "1766851200001",
+    "unknown_scheme_header": "v2=7e3ae63adf7571d7b7dbb3b4d6d9dacb49fe1fbc2432c365a6d366a715c3dfb5"
+  },
+  "velocity": [
+    {
+      "resource_id": 7,
+      "window_ms": 1000,
+      "max_calls_per_window": 3,
+      "max_spend_micros_per_window": 0,
+      "calls": [
+        {
+          "at_ms": 100,
+          "amount_micros": 0
+        },
+        {
+          "at_ms": 200,
+          "amount_micros": 0
+        },
+        {
+          "at_ms": 300,
+          "amount_micros": 0
+        },
+        {
+          "at_ms": 400,
+          "amount_micros": 0
+        }
+      ],
+      "expect_tripped_at_index": 3
+    },
+    {
+      "resource_id": 8,
+      "window_ms": 1000,
+      "max_calls_per_window": 0,
+      "max_spend_micros_per_window": 1000,
+      "calls": [
+        {
+          "at_ms": 100,
+          "amount_micros": 400
+        },
+        {
+          "at_ms": 200,
+          "amount_micros": 500
+        },
+        {
+          "at_ms": 300,
+          "amount_micros": 101
+        }
+      ],
+      "expect_tripped_at_index": 2
+    }
+  ],
+  "escrow": {
+    "request_digest_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "idempotency_key_hex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "escrow_id": "6176046c63dbdd18e04de9930d05ace3",
+    "auto_release_after_ms": 500
+  }
+}

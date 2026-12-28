@@ -58,6 +58,22 @@ func run(args []string) int {
 		return runServe(args[1:])
 	case "proof":
 		return runProof(args[1:])
+	case "version", "--version", "-version":
+		return runVersion(args[1:])
+	case "doctor":
+		return runDoctor(args[1:])
+	case "escrow":
+		return runEscrow(args[1:])
+	case "circuit":
+		return runCircuit(args[1:])
+	case "lease":
+		return runLease(args[1:])
+	case "recover":
+		return runRecover(args[1:])
+	case "audit":
+		return runAudit(args[1:])
+	case "__sandbox-init":
+		return runSandboxInit(args[1:])
 	case "help", "-h", "--help":
 		usage()
 		return exitOK
@@ -68,27 +84,51 @@ func run(args []string) int {
 	}
 }
 
+func runVersion(args []string) int {
+	if len(args) != 0 {
+		fmt.Fprintln(os.Stderr, "USAGE: version")
+		return exitUsage
+	}
+	fmt.Println(core.Version)
+	return exitOK
+}
+
 func usage() {
-	fmt.Fprintln(os.Stderr, `rail — deterministic clearing fabric CLI
+	fmt.Fprintln(os.Stderr, `rail — deterministic clearing fabric CLI (v0.2.0)
+  rail version
   rail init [--dir D] [--force] [--json]
   rail policy compile --file F [--out F] [--json]
   rail policy check --file F [--json]
   rail policy explain --file F [--resource ID] [--op OP] [--amount N] [--json|--pretty]
-  rail exec [--config F] [--workload-id HEX32] [--amount N] [--resource N] [--no-policy]
-            [--require-i1] [--external-isolation] [--namespace] [--json] -- CMD [ARGS...]
-  rail approve --workspace D [--escrow-id HEX32] [--json]
-  rail verify receipt --receipt F --entry F --pub HEX [--alg 8|19] [--json|--pretty]
-  rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX [--json|--pretty]
-  rail verify checkpoint --body F --bundle F --log-pub HEX --witness-pubs HEX[,HEX] [--json|--pretty]
+  rail policy test --file F --cases F [--json]
+  rail policy diff --old F --new F --cases F [--json]
+  rail doctor [--workspace D] [--json]
+  rail recover --workspace D [--dry-run] [--repair-tail] [--json]
+  rail audit query [--since DURATION] [--decision ALLOW|DENY|ESCROW] [--reason CODE] [--workspace D] [--json]
+  rail exec [--config F] [--workload-id HEX32] [--amount N] [--resource N]
+            [--idempotency-key HEX32] [--policy F] [--no-policy]
+            [--require-i1] [--external-isolation] [--namespace] [--sandbox] [--json] -- CMD [ARGS...]
+  rail approve [--workspace D] [--escrow-id HEX32] [--no-exec] [--json]
+  rail escrow list|poll <id>|approve <id>|veto <id> --reason TEXT [--workspace D] [--json]
+  rail circuit status|reset --lease <id> [--workspace D] [--json]
+  rail lease delegate|issue --parent <lease-id|root> --spend-limit MICROS --ttl DURATION
+                            [--scope PATTERN]... [--method METHOD]... [--workspace D] [--json]
+  rail lease list|revoke <id> [--reason TEXT] [--workspace D] [--json]
+  rail verify receipt --receipt F --entry F --pub HEX [--mldsa-pub HEX] [--alg 8|19|both] [--json|--pretty]
+  rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX
+                          [--mldsa-pub HEX] [--alg 8|19|both] [--json|--pretty]
+  rail verify checkpoint --body F --bundle F --log-pub HEX --witness-pubs HEX[,HEX] [--alg 8|19|both] [--json|--pretty]
   rail verify entry --entry F [--json|--pretty]   (structural canonical-CBOR decode only; no signature check)
   rail verify bundle --bundle F --pub HEX [--mldsa-pub HEX] [--require-hardware]
                      [--allow-private-hosts] [--allow-embedded-keys] [--json|--pretty]
-  rail verify trust-bundle --bundle F --pub HEX [--mldsa-pub HEX]
-                           [--allow-embedded-keys] [--json]
+  rail verify trust-bundle --bundle F --pub HEX [--mldsa-pub HEX] [--allow-embedded-keys] [--json]
   rail platforms [--json]
-  rail serve [--config F] [--listen ADDR] [--json]
+  rail serve [--config F] [--listen ADDR] [--allow-private-hosts]
+             [--webhook-url URL] [--webhook-secret-file F] [--webhook-signing-key-file F]
+             [--metrics-addr ADDR] [--json]
   rail proof export --url URL --sequence N --out F [--json]
-  rail selftest [--substrate unix|vsock|namespace|ebpf] [--require-i1] [--external-isolation] [--multi-node] [--json]`)
+  rail selftest [--substrate unix|vsock|namespace|ebpf] [--require-i1] [--external-isolation]
+                [--force-memory-lock-failure] [--multi-node] [--json]`)
 }
 
 func emitJSON(v any) {

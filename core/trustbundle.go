@@ -51,6 +51,12 @@ type TrustBundleEscrow struct {
 	Approvers []string `json:"approvers"`
 }
 
+type TrustBundlePreviousKey struct {
+	LogPublicKey     string `json:"log_public_key"`
+	MLDSA65PublicKey string `json:"mldsa65_public_key,omitempty"`
+	ValidUntilMs     uint64 `json:"valid_until_ms"`
+}
+
 type TrustBundle struct {
 	Version          int                       `json:"version"`
 	Issuer           string                    `json:"issuer"`
@@ -63,8 +69,18 @@ type TrustBundle struct {
 	Escrow           TrustBundleEscrow         `json:"escrow"`
 	UpdatedTick      uint64                    `json:"updated_tick"`
 	NextUpdateTick   uint64                    `json:"next_update_tick"`
+	PreviousKeys     []TrustBundlePreviousKey  `json:"previous_keys,omitempty"`
+	RevokedKeyIDs    []string                  `json:"revoked_key_ids,omitempty"`
 	Signature        string                    `json:"signature"`
 	MLDSA65Signature string                    `json:"mldsa65_signature,omitempty"`
+}
+
+// TrustKeyID derives the stable key identifier for an Ed25519 log public key.
+func TrustKeyID(logPub []byte) string {
+	h := sha256.New()
+	h.Write([]byte("RAIL-KEY-ID-V1"))
+	h.Write(logPub)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // TrustBundleInput carries the fields required to build and sign a bundle.
@@ -79,6 +95,8 @@ type TrustBundleInput struct {
 	Escrow           TrustBundleEscrow
 	UpdatedTick      uint64
 	NextUpdateTick   uint64
+	PreviousKeys     []TrustBundlePreviousKey
+	RevokedKeyIDs    []string
 }
 
 func appendCanonicalJSON(b *bytes.Buffer, v any) {
@@ -172,7 +190,7 @@ func trustBundlePayload(b *TrustBundle) map[string]any {
 	for _, a := range b.Escrow.Approvers {
 		approvers = append(approvers, a)
 	}
-	return map[string]any{
+	payload := map[string]any{
 		"version":            json.Number(strconv.Itoa(b.Version)),
 		"issuer":             b.Issuer,
 		"log_public_key":     b.LogPublicKey,
@@ -192,6 +210,28 @@ func trustBundlePayload(b *TrustBundle) map[string]any {
 		"updated_tick":     json.Number(strconv.FormatUint(b.UpdatedTick, 10)),
 		"next_update_tick": json.Number(strconv.FormatUint(b.NextUpdateTick, 10)),
 	}
+	if len(b.PreviousKeys) > 0 {
+		prev := make([]any, 0, len(b.PreviousKeys))
+		for _, pk := range b.PreviousKeys {
+			m := map[string]any{
+				"log_public_key": pk.LogPublicKey,
+				"valid_until_ms": json.Number(strconv.FormatUint(pk.ValidUntilMs, 10)),
+			}
+			if pk.MLDSA65PublicKey != "" {
+				m["mldsa65_public_key"] = pk.MLDSA65PublicKey
+			}
+			prev = append(prev, m)
+		}
+		payload["previous_keys"] = prev
+	}
+	if len(b.RevokedKeyIDs) > 0 {
+		rev := make([]any, 0, len(b.RevokedKeyIDs))
+		for _, id := range b.RevokedKeyIDs {
+			rev = append(rev, id)
+		}
+		payload["revoked_key_ids"] = rev
+	}
+	return payload
 }
 
 // TrustBundleSigningBytes returns the domain-separated canonical bytes signed
@@ -254,6 +294,12 @@ func BuildTrustBundle(in TrustBundleInput, edSigner ed25519.PrivateKey, mldsaSig
 			StartSequence:     e.StartSeq,
 			WitnessPublicKeys: keys,
 		})
+	}
+	if len(in.PreviousKeys) > 0 {
+		b.PreviousKeys = append([]TrustBundlePreviousKey(nil), in.PreviousKeys...)
+	}
+	if len(in.RevokedKeyIDs) > 0 {
+		b.RevokedKeyIDs = append([]string(nil), in.RevokedKeyIDs...)
 	}
 	if err := validateTrustBundle(b); err != nil {
 		return nil, nil, err
@@ -362,6 +408,46 @@ func validateTrustBundle(b *TrustBundle) *Error {
 	if b.NextUpdateTick != 0 && b.NextUpdateTick <= b.UpdatedTick {
 		return errCode(ErrInvalidArgument, "trust bundle update window")
 	}
+	if len(b.PreviousKeys) > 8 {
+		return errCode(ErrInvalidArgument, "trust bundle previous keys")
+	}
+	seenPrev := map[string]bool{strings.ToLower(b.LogPublicKey): true}
+	for _, pk := range b.PreviousKeys {
+		raw, err := HexKey(pk.LogPublicKey, ed25519.PublicKeySize)
+		if err != nil {
+			return errCode(ErrInvalidArgument, "trust bundle previous key")
+		}
+		low := strings.ToLower(pk.LogPublicKey)
+		if seenPrev[low] {
+			return errCode(ErrInvalidArgument, "trust bundle duplicate previous key")
+		}
+		seenPrev[low] = true
+		if pk.ValidUntilMs == 0 {
+			return errCode(ErrInvalidArgument, "trust bundle previous key grace window")
+		}
+		if pk.MLDSA65PublicKey != "" {
+			if _, err := HexKey(pk.MLDSA65PublicKey, mldsa65.PublicKeySize); err != nil {
+				return errCode(ErrInvalidArgument, "trust bundle previous mldsa key")
+			}
+		}
+		_ = raw
+	}
+	if len(b.RevokedKeyIDs) > 32 {
+		return errCode(ErrInvalidArgument, "trust bundle revoked keys")
+	}
+	revoked := map[string]bool{}
+	for _, id := range b.RevokedKeyIDs {
+		if len(id) != 64 || strings.ToLower(id) != id {
+			return errCode(ErrInvalidArgument, "trust bundle revoked key id")
+		}
+		if _, err := hex.DecodeString(id); err != nil {
+			return errCode(ErrInvalidArgument, "trust bundle revoked key id")
+		}
+		if revoked[id] {
+			return errCode(ErrInvalidArgument, "trust bundle duplicate revoked key id")
+		}
+		revoked[id] = true
+	}
 	return nil
 }
 
@@ -398,6 +484,11 @@ func VerifyTrustBundle(raw []byte, expectedEd ed25519.PublicKey, expectedMLDSA [
 	logPub, herr := HexKey(b.LogPublicKey, ed25519.PublicKeySize)
 	if herr != nil {
 		return nil, herr
+	}
+	for _, id := range b.RevokedKeyIDs {
+		if id == TrustKeyID(logPub) {
+			return nil, errCode(ErrKeyRevoked, "trust bundle current key revoked")
+		}
 	}
 	if len(expectedEd) > 0 && !bytes.Equal(expectedEd, logPub) {
 		return nil, errCode(ErrReceiptSignature, "trust bundle log key mismatch")
@@ -442,6 +533,14 @@ func VerifyTrustBundle(raw []byte, expectedEd ed25519.PublicKey, expectedMLDSA [
 }
 
 // TrustBundleKeySet extracts the verified public keys and epoch parameters.
+type TrustPreviousKey struct {
+	LogPub       ed25519.PublicKey
+	MLDSAPub     *mldsa65.PublicKey
+	MLDSARaw     []byte
+	ValidUntilMs uint64
+	KeyID        string
+}
+
 type TrustBundleKeySet struct {
 	LogPub            ed25519.PublicKey
 	MLDSAPub          *mldsa65.PublicKey
@@ -453,6 +552,8 @@ type TrustBundleKeySet struct {
 	EscrowRequired    bool
 	AttestationLevels map[uint8]bool
 	Measurements      [][32]byte
+	PreviousKeys      []TrustPreviousKey
+	RevokedKeyIDs     map[string]bool
 }
 
 type TrustEpochParams struct {
@@ -462,12 +563,37 @@ type TrustEpochParams struct {
 
 // Keys extracts verified key material from a parsed trust bundle.
 func (b *TrustBundle) Keys() (*TrustBundleKeySet, *Error) {
-	ks := &TrustBundleKeySet{Epochs: map[uint64]TrustEpochParams{}, AttestationLevels: map[uint8]bool{}}
+	ks := &TrustBundleKeySet{Epochs: map[uint64]TrustEpochParams{}, AttestationLevels: map[uint8]bool{}, RevokedKeyIDs: map[string]bool{}}
 	logRaw, err := HexKey(b.LogPublicKey, ed25519.PublicKeySize)
 	if err != nil {
 		return nil, err
 	}
 	ks.LogPub = ed25519.PublicKey(logRaw)
+	for _, id := range b.RevokedKeyIDs {
+		ks.RevokedKeyIDs[id] = true
+	}
+	for _, pk := range b.PreviousKeys {
+		praw, perr := HexKey(pk.LogPublicKey, ed25519.PublicKeySize)
+		if perr != nil {
+			return nil, perr
+		}
+		prev := TrustPreviousKey{
+			LogPub: ed25519.PublicKey(praw), ValidUntilMs: pk.ValidUntilMs, KeyID: TrustKeyID(praw),
+		}
+		if pk.MLDSA65PublicKey != "" {
+			mlRaw, merr := HexKey(pk.MLDSA65PublicKey, mldsa65.PublicKeySize)
+			if merr != nil {
+				return nil, merr
+			}
+			pkPub, kerr := MLDSA65PublicKeyFromBytes(mlRaw)
+			if kerr != nil {
+				return nil, kerr
+			}
+			prev.MLDSAPub = pkPub
+			prev.MLDSARaw = mlRaw
+		}
+		ks.PreviousKeys = append(ks.PreviousKeys, prev)
+	}
 	ph, err := HexKey(b.PolicyHash, 32)
 	if err != nil {
 		return nil, err

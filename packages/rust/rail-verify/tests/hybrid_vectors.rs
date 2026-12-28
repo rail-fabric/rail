@@ -27,7 +27,7 @@ const BATCH_RECEIPTS: [&str; 4] = [
 ];
 
 fn unhex(s: &str) -> Vec<u8> {
-    assert!(s.len() % 2 == 0);
+    assert!(s.len().is_multiple_of(2));
     let mut out = Vec::with_capacity(s.len() / 2);
     let b = s.as_bytes();
     for i in (0..b.len()).step_by(2) {

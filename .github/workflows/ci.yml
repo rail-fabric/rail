@@ -65,10 +65,22 @@ jobs:
           (cd cmd/rail && go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail" .)
           "$RUNNER_TEMP/rail" selftest --json
           "$RUNNER_TEMP/rail" selftest --multi-node --json
+      - name: Enable unprivileged user namespaces (Linux CI)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          echo "before: apparmor_restrict_unprivileged_userns=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo unavailable)"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+          echo "after: apparmor_restrict_unprivileged_userns=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo unavailable)"
       - name: Black-box gateway seal replay
         run: |
           set -euo pipefail
           bash tools/blackbox/gateway_seal.sh
+      - name: Enterprise v0.2.0 lifecycle drill
+        run: |
+          set -euo pipefail
+          bash tools/blackbox/e2e_v020_drill.sh
       - name: Rust format and tests
         run: |
           set -euo pipefail
@@ -83,7 +95,7 @@ jobs:
       - name: Python adapter tests
         run: |
           set -euo pipefail
-          (cd packages/python && python3 -m unittest -v test_rail_agent)
+          (cd packages/python && python3 -m unittest -v test_conformance_vectors test_rail_agent)
       - name: Verify contributor terms
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:

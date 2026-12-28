@@ -255,10 +255,10 @@ impl<'a> Parser<'a> {
         if digits.len() > 1 && digits[0] == b'0' {
             return Err(err("leading zero in JSON number"));
         }
-        if let Some(c) = self.peek() {
-            if c == b'.' || c == b'e' || c == b'E' {
-                return Err(err("non-integer JSON number"));
-            }
+        if let Some(c) = self.peek()
+            && (c == b'.' || c == b'e' || c == b'E')
+        {
+            return Err(err("non-integer JSON number"));
         }
         let text = std::str::from_utf8(&self.b[start..self.pos])
             .map_err(|_| err("invalid JSON number"))?;

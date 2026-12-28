@@ -67,7 +67,7 @@ func startServeRuntimeForTest(t *testing.T, dir string, cfg *workspaceConfig) (*
 
 func healthStatus(t *testing.T, ts *httptest.Server) int {
 	t.Helper()
-	resp, err := ts.Client().Get(ts.URL + "/healthz")
+	resp, err := ts.Client().Get(ts.URL + "/readyz")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,10 +96,16 @@ func TestServeLeaseInjectedClockHealthAndRecovery(t *testing.T) {
 	if sender.Calls() != 1 {
 		t.Fatalf("first call upstream %d", sender.Calls())
 	}
-	// Clock jump past lease_ttl: authority cannot authorize, health must be non-200.
+	// Clock jump past lease_ttl: authority cannot authorize, readiness must be
+	// non-200 while /healthz (process alive) stays 200.
 	now.Store(1000 + 60001)
 	if code := healthStatus(t, ts); code != http.StatusServiceUnavailable {
-		t.Fatalf("lapsed health %d, want 503", code)
+		t.Fatalf("lapsed readiness %d, want 503", code)
+	}
+	if resp, herr := ts.Client().Get(ts.URL + "/healthz"); herr != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("lapsed healthz %v %v", resp, herr)
+	} else {
+		resp.Body.Close()
 	}
 	if code, ok := mvpMCPCall(t, ts, `"l2"`, `{"amount":10}`, "lease-2"); ok || code != core.ErrLeaseExpired {
 		t.Fatalf("lapsed MCP call: ok=%v code=%s", ok, code)

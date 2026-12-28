@@ -36,6 +36,7 @@ type authorityState struct {
 	Workloads      []authorityWorkloadState  `json:"workloads,omitempty"`
 	Idem           []authorityIdemState      `json:"idempotency,omitempty"`
 	Escrows        []authorityEscrowState    `json:"escrows,omitempty"`
+	Circuits       []CircuitStatusEntry      `json:"circuits,omitempty"`
 }
 
 type authorityUsage struct {
@@ -161,6 +162,9 @@ func (a *MutationAuthority) buildStateLocked() (*authorityState, *Error) {
 			Response: stateHex(esc.Response[:]),
 		})
 	}
+	if a.circuit != nil {
+		st.Circuits = a.circuit.Status()
+	}
 	return st, nil
 }
 
@@ -266,6 +270,18 @@ func decodeAuthorityState(raw []byte) (*authorityState, *Error) {
 			if b, derr := hex.DecodeString(rec.Envelope); derr != nil || len(b) > MaxEnvelopeSize {
 				return nil, errCode(ErrAuthorityStateCorrupt, "authority state idempotency envelope")
 			}
+		}
+	}
+	for _, c := range st.Circuits {
+		if c.Status != "TRIPPED" && c.Status != "OK" {
+			return nil, errCode(ErrAuthorityStateCorrupt, "authority state circuit status")
+		}
+		if c.Scope != "" {
+			if _, ok := stateFixedHex(c.Scope, 16); !ok {
+				return nil, errCode(ErrAuthorityStateCorrupt, "authority state circuit scope")
+			}
+		} else if c.ResourceID == 0 {
+			return nil, errCode(ErrAuthorityStateCorrupt, "authority state circuit target")
 		}
 	}
 	for _, esc := range st.Escrows {
@@ -445,6 +461,9 @@ func (a *MutationAuthority) restoreStateLocked(st *authorityState, snap *Snapsho
 			ApprovalDigest: apdig, HasApproval: esc.HasApproval, Response: response,
 		}
 	}
+	if a.circuit != nil {
+		a.circuit.RestoreStatus(st.Circuits)
+	}
 	return nil
 }
 
@@ -462,4 +481,60 @@ func (a *MutationAuthority) persistLocked() *Error {
 		return err
 	}
 	return nil
+}
+
+// ReadAuthorityCircuitStatus reads the persisted velocity circuit entries from
+// an authority state file. A missing file returns an empty list.
+func ReadAuthorityCircuitStatus(path string) ([]CircuitStatusEntry, *Error) {
+	st, err := loadAuthorityState(path)
+	if err != nil {
+		return nil, err
+	}
+	if st == nil {
+		return []CircuitStatusEntry{}, nil
+	}
+	return append([]CircuitStatusEntry(nil), st.Circuits...), nil
+}
+
+// ResetAuthorityStateCircuit removes circuit trip entries for a lease scope
+// (or all entries) from a persisted authority state file. It is used by the
+// offline `rail circuit reset` path when no serve worker is running.
+func ResetAuthorityStateCircuit(path, scope string) (bool, *Error) {
+	st, err := loadAuthorityState(path)
+	if err != nil {
+		return false, err
+	}
+	if st == nil || len(st.Circuits) == 0 {
+		return false, nil
+	}
+	kept := make([]CircuitStatusEntry, 0, len(st.Circuits))
+	changed := false
+	for _, c := range st.Circuits {
+		// Remove entries attributed to the requested scope plus unscoped
+		// legacy resource-slot entries (the in-memory ResetScope clears every
+		// slot bucket for the reset as well).
+		if scope == "" || scope == "all" || c.Scope == scope || (c.Scope == "" && c.ResourceID != 0) {
+			changed = true
+			continue
+		}
+		kept = append(kept, c)
+	}
+	if !changed {
+		return false, nil
+	}
+	st.Circuits = kept
+	if werr := writeAuthorityState(path, st); werr != nil {
+		return false, werr
+	}
+	return true, nil
+}
+
+// ValidateAuthorityStateFile performs a read-only validation of a persisted
+// authority state file. It returns (false, nil) when the file does not exist.
+func ValidateAuthorityStateFile(path string) (bool, *Error) {
+	st, err := loadAuthorityState(path)
+	if err != nil {
+		return false, err
+	}
+	return st != nil, nil
 }

@@ -58,6 +58,13 @@ type workspaceConfig struct {
 	ServeWitnessKeyFiles       []string          `json:"serve_witness_key_files,omitempty"`
 	ServeWitnessQuorum         int               `json:"serve_witness_quorum,omitempty"`
 	ServeEscrowApproverPub     string            `json:"serve_escrow_approver_pub,omitempty"`
+	Sandbox                    bool              `json:"sandbox,omitempty"`
+	CompactReceiptPointers     bool              `json:"compact_receipt_pointers,omitempty"`
+	WebhookURL                 string            `json:"webhook_url,omitempty"`
+	WebhookSecretFile          string            `json:"webhook_secret_file,omitempty"`
+	WebhookSigningKeyFile      string            `json:"webhook_signing_key_file,omitempty"`
+	ScrubResponseSecrets       bool              `json:"scrub_response_secrets,omitempty"`
+	CanaryTokens               []string          `json:"canary_tokens,omitempty"`
 }
 
 // serveToolConfig binds one MCP tool name to a policy resource and a pinned

@@ -3,6 +3,7 @@
 
 //! SPEC-009 Rust downstream middleware tests over shared Go vectors.
 
+use rail_sdk::clearing::parse_clearing_receipt_header;
 use rail_sdk::middleware::{ClearingVerifier, ClearingVerifierConfig, verify_trust_bundle};
 
 const ED_PUB: &str = "174553b456dddfc6908ecab1c101fe6ab21e2baa0617795b7d43a63482993fd5";
@@ -106,6 +107,7 @@ fn verifier(
         require_hardware,
         require_escrow,
         replay_window_ms: None,
+        allowed_receipt_origins: Vec::new(),
     })
     .expect("verifier")
 }
@@ -340,6 +342,7 @@ fn verifier_replay_window_rejects_duplicates() {
         require_hardware: false,
         require_escrow: false,
         replay_window_ms: Some(0),
+        allowed_receipt_origins: Vec::new(),
     })
     .unwrap();
     disabled
@@ -374,6 +377,7 @@ fn verifier_rejects_receipts_after_replay_window_eviction_and_future_skew() {
         require_hardware: false,
         require_escrow: false,
         replay_window_ms: Some(100),
+        allowed_receipt_origins: Vec::new(),
     })
     .unwrap();
     let h = headers(HYBRID_RECEIPT_HEADER);
@@ -409,6 +413,7 @@ fn verifier_rejects_receipts_after_replay_window_eviction_and_future_skew() {
         require_hardware: false,
         require_escrow: false,
         replay_window_ms: None,
+        allowed_receipt_origins: Vec::new(),
     })
     .unwrap();
     assert_eq!(
@@ -424,5 +429,258 @@ fn verifier_rejects_receipts_after_replay_window_eviction_and_future_skew() {
             .unwrap_err()
             .code,
         "RECEIPT_EXPIRED"
+    );
+}
+
+// Phase 2 golden vectors shared with Go and Node (specs/vectors/phase2.json).
+fn phase2_vectors() -> rail_sdk::json::JsonValue {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../specs/vectors/phase2.json");
+    let text = std::fs::read_to_string(&path).expect("phase2 vectors");
+    rail_sdk::json::parse_json(&text).expect("phase2 json")
+}
+
+fn jget<'a>(v: &'a rail_sdk::json::JsonValue, key: &str) -> &'a rail_sdk::json::JsonValue {
+    match v {
+        rail_sdk::json::JsonValue::Object(items) => items
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, val)| val)
+            .expect("vector key"),
+        _ => panic!("vector object"),
+    }
+}
+
+fn jstr<'a>(v: &'a rail_sdk::json::JsonValue, key: &str) -> &'a str {
+    match jget(v, key) {
+        rail_sdk::json::JsonValue::Str(s) => s.as_str(),
+        _ => panic!("vector string"),
+    }
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    let mut i = 0;
+    while i < data.len() {
+        let b0 = data[i] as u32;
+        let b1 = if i + 1 < data.len() {
+            data[i + 1] as u32
+        } else {
+            0
+        };
+        let b2 = if i + 2 < data.len() {
+            data[i + 2] as u32
+        } else {
+            0
+        };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        if i + 1 < data.len() {
+            out.push(T[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if i + 2 < data.len() {
+            out.push(T[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        i += 3;
+    }
+    out
+}
+
+fn hex_encode(data: &[u8]) -> String {
+    let mut s = String::new();
+    for b in data {
+        s.push_str(&format!("{:02x}", b));
+    }
+    s
+}
+
+#[test]
+fn phase2_vectors_rotation_revocation_equivocation_and_pointer() {
+    let vec = phase2_vectors();
+    let new_pub = fixed32(jstr(&vec, "current_log_public_key"));
+    let rotation = jstr(&vec, "trust_bundle_rotation").as_bytes();
+    let rotated = verify_trust_bundle(rotation, Some(&new_pub), None).expect("rotated bundle");
+    assert_eq!(rotated.previous_keys.len(), 1);
+    assert!(rotated.revoked_key_ids.is_empty());
+    let make_verifier = |trust: rail_sdk::middleware::ClearingTrust, origins: Vec<String>| {
+        ClearingVerifier::new(ClearingVerifierConfig {
+            trust,
+            require_hybrid: false,
+            allow_classical_downgrade: false,
+            require_hardware: false,
+            require_escrow: false,
+            replay_window_ms: None,
+            allowed_receipt_origins: origins,
+        })
+        .expect("verifier")
+    };
+    let v = make_verifier(rotated.clone(), vec!["https://origin.example".to_string()]);
+    let ok = v
+        .verify_parts(
+            "POST",
+            "api.example.test",
+            "/v1/echo?x=1",
+            &headers(ED_RECEIPT_HEADER),
+            BODY,
+            1767225601000,
+        )
+        .expect("previous-key receipt inside grace window");
+    assert_eq!(ok.statement.resource_id, 42);
+
+    let expired_trust = verify_trust_bundle(
+        jstr(&vec, "trust_bundle_expired").as_bytes(),
+        Some(&new_pub),
+        None,
+    )
+    .expect("expired bundle");
+    let ve = make_verifier(expired_trust, Vec::new());
+    assert_eq!(
+        ve.verify_parts(
+            "POST",
+            "api.example.test",
+            "/v1/echo?x=1",
+            &headers(ED_RECEIPT_HEADER),
+            BODY,
+            1767225601000
+        )
+        .unwrap_err()
+        .code,
+        "KEY_GRACE_EXPIRED"
+    );
+    let revoked_trust = verify_trust_bundle(
+        jstr(&vec, "trust_bundle_revoked").as_bytes(),
+        Some(&new_pub),
+        None,
+    )
+    .expect("revoked bundle");
+    let vr = make_verifier(revoked_trust, Vec::new());
+    assert_eq!(
+        vr.verify_parts(
+            "POST",
+            "api.example.test",
+            "/v1/echo?x=1",
+            &headers(ED_RECEIPT_HEADER),
+            BODY,
+            1767225601000
+        )
+        .unwrap_err()
+        .code,
+        "KEY_REVOKED"
+    );
+
+    // Pointer mode: allowlist required, resolved receipt digest/id bound.
+    let receipt = parse_clearing_receipt_header(ED_RECEIPT_HEADER).expect("receipt bytes");
+    let mut id_buf = b"RAIL-CLEARING-ID-V1".to_vec();
+    id_buf.extend_from_slice(&receipt);
+    let ref_header = format!(
+        "{}; sha-256=:{}:",
+        hex_encode(&rail_sdk::sha256::sha256(&id_buf)),
+        base64_encode(&rail_sdk::sha256::sha256(&receipt))
+    );
+    let mut ref_headers: Vec<(String, String)> = headers(ED_RECEIPT_HEADER)
+        .into_iter()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case("rail-clearing-receipt"))
+        .collect();
+    ref_headers.push(("Rail-Receipt-Ref".to_string(), ref_header.clone()));
+    let vp = make_verifier(rotated.clone(), vec!["https://origin.example".to_string()]);
+    assert_eq!(
+        vp.verify_parts(
+            "POST",
+            "api.example.test",
+            "/v1/echo?x=1",
+            &ref_headers,
+            BODY,
+            1767225601000
+        )
+        .unwrap_err()
+        .code,
+        "RECEIPT_ORIGIN_DENIED"
+    );
+    let resolved = vp
+        .verify_parts_with_resolved_receipt(
+            "POST",
+            "api.example.test",
+            "/v1/echo?x=1",
+            &ref_headers,
+            BODY,
+            1767225601000,
+            &receipt,
+        )
+        .expect("resolved pointer receipt");
+    assert_eq!(resolved.statement.resource_id, 42);
+    assert_eq!(
+        vp.verify_parts_with_resolved_receipt(
+            "POST",
+            "api.example.test",
+            "/v1/echo?x=1",
+            &ref_headers,
+            BODY,
+            1767225601000,
+            b"tampered"
+        )
+        .unwrap_err()
+        .code,
+        "RECEIPT_DIGEST_MISMATCH"
+    );
+    let v_no_origin = make_verifier(rotated, Vec::new());
+    assert_eq!(
+        v_no_origin
+            .verify_parts_with_resolved_receipt(
+                "POST",
+                "api.example.test",
+                "/v1/echo?x=1",
+                &ref_headers,
+                BODY,
+                1767225601000,
+                &receipt
+            )
+            .unwrap_err()
+            .code,
+        "RECEIPT_ORIGIN_DENIED"
+    );
+
+    // Witness equivocation vectors.
+    let eq = jget(&vec, "equivocation");
+    let log_pub = fixed32(jstr(eq, "log_public_key"));
+    let witness_keys: Vec<[u8; 32]> = match jget(eq, "witness_public_keys") {
+        rail_sdk::json::JsonValue::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                rail_sdk::json::JsonValue::Str(s) => fixed32(s),
+                _ => panic!("witness key"),
+            })
+            .collect(),
+        _ => panic!("witness keys"),
+    };
+    let body_a = unhex(jstr(eq, "body_a"));
+    let bundle_a = unhex(jstr(eq, "bundle_a"));
+    let body_b = unhex(jstr(eq, "body_b"));
+    let bundle_b = unhex(jstr(eq, "bundle_b"));
+    let body_c = unhex(jstr(eq, "body_c"));
+    let bundle_c = unhex(jstr(eq, "bundle_c"));
+    let policy = rail_sdk::receipt::SuitePolicy::default();
+    rail_sdk::receipt::verify_checkpoint_set(
+        &[(&body_a, &bundle_a), (&body_c, &bundle_c)],
+        &log_pub,
+        &witness_keys,
+        policy,
+    )
+    .expect("consistent set");
+    assert_eq!(
+        rail_sdk::receipt::verify_checkpoint_set(
+            &[(&body_a, &bundle_a), (&body_b, &bundle_b)],
+            &log_pub,
+            &witness_keys,
+            policy,
+        )
+        .unwrap_err()
+        .code,
+        "WITNESS_EQUIVOCATION"
     );
 }

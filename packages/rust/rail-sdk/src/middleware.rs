@@ -14,9 +14,10 @@ use std::sync::Mutex;
 
 use crate::json::{JsonValue, canonical_json, parse_json};
 use crate::verify::clearing::{
-    CLEARING_MAX_CLOCK_SKEW_MS, CLEARING_RECEIPT_TTL_MS, ClearingStatement, VerifiedClearing,
-    canonical_headers_digest, canonical_request_binding_digest, clearing_method_code,
-    parse_clearing_receipt_header, parse_content_digest_header, verify_clearing_receipt,
+    CLEARING_MAX_CLOCK_SKEW_MS, CLEARING_RECEIPT_MAX_BYTES, CLEARING_RECEIPT_TTL_MS,
+    ClearingStatement, VerifiedClearing, canonical_headers_digest,
+    canonical_request_binding_digest, clearing_method_code, parse_clearing_receipt_header,
+    parse_content_digest_header, verify_clearing_receipt,
 };
 use crate::verify::ed25519;
 use crate::verify::sha256::sha256;
@@ -34,6 +35,14 @@ pub struct ClearingEpoch {
     pub witness_public_keys: Vec<[u8; 32]>,
 }
 
+#[derive(Debug, Clone)]
+pub struct PreviousKey {
+    pub log_public_key: [u8; 32],
+    pub mldsa65_public_key: Option<Vec<u8>>,
+    pub valid_until_ms: u64,
+    pub key_id: String,
+}
+
 /// Verified trust bundle key material.
 #[derive(Debug, Clone)]
 pub struct ClearingTrust {
@@ -46,6 +55,52 @@ pub struct ClearingTrust {
     pub measurements: Vec<[u8; 32]>,
     pub escrow_required: bool,
     pub escrow_approvers: Vec<[u8; 32]>,
+    pub previous_keys: Vec<PreviousKey>,
+    pub revoked_key_ids: HashSet<String>,
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
+
+fn trust_key_id(pubkey: &[u8; 32]) -> String {
+    let mut buf = Vec::with_capacity(15 + 32);
+    buf.extend_from_slice(b"RAIL-KEY-ID-V1");
+    buf.extend_from_slice(pubkey);
+    hex_lower(&sha256(&buf))
+}
+
+fn parse_receipt_ref(value: &str) -> Result<([u8; 32], [u8; 32]), SdkError> {
+    let v = value.trim();
+    if v.is_empty() || v.len() > 256 {
+        return Err(err("RECEIPT_REF_INVALID", "receipt-ref length"));
+    }
+    let mut parts = v.split("; ");
+    let id_hex = parts
+        .next()
+        .ok_or_else(|| err("RECEIPT_REF_INVALID", "receipt-ref format"))?;
+    let digest_part = parts
+        .next()
+        .ok_or_else(|| err("RECEIPT_REF_INVALID", "receipt-ref format"))?;
+    if parts.next().is_some()
+        || id_hex.len() != 64
+        || !id_hex
+            .bytes()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(err("RECEIPT_REF_INVALID", "receipt-ref format"));
+    }
+    let id_vec =
+        hex_decode(id_hex, 32).map_err(|_| err("RECEIPT_REF_INVALID", "receipt-ref id"))?;
+    let mut id = [0u8; 32];
+    id.copy_from_slice(&id_vec);
+    let digest = parse_content_digest_header(digest_part)
+        .map_err(|_| err("RECEIPT_REF_INVALID", "receipt-ref digest"))?;
+    Ok((id, digest))
 }
 
 fn hex_decode(s: &str, expected_len: usize) -> Result<Vec<u8>, SdkError> {
@@ -141,13 +196,13 @@ pub fn verify_trust_bundle(
     let log_hex = as_str(obj(&root, "log_public_key").unwrap_or(&JsonValue::Null))
         .ok_or_else(|| err("INVALID_ARGUMENT", "trust bundle log key"))?;
     let log_public_key = fixed32(log_hex, "trust bundle log key")?;
-    if let Some(pin) = pinned_ed {
-        if pin != &log_public_key {
-            return Err(err(
-                "RECEIPT_SIGNATURE_INVALID",
-                "trust bundle log key mismatch",
-            ));
-        }
+    if let Some(pin) = pinned_ed
+        && pin != &log_public_key
+    {
+        return Err(err(
+            "RECEIPT_SIGNATURE_INVALID",
+            "trust bundle log key mismatch",
+        ));
     }
     let sig_hex = as_str(obj(&root, "signature").unwrap_or(&JsonValue::Null))
         .ok_or_else(|| err("RECEIPT_SIGNATURE_INVALID", "trust bundle signature"))?;
@@ -174,13 +229,13 @@ pub fn verify_trust_bundle(
         Some(h) if !h.is_empty() => {
             let pk = hex_decode(h, 1952)
                 .map_err(|_| err("INVALID_ARGUMENT", "trust bundle mldsa key"))?;
-            if let Some(pin) = pinned_mldsa {
-                if pin != pk.as_slice() {
-                    return Err(err(
-                        "RECEIPT_SIGNATURE_INVALID",
-                        "trust bundle mldsa key mismatch",
-                    ));
-                }
+            if let Some(pin) = pinned_mldsa
+                && pin != pk.as_slice()
+            {
+                return Err(err(
+                    "RECEIPT_SIGNATURE_INVALID",
+                    "trust bundle mldsa key mismatch",
+                ));
             }
             let sig_hex = obj(&root, "mldsa65_signature")
                 .and_then(as_str)
@@ -315,6 +370,74 @@ pub fn verify_trust_bundle(
             }
         }
     }
+    let mut revoked_key_ids = HashSet::new();
+    if let Some(rv) = obj(&root, "revoked_key_ids") {
+        let items =
+            as_array(rv).ok_or_else(|| err("INVALID_ARGUMENT", "trust bundle revoked keys"))?;
+        if items.len() > 32 {
+            return Err(err("INVALID_ARGUMENT", "trust bundle revoked keys"));
+        }
+        for item in items {
+            let id = as_str(item)
+                .ok_or_else(|| err("INVALID_ARGUMENT", "trust bundle revoked key id"))?;
+            if id.len() != 64 || !id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+                return Err(err("INVALID_ARGUMENT", "trust bundle revoked key id"));
+            }
+            if !revoked_key_ids.insert(id.to_string()) {
+                return Err(err(
+                    "INVALID_ARGUMENT",
+                    "trust bundle duplicate revoked key id",
+                ));
+            }
+        }
+    }
+    let mut previous_keys = Vec::new();
+    if let Some(pv) = obj(&root, "previous_keys") {
+        let items =
+            as_array(pv).ok_or_else(|| err("INVALID_ARGUMENT", "trust bundle previous keys"))?;
+        if items.len() > 8 {
+            return Err(err("INVALID_ARGUMENT", "trust bundle previous keys"));
+        }
+        let mut seen = HashSet::new();
+        seen.insert(hex_lower(&log_public_key));
+        for pk in items {
+            let log_hex = as_str(obj(pk, "log_public_key").unwrap_or(&JsonValue::Null))
+                .ok_or_else(|| err("INVALID_ARGUMENT", "trust bundle previous key"))?;
+            let p_ed = fixed32(log_hex, "trust bundle previous key")?;
+            if !seen.insert(hex_lower(&p_ed)) {
+                return Err(err(
+                    "INVALID_ARGUMENT",
+                    "trust bundle duplicate previous key",
+                ));
+            }
+            let valid_until_ms = obj(pk, "valid_until_ms")
+                .and_then(as_u64)
+                .ok_or_else(|| err("INVALID_ARGUMENT", "trust bundle previous key grace window"))?;
+            if valid_until_ms == 0 {
+                return Err(err(
+                    "INVALID_ARGUMENT",
+                    "trust bundle previous key grace window",
+                ));
+            }
+            let p_ml = match obj(pk, "mldsa65_public_key").and_then(as_str) {
+                Some(h) if !h.is_empty() => Some(
+                    hex_decode(h, 1952)
+                        .map_err(|_| err("INVALID_ARGUMENT", "trust bundle previous mldsa key"))?,
+                ),
+                _ => None,
+            };
+            let key_id = trust_key_id(&p_ed);
+            previous_keys.push(PreviousKey {
+                log_public_key: p_ed,
+                mldsa65_public_key: p_ml,
+                valid_until_ms,
+                key_id,
+            });
+        }
+    }
+    if revoked_key_ids.contains(&trust_key_id(&log_public_key)) {
+        return Err(err("KEY_REVOKED", "trust bundle current key revoked"));
+    }
     Ok(ClearingTrust {
         log_public_key,
         mldsa65_public_key,
@@ -325,6 +448,8 @@ pub fn verify_trust_bundle(
         measurements,
         escrow_required,
         escrow_approvers,
+        previous_keys,
+        revoked_key_ids,
     })
 }
 
@@ -353,6 +478,9 @@ pub struct ClearingVerifierConfig {
     /// Replay window in milliseconds. `None` uses 300,000 ms; negative values
     /// are represented by `Some(0)` which disables replay caching.
     pub replay_window_ms: Option<u64>,
+    /// Explicit allowlist of HTTPS origins for Rail-Receipt-Ref pointer mode.
+    /// Empty refuses pointer headers.
+    pub allowed_receipt_origins: Vec<String>,
 }
 
 struct ReplayEntry {
@@ -389,6 +517,46 @@ impl ClearingVerifier {
         body: &[u8],
         now_ms: u64,
     ) -> Result<VerifiedClearing, SdkError> {
+        self.verify_parts_inner(method, host, path, headers, body, now_ms, None)
+    }
+
+    /// Verifies a request with an explicitly supplied resolved receipt for
+    /// Rail-Receipt-Ref pointer mode. The zero-dependency Rust crate does not
+    /// bundle an HTTPS client; callers fetch from an allowlisted origin and
+    /// pass the bytes here for strict digest/id binding.
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_parts_with_resolved_receipt(
+        &self,
+        method: &str,
+        host: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        now_ms: u64,
+        resolved_receipt: &[u8],
+    ) -> Result<VerifiedClearing, SdkError> {
+        self.verify_parts_inner(
+            method,
+            host,
+            path,
+            headers,
+            body,
+            now_ms,
+            Some(resolved_receipt),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn verify_parts_inner(
+        &self,
+        method: &str,
+        host: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        now_ms: u64,
+        resolved_receipt: Option<&[u8]>,
+    ) -> Result<VerifiedClearing, SdkError> {
         if body.len() > 16 * 1024 * 1024 {
             return Err(err("RESOURCE_EXHAUSTED", "request body too large"));
         }
@@ -398,19 +566,112 @@ impl ClearingVerifier {
                 .find(|(k, _)| k.eq_ignore_ascii_case(name))
                 .map(|(_, v)| v.as_str())
         };
-        let receipt_header = find_header("rail-clearing-receipt")
-            .ok_or_else(|| err("RECEIPT_UNAVAILABLE", "clearing receipt header missing"))?;
+        let receipt_header = find_header("rail-clearing-receipt");
+        let ref_header = find_header("rail-receipt-ref");
+        if receipt_header.is_some() && ref_header.is_some() {
+            return Err(err(
+                "RECEIPT_REF_INVALID",
+                "conflicting clearing receipt headers",
+            ));
+        }
         let digest_header = find_header("content-digest")
             .ok_or_else(|| err("RECEIPT_UNAVAILABLE", "content-digest header missing"))?;
-        let receipt = parse_clearing_receipt_header(receipt_header)?;
+        let receipt = if let Some(rh) = receipt_header {
+            parse_clearing_receipt_header(rh)?
+        } else if let Some(refh) = ref_header {
+            if self.cfg.allowed_receipt_origins.is_empty() {
+                return Err(err(
+                    "RECEIPT_ORIGIN_DENIED",
+                    "receipt pointer origins not configured",
+                ));
+            }
+            let (ref_id, ref_digest) = parse_receipt_ref(refh)?;
+            let Some(resolved) = resolved_receipt else {
+                return Err(err(
+                    "RECEIPT_ORIGIN_DENIED",
+                    "rust verifier requires a resolved receipt for pointer mode",
+                ));
+            };
+            if resolved.is_empty() || resolved.len() > CLEARING_RECEIPT_MAX_BYTES {
+                return Err(err("RECEIPT_REF_INVALID", "receipt body size"));
+            }
+            if sha256(resolved) != ref_digest {
+                return Err(err(
+                    "RECEIPT_DIGEST_MISMATCH",
+                    "receipt-ref sha-256 mismatch",
+                ));
+            }
+            let mut id_buf = Vec::with_capacity(23 + resolved.len());
+            id_buf.extend_from_slice(b"RAIL-CLEARING-ID-V1");
+            id_buf.extend_from_slice(resolved);
+            if sha256(&id_buf) != ref_id {
+                return Err(err("RECEIPT_REF_INVALID", "receipt-ref id mismatch"));
+            }
+            resolved.to_vec()
+        } else {
+            return Err(err(
+                "RECEIPT_UNAVAILABLE",
+                "clearing receipt header missing",
+            ));
+        };
         let need_hybrid = self.cfg.require_hybrid
             || (self.cfg.trust.mldsa65_public_key.is_some() && !self.cfg.allow_classical_downgrade);
-        let verified = verify_clearing_receipt(
+        let mut verified = None;
+        let mut last_err: Option<SdkError> = None;
+        match verify_clearing_receipt(
             &receipt,
             &self.cfg.trust.log_public_key,
             self.cfg.trust.mldsa65_public_key.as_deref(),
             need_hybrid,
-        )?;
+        ) {
+            Ok(v) => verified = Some(v),
+            Err(current_err) => {
+                last_err = Some(current_err);
+                for pk in &self.cfg.trust.previous_keys {
+                    if self.cfg.trust.revoked_key_ids.contains(&pk.key_id) {
+                        continue;
+                    }
+                    match verify_clearing_receipt(
+                        &receipt,
+                        &pk.log_public_key,
+                        pk.mldsa65_public_key.as_deref(),
+                        need_hybrid,
+                    ) {
+                        Ok(v) => {
+                            if v.statement.issued_at_ms > pk.valid_until_ms {
+                                return Err(err(
+                                    "KEY_GRACE_EXPIRED",
+                                    "receipt signed by rotated key outside grace window",
+                                ));
+                            }
+                            verified = Some(v);
+                            break;
+                        }
+                        Err(e) => last_err = Some(e),
+                    }
+                }
+            }
+        }
+        let Some(verified) = verified else {
+            for pk in &self.cfg.trust.previous_keys {
+                if !self.cfg.trust.revoked_key_ids.contains(&pk.key_id) {
+                    continue;
+                }
+                if verify_clearing_receipt(
+                    &receipt,
+                    &pk.log_public_key,
+                    pk.mldsa65_public_key.as_deref(),
+                    need_hybrid,
+                )
+                .is_ok()
+                {
+                    return Err(err("KEY_REVOKED", "receipt signed by revoked key"));
+                }
+            }
+            return Err(last_err.unwrap_or_else(|| {
+                err("RECEIPT_SIGNATURE_INVALID", "clearing ed signature invalid")
+            }));
+        };
         let stmt = &verified.statement;
         if stmt.credential_header.to_ascii_lowercase() != self.cfg.trust.credential_header {
             return Err(err("CLEARING_DENIED", "credential header mismatch"));

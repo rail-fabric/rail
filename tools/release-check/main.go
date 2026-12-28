@@ -51,7 +51,7 @@ func (r *result) emit(jsonOut bool) {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: rail-release-check <license|workflows|ruleset|dco|benchdiff|package> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: rail-release-check <license|workflows|ruleset|dco|benchdiff|package|sbom> [flags]")
 }
 
 func main() {
@@ -75,6 +75,8 @@ func main() {
 		code = runBenchDiff(args)
 	case "package":
 		code = runPackage(args)
+	case "sbom":
+		code = runSBOM(args)
 	default:
 		usage()
 		code = 2

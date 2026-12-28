@@ -1,35 +1,86 @@
 # Rail Roadmap
 
 This roadmap covers the work after the January 7, 2026 MVP audit closure
-(`GATE-0023`, Rail `0.1.3`). It is a planning document, not a claim that any
-item is implemented, certified, or production-ready. Every change still
-requires the four-gate protocol and a frozen specification before code.
+(`GATE-0023`, Rail `0.1.3`) and the 2026-12-27 Phase 1 front-door/tooling
+checkpoints (`GATE-0027`/`GATE-0028`). It is a planning document, not a claim
+that any item is implemented, certified, or production-ready. Every change
+still requires the four-gate protocol and a frozen specification before code.
 
-## 1. SPEC-014 Autonomy Track
+## 0. Specification identifier policy
+
+`SPEC-000` through `SPEC-020` are **frozen** and MUST NOT be reused, renamed,
+or reassigned. Post-MVP specifications use sequential, non-colliding
+identifiers starting at `SPEC-021`:
+
+| Range | Status |
+|-------|--------|
+| `SPEC-000`–`SPEC-020` | Frozen historical specifications; content hashes are recorded in the gate ledger. |
+| `SPEC-021` | Phase 1A: engineering front door, `docs/` split, spec-ID governance, licensing clarity. |
+| `SPEC-022` | Phase 1B: `rail doctor`, `rail policy test`/`diff`, install script, hardened container, cross-OS release artifacts and SBOM. |
+| `SPEC-023` | Phase 2A: Linux namespace+seccomp sandbox and streaming Content-Digest (`GATE-0029`). |
+| `SPEC-024` | Phase 2B: compact receipt pointers, key rotation/revocation, witness equivocation (`GATE-0030`). |
+| `SPEC-025` | Phase 3A: autonomous escrow tickets and velocity kill-switches (`GATE-0031`). |
+| `SPEC-026` | Phase 3B: sub-agent budget delegation and signed webhooks (`GATE-0032`). |
+| `SPEC-027` | Phase 4A: crash recovery, egress guard, bounded-cardinality telemetry, audit query (`GATE-0033`). |
+| `SPEC-028` | Phase 4B: Kubernetes/Helm/Kustomize/Envoy pack, cross-language conformance, `v0.2.0` readiness (`GATE-0034`). |
+| `SPEC-029` | Final enterprise audit and `v0.2.0` release readiness (`GATE-0035`). |
+| `SPEC-030` | Final pre-push cleanup and brutal enterprise verification on `release/v0.2.0` (`GATE-0036`). |
+| `SPEC-031` | Linux sandbox EPERM/AppArmor diagnostics, `rail doctor` user-namespace check, and CI user-namespace enablement (`GATE-0037`). |
+| `SPEC-032` | Sandbox probe clone-syscall parity with `rail exec --sandbox` and CI sysctl enforcement (`GATE-0038`). |
+| `SPEC-033` | Shared sandbox `SysProcAttr` builder and true launch-time `EPERM` diagnostics (`GATE-0039`). |
+| `SPEC-034` | Sandbox launch ordering before custodian `PR_SET_DUMPABLE=0` hardening and readiness handshake (`GATE-0040`). |
+| `SPEC-035` | Rust formatting conformance across all crates (`GATE-0041`). |
+| `SPEC-036` | Circuit reset window baseline, reset epoch, and daemon/file sync (`GATE-0042`). |
+| `SPEC-037` | Node.js clearing middleware spool temp-dir cleanup race (`GATE-0043`). |
+| `SPEC-038+` | Next free identifiers for the transport, custody, and scale tracks below; each MUST be frozen in a new gate before implementation. |
+
+## 0A. Phase status (`GATE-0027`–`GATE-0034`)
+
+- [x] `GATE-0027` — Phase 1A docs/front door and spec-ID governance (`SPEC-021`).
+- [x] `GATE-0028` — Phase 1B `rail doctor`, policy test/diff, install/container/SBOM (`SPEC-022`).
+- [x] `GATE-0029` — Phase 2A Linux sandbox and streaming Content-Digest (`SPEC-023`).
+- [x] `GATE-0030` — Phase 2B compact receipt pointers, key rotation/revocation, witness equivocation (`SPEC-024`).
+- [x] `GATE-0031` — Phase 3A autonomous escrow tickets and velocity kill-switches (`SPEC-025`).
+- [x] `GATE-0032` — Phase 3B budget delegation and signed webhooks (`SPEC-026`).
+- [x] `GATE-0033` — Phase 4A crash recovery, egress guard, metrics, audit query (`SPEC-027`).
+- [x] `GATE-0034` — Phase 4B Kubernetes/Helm pack, conformance suite, `v0.2.0` candidate docs (`SPEC-028`).
+- [x] `GATE-0035` — Final enterprise audit and `v0.2.0` release readiness (`SPEC-029`): version alignment, governance/SKILL audit, static analysis, E2E lifecycle drill.
+- [x] `GATE-0036` — Final pre-push cleanup (`release/v0.2.0`) and brutal enterprise verification (`SPEC-030`): branch/doc hygiene, full multi-layer re-verification, ledger seal.
+- [x] `GATE-0037` — Linux sandbox diagnostics and `ubuntu-24.04` CI user-namespace fix (`SPEC-031`).
+- [x] `GATE-0038` — Sandbox probe clone-syscall parity and CI sysctl enforcement (`SPEC-032`).
+- [x] `GATE-0039` — Shared sandbox `SysProcAttr` builder and true launch-time `EPERM` diagnostics (`SPEC-033`).
+- [x] `GATE-0040` — Sandbox launch ordering before custodian hardening and readiness handshake (`SPEC-034`).
+- [x] `GATE-0041` — Rust formatting conformance across all crates (`SPEC-035`).
+- [x] `GATE-0042` — Circuit reset window baseline, reset epoch, and daemon/file sync (`SPEC-036`).
+- [x] `GATE-0043` — Node.js clearing middleware spool temp-dir cleanup race (`SPEC-037`).
+- [ ] `v0.2.0` release cut — requires explicit human approval, push/tag, hosted CI (including Linux sandbox probe), and registry publication; `main` stays at `89021f0` (`0.1.4`).
+
+## 1. Autonomy Track (`SPEC-023+`)
 
 The autonomy track extends Rail from per-call authorization to bounded,
 policy-governed agent autonomy while keeping the deterministic hot path free
-of LLMs. The repository's frozen `specs/SPEC-014.md` currently records the
-2026 security-closure change; the autonomy contract below will be assigned
-the next free specification identifier and frozen before implementation.
+of LLMs. The autonomy contract below will be assigned the next free
+specification identifier (`SPEC-023` or later) and frozen before
+implementation; the frozen `specs/SPEC-014.md` records an earlier 2026
+security-closure change and is not reused.
 
-1. **Sliding-window velocity tripwires (`SPEC-014` autonomy).** Replace the
+1. **Sliding-window velocity tripwires (`SPEC-025`, `GATE-0031`; shared Redis/Raft state remains future work).** Replace the
    per-rule fixed-window rate counter with deterministic sliding-window and
    token-bucket velocity budgets per workload, resource, destination, and
    amount bucket. Tripwires must fail closed, preserve I2 (no LLM, bounded
    allocations), and expose an auditable denial receipt. Evaluate GCRA /
    token-bucket state in memory and Redis/Raft-backed shared state for
    horizontally scaled gateways.
-2. **`auto_release_after_ms` escrow.** Allow a policy rule to authorize
+2. **`auto_release_after_ms` escrow (`SPEC-025`, `GATE-0031`).** Allow a policy rule to authorize
    automatic release of a held escrow after a bounded delay when a human does
    not respond. The contract must bind the release deadline into the signed
    escrow record, forbid early release, require a signed approval for manual
    release, and produce a distinct `ESCROW_AUTO_RELEASED` receipt outcome.
-3. **Signed webhooks.** Deliver clearing, escrow, and denial notifications
+3. **Signed webhooks (`SPEC-026`, `GATE-0032`).** Deliver clearing, escrow, and denial notifications
    with Ed25519 + ML-DSA-65 signatures, timestamped replay windows, key
    rotation, and at-least-once retry with idempotency keys. A webhook failure
    must never silently allow a mutation; delivery state is recorded durably.
-4. **Detached 4 KB receipt pointers.** Keep the full Merkle inclusion proof
+4. **Detached 4 KB receipt pointers (`SPEC-024`, `GATE-0030`).** Keep the full Merkle inclusion proof
    and clearing receipt off the hot path by issuing a compact, signed
    detached pointer (target ≤ 4 KB) that binds receipt ID, sequence, root,
    policy hash, expiry, and retrieval endpoint. Downstream verifiers resolve
@@ -87,9 +138,10 @@ the next free specification identifier and frozen before implementation.
 
 ## 6. Verification and Release Milestones
 
-- **M1 — Autonomy controls:** `SPEC-014` autonomy contract frozen, sliding
-  window tripwires, `auto_release_after_ms` escrow, signed webhooks, and
-  detached receipt pointer vectors in Go, Node.js, and Rust.
+- **M1 — Autonomy controls (completed `GATE-0030`–`GATE-0032`):** `SPEC-024`–`SPEC-026`
+  frozen, sliding window tripwires, `auto_release_after_ms` escrow, signed
+  webhooks, and detached receipt pointer vectors in Go, Node.js, and Rust;
+  cross-language conformance scripts added in `GATE-0034` (`SPEC-028`).
 - **M2 — Streaming and custody:** HTTP/2 + SSE gateway, Vault/KMS and
   SPIFFE/SPIRE plugins, capability declarations, and fail-closed tests.
 - **M3 — Distributed scale:** Raft-backed authority state, Redis velocity

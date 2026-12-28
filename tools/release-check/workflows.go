@@ -420,6 +420,23 @@ func checkOneWorkflow(repo string, doc *workflowDoc, res *result) {
 		if !strings.Contains(joined, "--provenance") && !strings.Contains(joined, "provenance") {
 			res.reject("WORKFLOW_RELEASE_PROVENANCE_MISSING")
 		}
+		for _, target := range []string{"linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64", "windows/arm64"} {
+			if !strings.Contains(joined, target) {
+				res.reject("WORKFLOW_RELEASE_TARGET_MISSING " + target)
+			}
+		}
+		if !strings.Contains(joined, "CGO_ENABLED=0") {
+			res.reject("WORKFLOW_RELEASE_CGO_MISSING")
+		}
+		if !strings.Contains(joined, "SHA256SUMS.txt") {
+			res.reject("WORKFLOW_RELEASE_CHECKSUM_MISSING")
+		}
+		if !strings.Contains(joined, "bom.json") || !strings.Contains(joined, "sbom --repo") {
+			res.reject("WORKFLOW_RELEASE_SBOM_MISSING")
+		}
+		if !strings.Contains(joined, "gh release upload") {
+			res.reject("WORKFLOW_RELEASE_UPLOAD_MISSING")
+		}
 	}
 	_ = all
 }

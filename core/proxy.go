@@ -315,7 +315,7 @@ func (p *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (p *ProxyHandler) writeProxyError(w http.ResponseWriter, err *Error) {
 	status := http.StatusForbidden
 	switch err.Code {
-	case ErrEgressHostDenied, ErrCapabilityDenied, ErrEscrowRequired, ErrEscrowInvalid, ErrApprovalInvalid, ErrApprovalExpired, ErrAmountInvalid, ErrSpendLimitExceeded, ErrReceiptExpired:
+	case ErrEgressHostDenied, ErrCapabilityDenied, ErrEscrowRequired, ErrEscrowPending, ErrEscrowInvalid, ErrApprovalInvalid, ErrApprovalExpired, ErrAmountInvalid, ErrSpendLimitExceeded, ErrReceiptExpired, ErrVelocityTripped:
 		status = http.StatusForbidden
 	case ErrRateLimitExceeded:
 		status = http.StatusTooManyRequests

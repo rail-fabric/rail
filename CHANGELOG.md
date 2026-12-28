@@ -1,0 +1,179 @@
+<!-- SPDX-FileCopyrightText: 2026 Rail Contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# Changelog
+
+## [0.2.0] — 2026-12-27 — GATE-0035
+
+`v0.2.0` final enterprise audit and release-readiness gate (`SPEC-029`,
+`GATE-0035`) covering everything after `v0.1.4` (`GATE-0026`, commit
+`89021f0`). All manifests and code constants are aligned to `0.2.0`. `main`
+remains at `v0.1.4` (`89021f0`) until a human-approved release is performed;
+no package registry publication, tag, push, or hosted CI run is performed by
+the gate work.
+
+### Added
+
+- **Phase 1 (`GATE-0027`/`GATE-0028`, `SPEC-021`/`SPEC-022`)**: split `docs/`
+  front door, spec-ID governance and licensing clarity; `rail doctor`,
+  `rail policy test`/`diff`, verified install script, hardened container,
+  cross-OS release artifacts, SBOM, and workflow/ruleset checks.
+- **Phase 2A (`GATE-0029`, `SPEC-023`)**: Linux namespace + seccomp I1 sandbox
+  helper, streaming RFC 9530 `Content-Digest` middleware, and Go/Node
+  streaming parity.
+- **Phase 2B (`GATE-0030`, `SPEC-024`)**: compact `Rail-Receipt-Ref` pointers
+  with pinned-origin resolution, trust-bundle key rotation/revocation grace
+  windows, and witness equivocation detection with shared golden vectors.
+- **Phase 3A (`GATE-0031`, `SPEC-025`)**: RAILPOL2 v2 extended rules,
+  autonomous time-delayed escrow tickets with `rail escrow list|poll|approve|veto`
+  and signed `AUTO_RELEASED` clearing receipts, sub-microsecond zero-allocation
+  velocity circuit breakers with `rail circuit status|reset`, and signed
+  clearing-statement extension metadata.
+- **Phase 3B (`GATE-0032`, `SPEC-026`)**: attenuated sub-agent lease
+  delegation (`rail lease delegate`, loopback `/rail/ipc/delegate`, cascading
+  revocation), signed outbound webhooks with SSRF protection and Go/Rust/Node
+  verification helpers, and shared `phase3.json` vectors.
+- **Phase 4A (`GATE-0033`, `SPEC-027`)**: `rail recover` WAL/escrow/delegation
+  inspection and safe tail repair, RAILPOL2 v3 egress guard
+  (`max_request_bytes`, `allowed_content_types`, `deny_body_patterns`) with
+  response secret/canary scrubbing, bounded-cardinality OpenMetrics telemetry,
+  distinct `/healthz` and `/readyz`, graceful SIGTERM drain, and
+  `rail audit query`.
+- **Phase 4B (`GATE-0034`, `SPEC-028`)**: Kubernetes Helm chart, Kustomize
+  base, Envoy ext_authz template, unified cross-language conformance scripts
+  (`scripts/conformance.sh` / `scripts/conformance.ps1`) over
+  `phase1.json`–`phase4.json`, and deployment documentation.
+
+### Changed
+
+- `rail serve` now accepts `--webhook-url`, `--webhook-secret-file`,
+  `--webhook-signing-key-file`, and `--metrics-addr`; workspace config accepts
+  `webhook_*`, `scrub_response_secrets`, and `canary_tokens`.
+- Clearing statements accept an optional signed 27-item extension map; legacy
+  26-item statements remain verifiable.
+- `/healthz` reports process liveness; `/readyz` reports custodian, policy,
+  witness, and authority-lease readiness.
+
+### Fixed
+
+- Escrow ticket store magic aligned to an 8-byte header (`RAILETK1`).
+- Rust SDK clearing decoder kept in sync with the clearing-statement
+  extension fields.
+- Policyfile and RAILPOL2 parsers reject malformed/out-of-range guard fields.
+
+### Blocked / known limitations
+
+- Linux namespace/seccomp sandbox runtime is `BLOCKED` on the Windows
+  development host (implementation cross-compiles; Linux CI/runtime evidence
+  required).
+- Rust live HTTPS receipt-pointer fetch remains `BLOCKED` (zero-dependency
+  no-TLS design; caller-supplied resolved receipt is verified).
+
+### Node.js clearing spool temp-dir cleanup race (`SPEC-037`, `GATE-0043`)
+
+- Fixed the flaky `ENOENT: open '/tmp/rail-clearing-.../body.bin'` failure in
+  `packages/npm/sdk` clearing middleware: `spoolRequestStream` now opens the
+  spool file synchronously and passes the descriptor to
+  `fs.createWriteStream`, removes the temp directory only after the stream
+  emits `close`, retains an `error` listener after settlement, and resolves
+  success only after `finish` + `close`.
+- Response cleanup is idempotent and bound to both `finish` and `close`;
+  added a 64-request concurrent oversize regression test and verified the SDK
+  suite 25 consecutive times under CPU load with zero `ENOENT` flakes.
+
+### Circuit reset window baseline and daemon/file sync (`SPEC-036`, `GATE-0042`)
+
+- `VelocityCircuit` reset now advances a reset epoch, clears every sliding-window
+  bucket and scope/slot trip, and attributes tripped rule slots to their lease
+  scope so persisted status and `rail circuit reset --lease` remove both scope
+  and rule-slot entries immediately.
+- `rail circuit reset` waits for a live serve worker to consume the control
+  request and persist the cleared state before falling back to an offline state
+  edit, eliminating the fast-CPU Linux race where a stale CLI read-modify-write
+  could resurrect a trip entry.
+- Added `TestCircuitResetClearsWindowImmediatelyWithinSameWindowMs` covering
+  0 ms reset, immediate status/state cleanup, single post-reset call allow, and
+  deterministic re-trip on a new burst.
+
+### Rust formatting conformance (`SPEC-035`, `GATE-0041`)
+
+- Applied `cargo fmt --all` across `rail-wire`, `rail-verify`, and `rail-sdk`
+  (fixing `rail-verify/src/clearing.rs` and keeping vendored clearing copies
+  byte-identical) so `cargo fmt --all -- --check` passes in CI.
+
+### Sandbox launch ordering vs. custodian hardening (`SPEC-034`, `GATE-0040`)
+
+- Fixed `fork/exec .../rail: permission denied` (`EACCES`) on Linux: the
+  custodian and isolation self-test harden the parent with
+  `PR_SET_DUMPABLE=0`, which makes the child's `/proc/<pid>/setgroups` and
+  `uid_map`/`gid_map` root-owned and unwritable by the unprivileged parent.
+  Sandbox launches now call `cmd.Start()` before the self-test/custodian and
+  hold the child on a readiness pipe (`RAIL_SANDBOX_READY_FD=3`) until the
+  custodian and IPC server are serving; non-sandbox launches keep the original
+  order.
+- Added `TestNewSandboxedCommandMatchesProbeCmdContract` (Linux) covering
+  `newSandboxedCommand` path/Dir/SysProcAttr and a real sandboxed `/bin/true`
+  start whenever `SandboxDiagnose` reports available.
+
+### Sandbox launch diagnostics and shared SysProcAttr (`SPEC-033`, `GATE-0039`)
+
+- `hostiso.NewSandboxSysProcAttr` is now the single builder used by both the
+  preflight probe and `rail exec --sandbox` (`newSandboxedCommand`), pinning
+  identical clone flags, UID/GID mappings, and setgroups handling.
+- Launch-time `cmd.Start` failures for `--sandbox` are reported as
+  `UNSUPPORTED_SUBSTRATE: sandbox launch failed: <wrapped Go error>` (exit `3`)
+  instead of being mislabeled as a preflight probe failure; child setup
+  failures keep `UNSUPPORTED_SUBSTRATE: linux sandbox setup failed` plus the
+  exact failing operation.
+
+### Sandbox probe clone parity and CI user-namespace enforcement (`SPEC-032`, `GATE-0038`)
+
+- `SandboxDiagnose` and `probeNamespace` now test the exact
+  `clone(CLONE_NEWUSER|CLONE_NEWNS|CLONE_NEWPID|CLONE_NEWNET)` syscall path
+  used by `rail exec --sandbox` via a lightweight self-reexec probe child,
+  removing the `/usr/bin/unshare` AppArmor-whitelist mismatch on Ubuntu 24.04.
+- `RAIL_SANDBOX_FORCE_EPERM=1` deterministically forces the fail-closed EPERM
+  diagnostic path for tests and blackbox probes (deny-only hook).
+- CI logs and sets `kernel.apparmor_restrict_unprivileged_userns=0` with
+  unconditional passwordless `sudo sysctl` before the blackbox replay;
+  `gateway_seal.sh` uses the deterministic hook for `linux_sandbox_fail_closed`.
+
+### Linux sandbox diagnostics and CI user namespaces (`SPEC-031`, `GATE-0037`)
+
+- `rail exec --sandbox` / `--require-i1` keep failing closed with exit `3`
+  (`UNSUPPORTED_SUBSTRATE`) when `CLONE_NEWUSER` returns `EPERM`, now with the
+  actionable cause (`EPERM: unprivileged user namespaces restricted by
+  kernel/AppArmor`).
+- `rail doctor` adds a Linux `user_namespaces` check (`PASS` when permitted,
+  actionable `WARN` when restricted).
+- CI enables unprivileged user namespaces on the ephemeral `ubuntu-24.04`
+  runner before the blackbox replay; `gateway_seal.sh` verifies full child
+  isolation when available plus fail-closed exit `3` for blocked/simulated
+  namespaces, and on locked-down hosts verifies fail-closed and cleanly `SKIP`s
+  the child-execution assertion.
+
+### Pre-push cleanup (`SPEC-030`, `GATE-0036`)
+
+- Active branch renamed to `release/v0.2.0`; `SECURITY.md` 0.2.x support row
+  updated to the active release line.
+- Zero superseded branch references remain in active docs, scripts, source,
+  packages, or deploy manifests; frozen historical specs and ledger entries
+  are untouched.
+- Full multi-layer re-verification at the final commit: Go `gofmt`/`vet`/race
+  suites and benchmarks, Rust clippy/tests, Node.js tests, Python
+  pytest/unittest, cross-language conformance, 11-stage E2E drill,
+  `gateway_seal.sh`, and `release-check` license/package/workflows/ruleset.
+
+### Release-readiness audit (`SPEC-029`, `GATE-0035`)
+
+- Canonical `0.2.0` version alignment across Go (`rail version`), Rust crates
+  and lockfiles, Node packages, Python `pyproject.toml`, Helm chart, workflows,
+  installer, and documentation.
+- Governance docs (`SECURITY.md` 0.2.x support and cryptographic disclosure,
+  `CONTRIBUTING.md` SPDX/boundary/conformance rules) and canonical `SKILL.md`
+  audited against the compiled CLI.
+- Static analysis and supply-chain sweep: `gofmt`, `go vet`, `cargo clippy
+  --all-targets -- -D warnings`, Node/Python tests, workflow/deploy YAML
+  validation, SPDX/license boundary check.
+- Automated enterprise lifecycle drill (`tools/blackbox/e2e_v020_drill.sh` /
+  `.ps1`) covering all 11 stages from `rail init` through crash recovery.

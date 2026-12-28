@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "egress_guard": [
+    {
+      "name": "max_request_bytes_block",
+      "rule": {
+        "max_request_bytes": 10
+      },
+      "content_type": "application/json",
+      "body": "01234567890",
+      "expect": {
+        "blocked": true,
+        "detail": "max_request_bytes"
+      }
+    },
+    {
+      "name": "max_request_bytes_ok",
+      "rule": {
+        "max_request_bytes": 10
+      },
+      "content_type": "application/json",
+      "body": "0123456789",
+      "expect": {
+        "blocked": false
+      }
+    },
+    {
+      "name": "content_type_ok_param",
+      "rule": {
+        "allowed_content_types": "application/json,text/plain"
+      },
+      "content_type": "application/json; charset=utf-8",
+      "body": "{}",
+      "expect": {
+        "blocked": false
+      }
+    },
+    {
+      "name": "content_type_deny",
+      "rule": {
+        "allowed_content_types": "application/json"
+      },
+      "content_type": "text/html",
+      "body": "{}",
+      "expect": {
+        "blocked": true,
+        "detail": "allowed_content_types"
+      }
+    },
+    {
+      "name": "content_type_missing",
+      "rule": {
+        "allowed_content_types": "application/json"
+      },
+      "content_type": "",
+      "body": "{}",
+      "expect": {
+        "blocked": true,
+        "detail": "allowed_content_types"
+      }
+    },
+    {
+      "name": "deny_pattern_hit",
+      "rule": {
+        "deny_body_patterns": "AKIA\nBEGIN PRIVATE KEY"
+      },
+      "content_type": "application/json",
+      "body": "{\"k\":\"AKIA123\"}",
+      "expect": {
+        "blocked": true,
+        "detail": "deny_body_patterns"
+      }
+    },
+    {
+      "name": "deny_pattern_miss",
+      "rule": {
+        "deny_body_patterns": "AKIA\nBEGIN PRIVATE KEY"
+      },
+      "content_type": "application/json",
+      "body": "{\"k\":\"ok\"}",
+      "expect": {
+        "blocked": false
+      }
+    },
+    {
+      "name": "canary_hit",
+      "rule": {},
+      "content_type": "application/json",
+      "body": "echo CANARY-9f3a",
+      "canary_tokens": [
+        "CANARY-9f3a"
+      ],
+      "expect": {
+        "blocked": true,
+        "detail": "canary_token"
+      }
+    },
+    {
+      "name": "canary_miss",
+      "rule": {},
+      "content_type": "application/json",
+      "body": "hello",
+      "canary_tokens": [
+        "CANARY-9f3a"
+      ],
+      "expect": {
+        "blocked": false
+      }
+    }
+  ],
+  "scrub": [
+    {
+      "name": "scrub_multiple",
+      "values": [
+        "secret-abc",
+        "CANARY-9f3a"
+      ],
+      "input": "a secret-abc b CANARY-9f3a c",
+      "output": "a [REDACTED] b [REDACTED] c"
+    },
+    {
+      "name": "scrub_none",
+      "values": [
+        "secret-abc"
+      ],
+      "input": "clean payload",
+      "output": "clean payload"
+    }
+  ]
+}

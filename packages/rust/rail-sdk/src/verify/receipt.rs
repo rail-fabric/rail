@@ -281,11 +281,10 @@ pub fn verify_consistency(
     }
     let mut fr = buf[0];
     let mut sr = buf[0];
-    for i in 1..buf.len() {
+    for c in buf.iter().skip(1) {
         if sn == 0 {
             return Err(proof_err("consistency path extra hashes"));
         }
-        let c = &buf[i];
         if fn_ & 1 == 1 || fn_ == sn {
             fr = hash_node(c, &fr);
             sr = hash_node(c, &sr);
@@ -557,38 +556,86 @@ pub fn verify_consistency_receipt(
     verify_consistency(con.old_size, con.new_size, old_root, new_root, &con.path)
 }
 
-/// Decodes and validates a checkpoint body (5-item CBOR array).
-pub fn decode_checkpoint_body(b: &[u8]) -> Result<(), SdkError> {
+/// Decodes a checkpoint body into (tree_size, root, prev_hash, epoch).
+fn decode_checkpoint_fields(b: &[u8]) -> Result<(u64, [u8; 32], [u8; 32], u64), SdkError> {
     let cp_err = |d: &str| SdkError::new("CHECKPOINT_INVALID", d);
     if b.is_empty() || b.len() > MAX_CHECKPOINT_BODY_SIZE {
         return Err(cp_err("checkpoint body length"));
     }
     let mut d = Decoder::new(b);
     let n = d
-        .array_len(5)
+        .array_len(6)
         .map_err(|_| cp_err("checkpoint body array"))?;
-    if n != 5 {
+    if n != 5 && n != 6 {
         return Err(cp_err("checkpoint body array length"));
     }
     let ver = d.uint().map_err(|_| cp_err("checkpoint version"))?;
-    if ver != 1 {
+    if (n == 5 && ver != 1) || (n == 6 && ver != 2) {
         return Err(cp_err("checkpoint version"));
     }
     let ts = d.uint().map_err(|_| cp_err("checkpoint tree size"))?;
     if ts == 0 || ts > i64::MAX as u64 {
         return Err(cp_err("checkpoint tree size"));
     }
-    let root = d.bstr(32).map_err(|_| cp_err("checkpoint root"))?;
-    if root.len() != 32 {
+    let root_raw = d.bstr(32).map_err(|_| cp_err("checkpoint root"))?;
+    if root_raw.len() != 32 {
         return Err(cp_err("checkpoint root length"));
     }
+    let mut root = [0u8; 32];
+    root.copy_from_slice(&root_raw);
     let _timestamp = d.uint().map_err(|_| cp_err("checkpoint timestamp"))?;
-    let prev = d.bstr(32).map_err(|_| cp_err("checkpoint prev hash"))?;
-    if prev.len() != 32 {
+    let prev_raw = d.bstr(32).map_err(|_| cp_err("checkpoint prev hash"))?;
+    if prev_raw.len() != 32 {
         return Err(cp_err("checkpoint prev hash length"));
     }
+    let mut prev = [0u8; 32];
+    prev.copy_from_slice(&prev_raw);
+    let epoch = if n == 6 {
+        let ep = d.uint().map_err(|_| cp_err("checkpoint body epoch"))?;
+        if ep < 2 {
+            return Err(cp_err("checkpoint body epoch"));
+        }
+        ep
+    } else {
+        1
+    };
     d.finish()
         .map_err(|_| cp_err("checkpoint trailing bytes"))?;
+    Ok((ts, root, prev, epoch))
+}
+
+/// Decodes and validates a checkpoint body (5- or 6-item CBOR array).
+pub fn decode_checkpoint_body(b: &[u8]) -> Result<(), SdkError> {
+    decode_checkpoint_fields(b).map(|_| ())
+}
+
+/// Verifies a set of checkpoint bundles and fails closed with
+/// WITNESS_EQUIVOCATION when two valid checkpoints claim the same tree size
+/// and epoch with conflicting roots or previous-checkpoint hashes.
+pub fn verify_checkpoint_set(
+    checkpoints: &[(&[u8], &[u8])],
+    log_public: &[u8; 32],
+    witnesses: &[[u8; 32]],
+    policy: SuitePolicy,
+) -> Result<(), SdkError> {
+    if checkpoints.is_empty() {
+        return Err(SdkError::new("CHECKPOINT_INVALID", "checkpoint set"));
+    }
+    let mut seen: HashMap<(u64, u64), ([u8; 32], [u8; 32])> = HashMap::new();
+    for (body, bundle) in checkpoints {
+        verify_checkpoint_bundle(bundle, body, log_public, witnesses, policy)?;
+        let (ts, root, prev, epoch) = decode_checkpoint_fields(body)?;
+        if let Some((prev_root, prev_prev)) = seen.get(&(ts, epoch)) {
+            if prev_root != &root || prev_prev != &prev {
+                return Err(SdkError::new(
+                    "WITNESS_EQUIVOCATION",
+                    "conflicting checkpoints at same tree size and epoch",
+                ));
+            }
+        } else {
+            seen.insert((ts, epoch), (root, prev));
+        }
+    }
     Ok(())
 }
 
@@ -722,10 +769,10 @@ pub fn verify_checkpoint_bundle(
             }
         }
         let Some(ki) = matched else {
-            if let Err(e) = verify_checkpoint_cose(ws, body_raw, &witnesses[0], policy) {
-                if e.code == "ALGORITHM_UNSUPPORTED" {
-                    return Err(e);
-                }
+            if let Err(e) = verify_checkpoint_cose(ws, body_raw, &witnesses[0], policy)
+                && e.code == "ALGORITHM_UNSUPPORTED"
+            {
+                return Err(e);
             }
             return Err(cp_err("unknown or invalid witness signature"));
         };

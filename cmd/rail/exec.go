@@ -89,6 +89,7 @@ func runExec(args []string) int {
 	requireI1 := fs.Bool("require-i1", false, "require I1 boundary and external isolation")
 	external := fs.Bool("external-isolation", false, "declare external isolation boundary")
 	namespace := fs.Bool("namespace", false, "run child in Linux user/net/mount namespaces")
+	sandbox := fs.Bool("sandbox", false, "run child in Linux user/mount/PID/net namespace + seccomp sandbox")
 	jsonOut := fs.Bool("json", false, "emit startup JSON (stderr diagnostics only)")
 	if ok, code := parse(fs, args); !ok {
 		return code
@@ -137,11 +138,24 @@ func runExec(args []string) int {
 	// Honest I1 substrate check: a bare --external-isolation flag is a
 	// self-declaration without verifiable hardware or sandbox evidence, so
 	// --require-i1 refuses before any durable launch authorization is written.
-	verifiedIsolation := false
-	if *external {
-		verifiedIsolation, _ = hostiso.ExternalIsolationEvidence("unix-socket-custodian")
+	// The Linux namespace+seccomp sandbox is probed and fails closed on
+	// non-Linux targets before any receipt is written.
+	effectiveSandbox := *sandbox || cfg.Sandbox
+	sandboxVerified := false
+	if effectiveSandbox {
+		if serr := sandboxPreflight(); serr != nil {
+			fmt.Fprintln(os.Stderr, serr.Code+": "+sanitizeTerminal(serr.Detail))
+			return exitUnsupported
+		}
+		sandboxVerified, _ = hostiso.SandboxEvidence(context.Background())
 	}
-	if *requireI1 && *external && !verifiedIsolation {
+	verifiedIsolation := sandboxVerified
+	if *external {
+		if ev, _ := hostiso.ExternalIsolationEvidence("unix-socket-custodian"); ev {
+			verifiedIsolation = true
+		}
+	}
+	if *requireI1 && *external && !effectiveSandbox && !verifiedIsolation {
 		fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": external isolation is self-declared without verifiable substrate evidence")
 		return exitUnsupported
 	}
@@ -216,7 +230,7 @@ func runExec(args []string) int {
 						fmt.Fprintln(os.Stderr, berr.Code+": "+sanitizeTerminal(berr.Detail))
 						return exitVerify
 					}
-					if werr := writePendingEscrow(baseDir, cfg, p, idem, env, wlHex, resourceID, amount, 0, childArgs, *namespace); werr != nil {
+					if werr := writePendingEscrow(baseDir, cfg, p, idem, env, wlHex, resourceID, amount, 0, childArgs, *namespace, effectiveSandbox); werr != nil {
 						fmt.Fprintln(os.Stderr, werr.Code+": "+sanitizeTerminal(werr.Detail))
 						return exitVerify
 					}
@@ -257,7 +271,7 @@ func runExec(args []string) int {
 			})
 			return exitVerify
 		case core.DecisionEscrow:
-			if werr := writePendingEscrow(baseDir, cfg, p, idem, env, wlHex, resourceID, amount, resp.FencingToken(), childArgs, *namespace); werr != nil {
+			if werr := writePendingEscrow(baseDir, cfg, p, idem, env, wlHex, resourceID, amount, resp.FencingToken(), childArgs, *namespace, effectiveSandbox); werr != nil {
 				fmt.Fprintln(os.Stderr, werr.Code+": "+sanitizeTerminal(werr.Detail))
 				return exitVerify
 			}
@@ -302,8 +316,10 @@ func runExec(args []string) int {
 			"ipc_socket":                  sockPath,
 			"external_isolation":          *external,
 			"external_isolation_verified": verifiedIsolation,
+			"sandbox":                     effectiveSandbox,
+			"sandbox_verified":            effectiveSandbox && sandboxVerified,
 			"i1_self_declared":            *external && !verifiedIsolation,
-			"i1_enforced":                 *requireI1 && *external && verifiedIsolation,
+			"i1_enforced":                 *requireI1 && verifiedIsolation && (*external || effectiveSandbox),
 		}
 		if artifacts != nil {
 			m["receipt"] = artifacts
@@ -311,10 +327,10 @@ func runExec(args []string) int {
 		}
 		emitJSON(m)
 	}
-	return runChildWorkload(baseDir, cfg, wlHex, childArgs, *external, *requireI1, *namespace, "", os.Stdout, beforeRun)
+	return runChildWorkload(baseDir, cfg, wlHex, childArgs, *external, *requireI1, *namespace, effectiveSandbox, "", os.Stdout, beforeRun)
 }
 
-func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPolicy, idem [16]byte, env []byte, wlHex string, resourceID uint64, amount int64, fencing uint64, childArgs []string, namespace bool) *core.Error {
+func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPolicy, idem [16]byte, env []byte, wlHex string, resourceID uint64, amount int64, fencing uint64, childArgs []string, namespace, sandbox bool) *core.Error {
 	pendingDir := resolvePath(baseDir, cfg.PendingDir)
 	if pendingDir == "" {
 		pendingDir = filepath.Join(baseDir, ".rail", "pending")
@@ -332,7 +348,7 @@ func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPo
 	meta := pendingEscrowMeta{
 		EscrowID: idHex, WorkloadID: wlHex, ResourceID: resourceID, AmountMinor: amount,
 		PolicyHash: hex.EncodeToString(p.Hash[:]), FencingToken: fencing,
-		Command: cmdCopy, Namespace: namespace,
+		Command: cmdCopy, Namespace: namespace, Sandbox: sandbox,
 		WorkingDir: wd, WorkingDirSHA256: pendingWorkingDirDigest(wd),
 	}
 	if serr := signPendingEscrow(baseDir, cfg, &meta); serr != nil {
@@ -345,7 +361,7 @@ func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPo
 	return nil
 }
 
-func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childArgs []string, external, requireI1, namespace bool, workingDir string, stdout io.Writer, beforeRun func(sockPath string)) int {
+func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childArgs []string, external, requireI1, namespace, sandbox bool, workingDir string, stdout io.Writer, beforeRun func(sockPath string)) int {
 	secretPath := resolvePath(baseDir, cfg.SecretFile)
 	secretBuf, secretLen, serr := core.ReadLockedFile(secretPath, core.MaxSecretBytes)
 	if serr != nil {
@@ -367,18 +383,39 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 	}
 
 	ctx := context.Background()
-	adapter := hostiso.NewUnixSocketAdapter(external)
-	if err := adapter.Start(ctx, hostiso.StartConfig{
-		ExternalIsolation: external, RequireI1: requireI1, NowTick: 1000,
-	}); err != nil {
-		fmt.Fprintln(os.Stderr, sanitizeTerminal(err.Error()))
-		return exitUnsupported
+	boundary := external
+	if sandbox {
+		if serr := sandboxPreflight(); serr != nil {
+			fmt.Fprintln(os.Stderr, serr.Code+": "+sanitizeTerminal(serr.Detail))
+			return exitUnsupported
+		}
+		boundary = true
 	}
-	if namespace {
-		nsAdapter := hostiso.NewNamespaceAdapter()
-		if err := nsAdapter.Probe(ctx); err != nil {
+	// The isolation self-test creates an ephemeral custodian, which hardens
+	// this process with PR_SET_DUMPABLE=0. Sandbox launches MUST run this gate
+	// only after cmd.Start() so the parent stays dumpable while Go writes the
+	// child's /proc/<pid>/{setgroups,uid_map,gid_map} mappings; the child is
+	// blocked on the readiness pipe until the gate and custodian are ready.
+	startIsolationGate := func() int {
+		adapter := hostiso.NewUnixSocketAdapter(boundary)
+		if err := adapter.Start(ctx, hostiso.StartConfig{
+			ExternalIsolation: boundary, RequireI1: requireI1, NowTick: 1000,
+		}); err != nil {
 			fmt.Fprintln(os.Stderr, sanitizeTerminal(err.Error()))
 			return exitUnsupported
+		}
+		if namespace {
+			nsAdapter := hostiso.NewNamespaceAdapter()
+			if err := nsAdapter.Probe(ctx); err != nil {
+				fmt.Fprintln(os.Stderr, sanitizeTerminal(err.Error()))
+				return exitUnsupported
+			}
+		}
+		return exitOK
+	}
+	if !sandbox {
+		if code := startIsolationGate(); code != exitOK {
+			return code
 		}
 	}
 
@@ -427,47 +464,8 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 		}
 		verifier = v
 	}
-	cust, cerr := core.NewCustodian(core.CustodianConfig{
-		RequireHardwareAttestation: cfg.RequireHardwareAttestation,
-	})
-	if cerr != nil {
-		fmt.Fprintln(os.Stderr, sanitizeTerminal(cerr.Error()))
-		return exitUnsupported
-	}
-	defer cust.Close()
-	secretID := deriveSecretID()
-	var cap core.SecretCapability
-	cap.PathPrefix = cfg.PathPrefix
-	cap.MaxBodyBytes = cfg.MaxBodyBytes
-	for _, m := range cfg.AllowedMethods {
-		switch strings.ToUpper(strings.TrimSpace(m)) {
-		case "GET":
-			cap.Methods = append(cap.Methods, core.EgressMethodGET)
-		case "POST":
-			cap.Methods = append(cap.Methods, core.EgressMethodPOST)
-		case "PUT":
-			cap.Methods = append(cap.Methods, core.EgressMethodPUT)
-		case "PATCH":
-			cap.Methods = append(cap.Methods, core.EgressMethodPATCH)
-		case "DELETE":
-			cap.Methods = append(cap.Methods, core.EgressMethodDELETE)
-		default:
-			fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": unknown allowed_methods entry")
-			return exitUsage
-		}
-	}
-	if err := cust.RegisterSecretWithCapability(secretID, secret, cfg.HeaderName, cfg.Prefix, cfg.Hosts, cap, core.BootTick()); err != nil {
-		fmt.Fprintln(os.Stderr, sanitizeTerminal(err.Error()))
-		return exitUsage
-	}
-	custServer, cserr := core.NewCustodianServer(core.CustodianServerConfig{
-		Custodian: cust, Verifier: verifier, Sender: sender,
-		OnDenial: printCustodianDenial,
-	})
-	if cserr != nil {
-		fmt.Fprintln(os.Stderr, sanitizeTerminal(cserr.Error()))
-		return exitUsage
-	}
+	// Resolve the IPC socket path early: sandbox children need the socket
+	// directory in their environment before launch.
 	sockPath := cfg.SocketPath
 	if sockPath != "" {
 		sockPath = resolvePath(baseDir, sockPath)
@@ -481,34 +479,101 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 		defer os.RemoveAll(dir)
 		sockPath = filepath.Join(dir, "c.sock")
 	}
-	ipcServer, ierr := localipc.NewServer(localipc.ServerConfig{
-		SocketPath: sockPath, Handler: custServer, ReplaceStale: true,
-		Tick:         core.BootTick,
-		FrameTimeout: 2 * time.Second,
-	})
-	if ierr != nil {
-		fmt.Fprintln(os.Stderr, sanitizeTerminal(ierr.Error()))
-		return exitUsage
-	}
-	if err := ipcServer.Start(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, "IO_ERROR: ipc listen")
-		return exitUsage
-	}
-	defer ipcServer.Close()
-
 	if len(childArgs) == 0 {
 		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": missing child command")
 		return exitUsage
 	}
-	cmd := exec.CommandContext(ctx, childArgs[0], childArgs[1:]...)
-	if workingDir != "" {
-		cmd.Dir = workingDir
+
+	// setupServices creates the custodian (which hardens this process with
+	// PR_SET_DUMPABLE=0) and starts the local IPC server. For sandbox launches
+	// it MUST run after cmd.Start(): a non-dumpable parent cannot write the
+	// child's /proc/<pid>/setgroups or uid_map/gid_map, which Go surfaces as
+	// "fork/exec ...: permission denied" (EACCES).
+	setupServices := func() (*core.Custodian, *localipc.Server, int) {
+		cust, cerr := core.NewCustodian(core.CustodianConfig{
+			RequireHardwareAttestation: cfg.RequireHardwareAttestation,
+		})
+		if cerr != nil {
+			fmt.Fprintln(os.Stderr, sanitizeTerminal(cerr.Error()))
+			return nil, nil, exitUnsupported
+		}
+		secretID := deriveSecretID()
+		var cap core.SecretCapability
+		cap.PathPrefix = cfg.PathPrefix
+		cap.MaxBodyBytes = cfg.MaxBodyBytes
+		for _, m := range cfg.AllowedMethods {
+			switch strings.ToUpper(strings.TrimSpace(m)) {
+			case "GET":
+				cap.Methods = append(cap.Methods, core.EgressMethodGET)
+			case "POST":
+				cap.Methods = append(cap.Methods, core.EgressMethodPOST)
+			case "PUT":
+				cap.Methods = append(cap.Methods, core.EgressMethodPUT)
+			case "PATCH":
+				cap.Methods = append(cap.Methods, core.EgressMethodPATCH)
+			case "DELETE":
+				cap.Methods = append(cap.Methods, core.EgressMethodDELETE)
+			default:
+				cust.Close()
+				fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": unknown allowed_methods entry")
+				return nil, nil, exitUsage
+			}
+		}
+		if err := cust.RegisterSecretWithCapability(secretID, secret, cfg.HeaderName, cfg.Prefix, cfg.Hosts, cap, core.BootTick()); err != nil {
+			cust.Close()
+			fmt.Fprintln(os.Stderr, sanitizeTerminal(err.Error()))
+			return nil, nil, exitUsage
+		}
+		custServer, cserr := core.NewCustodianServer(core.CustodianServerConfig{
+			Custodian: cust, Verifier: verifier, Sender: sender,
+			OnDenial: printCustodianDenial,
+		})
+		if cserr != nil {
+			cust.Close()
+			fmt.Fprintln(os.Stderr, sanitizeTerminal(cserr.Error()))
+			return nil, nil, exitUsage
+		}
+		ipcServer, ierr := localipc.NewServer(localipc.ServerConfig{
+			SocketPath: sockPath, Handler: custServer, ReplaceStale: true,
+			Tick:         core.BootTick,
+			FrameTimeout: 2 * time.Second,
+		})
+		if ierr != nil {
+			cust.Close()
+			fmt.Fprintln(os.Stderr, sanitizeTerminal(ierr.Error()))
+			return nil, nil, exitUsage
+		}
+		if err := ipcServer.Start(ctx); err != nil {
+			cust.Close()
+			fmt.Fprintln(os.Stderr, "IO_ERROR: ipc listen")
+			return nil, nil, exitUsage
+		}
+		return cust, ipcServer, exitOK
+	}
+
+	var cmd *exec.Cmd
+	if sandbox {
+		scmd, serr := newSandboxedCommand(ctx, childArgs)
+		if serr != nil {
+			fmt.Fprintln(os.Stderr, serr.Code+": "+sanitizeTerminal(serr.Detail))
+			return exitUnsupported
+		}
+		cmd = scmd
+	} else {
+		cmd = exec.CommandContext(ctx, childArgs[0], childArgs[1:]...)
+		if workingDir != "" {
+			cmd.Dir = workingDir
+		}
 	}
 	childExtra := map[string]string{
 		"RAIL_IPC_SOCKET":  sockPath,
 		"RAIL_WORKLOAD_ID": wlHex,
 	}
-	if cfg.AttestKeyFile != "" {
+	if sandbox {
+		childExtra["RAIL_SANDBOX_HOST_SOCKET_DIR"] = filepath.Dir(sockPath)
+		childExtra["RAIL_SANDBOX_SOCKET_NAME"] = filepath.Base(sockPath)
+		childExtra["RAIL_SANDBOX_READY_FD"] = "3"
+	} else if cfg.AttestKeyFile != "" {
 		childExtra["RAIL_ATTEST_KEY_FILE"] = resolvePath(baseDir, cfg.AttestKeyFile)
 	}
 	cmd.Env = buildChildEnv(os.Environ(), childExtra)
@@ -519,22 +584,84 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 	cmd.Stdout = stdout
 	cmd.Stderr = os.Stderr
 	cmd.ExtraFiles = nil
-	if namespace {
+	if namespace && !sandbox {
 		if err := applyIsolation(cmd); err != nil {
 			fmt.Fprintln(os.Stderr, sanitizeTerminal(err.Error()))
 			return exitUnsupported
 		}
 	}
-	if beforeRun != nil {
-		beforeRun(sockPath)
+
+	var cust *core.Custodian
+	var ipcServer *localipc.Server
+	var err error
+	if sandbox {
+		// Start the sandbox child before NewCustodian hardens this process.
+		// The child __sandbox-init helper blocks on the readiness pipe until
+		// the custodian and IPC server are serving, so no workload request can
+		// race ahead of the custodian.
+		readyR, readyW, perr := os.Pipe()
+		if perr != nil {
+			fmt.Fprintln(os.Stderr, "IO_ERROR: readiness pipe")
+			return exitUsage
+		}
+		cmd.ExtraFiles = []*os.File{readyR}
+		startErr := cmd.Start()
+		_ = readyR.Close()
+		if startErr != nil {
+			_ = readyW.Close()
+			fmt.Fprintln(os.Stderr, sanitizeTerminal(sandboxLaunchError(startErr).Error()))
+			return exitUnsupported
+		}
+		if code := startIsolationGate(); code != exitOK {
+			_ = readyW.Close()
+			_ = cmd.Wait()
+			return code
+		}
+		var code int
+		cust, ipcServer, code = setupServices()
+		if code != exitOK {
+			_ = readyW.Close()
+			_ = cmd.Wait()
+			return code
+		}
+		if beforeRun != nil {
+			beforeRun(sockPath)
+		}
+		if _, werr := readyW.Write([]byte{1}); werr != nil {
+			_ = readyW.Close()
+			_ = cmd.Wait()
+			fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": sandbox launch failed: readiness signal failed")
+			return exitUnsupported
+		}
+		_ = readyW.Close()
+		err = cmd.Wait()
+	} else {
+		var code int
+		cust, ipcServer, code = setupServices()
+		if code != exitOK {
+			return code
+		}
+		if beforeRun != nil {
+			beforeRun(sockPath)
+		}
+		err = cmd.Run()
 	}
-	err := cmd.Run()
+	if cust != nil {
+		defer cust.Close()
+	}
+	if ipcServer != nil {
+		defer ipcServer.Close()
+	}
 	if err == nil {
 		return exitOK
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		code := exitErr.ExitCode()
+		if sandbox && code == sandboxSetupExitCode {
+			fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": linux sandbox setup failed")
+			return exitUnsupported
+		}
 		if code < 0 {
 			return exitUsage
 		}
@@ -542,6 +669,13 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 	}
 	fmt.Fprintln(os.Stderr, "EXEC_FAILED")
 	return exitUsage
+}
+
+// sandboxLaunchError wraps a cmd.Start failure with the stable
+// UNSUPPORTED_SUBSTRATE code while preserving the exact Go error chain
+// (for example fork/exec ...: operation not permitted).
+func sandboxLaunchError(err error) error {
+	return fmt.Errorf("%s: sandbox launch failed: %w", core.ErrUnsupportedSubstrate, err)
 }
 
 func deriveSecretID() [16]byte {

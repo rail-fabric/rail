@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 Rail Contributors
+# SPDX-License-Identifier: Apache-2.0
+replicaCount: 2
+image:
+  repository: ghcr.io/rail-fabric/rail
+  tag: "0.2.0"
+  pullPolicy: IfNotPresent
+service:
+  type: ClusterIP
+  httpPort: 8787
+  metricsPort: 9090
+workspace:
+  configMapName: rail-workspace
+  secretName: rail-secret
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+networkPolicy:
+  enabled: true
+  allowedIngressNamespaces: []
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

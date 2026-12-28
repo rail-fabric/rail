@@ -11,13 +11,26 @@ import (
 
 // SPEC-007 §3.5 RAILPOL2 indexed policy arena.
 const (
-	Policy2HeaderSize   = 96
-	Policy2IndexSize    = 16
-	Policy2RuleSize     = 80
-	MaxPolicy2Rules     = 100000
-	Policy2MaxPathBytes = 28
-	Policy2HardCapBytes = Policy2HeaderSize + MaxPolicy2Rules*(Policy2IndexSize+Policy2RuleSize)
-	policy2PrefixStr    = "RAIL-POLICY-V2"
+	Policy2HeaderSize = 96
+	Policy2IndexSize  = 16
+	Policy2RuleSize   = 80
+	// Policy2ExtRuleSize is the RAILPOL2 v2 rule size carrying SPEC-025
+	// autonomous-escrow and sliding-window velocity fields.
+	Policy2ExtRuleSize = 128
+	// Policy2GuardRuleSize is the RAILPOL2 v3 rule size carrying SPEC-027
+	// egress guard fields.
+	Policy2GuardRuleSize     = 320
+	MaxPolicy2Rules          = 100000
+	Policy2MaxPathBytes      = 28
+	MaxGuardContentTypes     = 4
+	MaxGuardContentTypeBytes = 64
+	MaxGuardPatterns         = 4
+	MaxGuardPatternBytes     = 32
+	MaxGuardPatternsBytes    = 128
+	Policy2HardCapBytes      = Policy2HeaderSize + MaxPolicy2Rules*(Policy2IndexSize+Policy2RuleSize)
+	Policy2ExtHardCapBytes   = Policy2HeaderSize + MaxPolicy2Rules*(Policy2IndexSize+Policy2ExtRuleSize)
+	Policy2GuardHardCapBytes = Policy2HeaderSize + MaxPolicy2Rules*(Policy2IndexSize+Policy2GuardRuleSize)
+	policy2PrefixStr         = "RAIL-POLICY-V2"
 )
 
 var policy2Prefix = []byte(policy2PrefixStr)
@@ -78,9 +91,94 @@ func Policy2Hash(b []byte) [32]byte {
 	return out
 }
 
-// ParsePolicy2 strictly validates a RAILPOL2 arena.
+func parseFixedASCII(b []byte, detail string) (string, *Error) {
+	end := 0
+	for end < len(b) && b[end] != 0 {
+		end++
+	}
+	for _, c := range b[end:] {
+		if c != 0 {
+			return "", errCode(ErrMalformed, detail+" padding")
+		}
+	}
+	for i := 0; i < end; i++ {
+		if (b[i] < 0x20 && b[i] != '\n') || b[i] > 0x7e {
+			return "", errCode(ErrMalformed, detail+" byte")
+		}
+	}
+	return string(b[:end]), nil
+}
+
+func validateGuardRule(r *PolicyRule) *Error {
+	if r.MaxRequestBytes > uint32(MaxStreamBodyBytes) {
+		return errCode(ErrMalformed, "max_request_bytes out of range")
+	}
+	if r.AllowedContentTypes != "" {
+		if len(r.AllowedContentTypes) > MaxGuardContentTypeBytes {
+			return errCode(ErrMalformed, "allowed_content_types too long")
+		}
+		parts := strings.Split(r.AllowedContentTypes, ",")
+		if len(parts) == 0 || len(parts) > MaxGuardContentTypes {
+			return errCode(ErrMalformed, "allowed_content_types count")
+		}
+		for _, p := range parts {
+			if len(p) == 0 || len(p) > MaxGuardContentTypeBytes {
+				return errCode(ErrMalformed, "allowed_content_types entry")
+			}
+			for i := 0; i < len(p); i++ {
+				c := p[i]
+				if c < 0x21 || c > 0x7e || c == ',' || c == ';' {
+					return errCode(ErrMalformed, "allowed_content_types byte")
+				}
+			}
+		}
+	}
+	if r.DenyBodyPatterns != "" {
+		if len(r.DenyBodyPatterns) > MaxGuardPatternsBytes {
+			return errCode(ErrMalformed, "deny_body_patterns too long")
+		}
+		parts := strings.Split(r.DenyBodyPatterns, "\n")
+		if len(parts) == 0 || len(parts) > MaxGuardPatterns {
+			return errCode(ErrMalformed, "deny_body_patterns count")
+		}
+		for _, p := range parts {
+			if len(p) == 0 || len(p) > MaxGuardPatternBytes {
+				return errCode(ErrMalformed, "deny_body_patterns entry")
+			}
+			for i := 0; i < len(p); i++ {
+				c := p[i]
+				if c < 0x20 || c > 0x7e {
+					return errCode(ErrMalformed, "deny_body_patterns byte")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validatePolicyExtendedRule(r *PolicyRule) *Error {
+	if r.AutoReleaseAfterMs != 0 {
+		if r.AutoReleaseAfterMs < 100 || r.AutoReleaseAfterMs > 86400000 {
+			return errCode(ErrMalformed, "auto_release_after_ms out of range")
+		}
+		if r.Flags&PolicyRuleFlagRequireEscrow == 0 && r.EscrowThresholdMinor == 0 {
+			return errCode(ErrMalformed, "auto_release_after_ms requires an escrow rule")
+		}
+	}
+	if r.MaxCallsPerWindow == 0 && r.MaxSpendMicrosPerWindow == 0 {
+		if r.WindowMs != 0 {
+			return errCode(ErrMalformed, "window_ms without velocity threshold")
+		}
+	} else if r.WindowMs < 1 || r.WindowMs > 86400000 {
+		return errCode(ErrMalformed, "window_ms out of range")
+	}
+	return nil
+}
+
+// ParsePolicy2 strictly validates a RAILPOL2 arena (version 1 or the
+// backward-compatible version 2 extension carrying SPEC-025 rule fields).
 func ParsePolicy2(b []byte) (*CompiledPolicy2, *Error) {
-	if len(b) > Policy2HardCapBytes {
+	if len(b) > Policy2ExtHardCapBytes {
 		return nil, errCode(ErrResourceExhausted, "policy exceeds RAILPOL2 cap")
 	}
 	if len(b) < Policy2HeaderSize {
@@ -89,8 +187,21 @@ func ParsePolicy2(b []byte) (*CompiledPolicy2, *Error) {
 	if string(b[0:8]) != "RAILPOL2" {
 		return nil, errCode(ErrMalformed, "RAILPOL2 magic")
 	}
-	if b[8] != 1 || b[9] != 1 {
+	version := b[8]
+	if (version != 1 && version != 2 && version != 3) || b[9] != 1 {
 		return nil, errCode(ErrMalformed, "RAILPOL2 version or kind")
+	}
+	ruleSize := Policy2RuleSize
+	hardCap := Policy2HardCapBytes
+	if version == 2 {
+		ruleSize = Policy2ExtRuleSize
+		hardCap = Policy2ExtHardCapBytes
+	} else if version == 3 {
+		ruleSize = Policy2GuardRuleSize
+		hardCap = Policy2GuardHardCapBytes
+	}
+	if len(b) > hardCap {
+		return nil, errCode(ErrResourceExhausted, "policy exceeds RAILPOL2 cap")
 	}
 	if binary.LittleEndian.Uint16(b[10:12]) != 0 || binary.LittleEndian.Uint16(b[66:68]) != 0 {
 		return nil, errCode(ErrMalformed, "RAILPOL2 flags")
@@ -108,7 +219,7 @@ func ParsePolicy2(b []byte) (*CompiledPolicy2, *Error) {
 	wantIndex := Policy2HeaderSize
 	wantRules := wantIndex + int(ruleCount)*Policy2IndexSize
 	if int(indexOff) != wantIndex || int(rulesOff) != wantRules ||
-		len(b) != wantRules+int(ruleCount)*Policy2RuleSize {
+		len(b) != wantRules+int(ruleCount)*ruleSize {
 		return nil, errCode(ErrMalformed, "RAILPOL2 section offsets")
 	}
 	for _, c := range b[72:96] {
@@ -151,14 +262,14 @@ func ParsePolicy2(b []byte) (*CompiledPolicy2, *Error) {
 			Offset:     binary.LittleEndian.Uint32(ib[8:12]),
 			Length:     binary.LittleEndian.Uint32(ib[12:16]),
 		}
-		ro := wantRules + i*Policy2RuleSize
-		if int(idx.Offset) != ro || idx.Length != Policy2RuleSize {
+		ro := wantRules + i*ruleSize
+		if int(idx.Offset) != ro || idx.Length != uint32(ruleSize) {
 			return nil, errCode(ErrMalformed, "RAILPOL2 index entry")
 		}
 		if i > 0 && idx.ResourceID <= prev {
 			return nil, errCode(ErrMalformed, "RAILPOL2 index not ascending")
 		}
-		rb := b[ro : ro+Policy2RuleSize]
+		rb := b[ro : ro+ruleSize]
 		r := PolicyRule2{
 			PolicyRule: PolicyRule{
 				ResourceID:           binary.LittleEndian.Uint64(rb[0:8]),
@@ -216,9 +327,55 @@ func ParsePolicy2(b []byte) (*CompiledPolicy2, *Error) {
 			}
 		}
 		r.PathPrefix = path
+		if version >= 2 {
+			r.AutoReleaseAfterMs = binary.LittleEndian.Uint64(rb[80:88])
+			r.MaxCallsPerWindow = binary.LittleEndian.Uint64(rb[88:96])
+			r.MaxSpendMicrosPerWindow = binary.LittleEndian.Uint64(rb[96:104])
+			r.WindowMs = binary.LittleEndian.Uint64(rb[104:112])
+			if version == 2 {
+				for _, c := range rb[112:128] {
+					if c != 0 {
+						return nil, errCode(ErrMalformed, "RAILPOL2 extended reserved nonzero")
+					}
+				}
+			}
+		}
+		if version == 3 {
+			r.MaxRequestBytes = binary.LittleEndian.Uint32(rb[112:116])
+			ct, cerr := parseFixedASCII(rb[116:180], "RAILPOL2 allowed_content_types")
+			if cerr != nil {
+				return nil, cerr
+			}
+			r.AllowedContentTypes = ct
+			dp, derr := parseFixedASCII(rb[180:308], "RAILPOL2 deny_body_patterns")
+			if derr != nil {
+				return nil, derr
+			}
+			r.DenyBodyPatterns = dp
+			for _, c := range rb[308:320] {
+				if c != 0 {
+					return nil, errCode(ErrMalformed, "RAILPOL2 guard reserved nonzero")
+				}
+			}
+			if gerr := validateGuardRule(&r.PolicyRule); gerr != nil {
+				return nil, gerr
+			}
+		}
+		if verr := validatePolicyExtendedRule(&r.PolicyRule); verr != nil {
+			return nil, verr
+		}
 		p.Index[i] = idx
 		p.Rules[i] = r
 		prev = r.ResourceID
+	}
+	velCount := 0
+	for i := range p.Rules {
+		if p.Rules[i].MaxCallsPerWindow > 0 || p.Rules[i].MaxSpendMicrosPerWindow > 0 {
+			velCount++
+		}
+	}
+	if velCount > VelocityMaxSlots {
+		return nil, errCode(ErrMalformed, "RAILPOL2 velocity rule count")
 	}
 	p.Hash = Policy2Hash(b)
 	return p, nil
@@ -265,11 +422,46 @@ func BuildPolicy2(policyEpoch, authorityEpoch, minPolicyEpoch, leaseTTL, maxEscr
 		if strings.Contains(r.PathPrefix, "..") {
 			return nil, errCode(ErrMalformed, "RAILPOL2 rule path segment")
 		}
+		if verr := validatePolicyExtendedRule(&r.PolicyRule); verr != nil {
+			return nil, verr
+		}
 	}
-	total := Policy2HeaderSize + len(rules)*(Policy2IndexSize+Policy2RuleSize)
+	velCount := 0
+	for i := range rules {
+		if rules[i].MaxCallsPerWindow > 0 || rules[i].MaxSpendMicrosPerWindow > 0 {
+			velCount++
+		}
+	}
+	if velCount > VelocityMaxSlots {
+		return nil, errCode(ErrMalformed, "RAILPOL2 velocity rule count")
+	}
+	ext := false
+	guard := false
+	for i := range rules {
+		if verr := validateGuardRule(&rules[i].PolicyRule); verr != nil {
+			return nil, verr
+		}
+		if rules[i].MaxRequestBytes != 0 || rules[i].AllowedContentTypes != "" || rules[i].DenyBodyPatterns != "" {
+			guard = true
+		}
+		if rules[i].AutoReleaseAfterMs != 0 || rules[i].MaxCallsPerWindow != 0 ||
+			rules[i].MaxSpendMicrosPerWindow != 0 || rules[i].WindowMs != 0 {
+			ext = true
+		}
+	}
+	ruleSize := Policy2RuleSize
+	version := byte(1)
+	if guard {
+		ruleSize = Policy2GuardRuleSize
+		version = 3
+	} else if ext {
+		ruleSize = Policy2ExtRuleSize
+		version = 2
+	}
+	total := Policy2HeaderSize + len(rules)*(Policy2IndexSize+ruleSize)
 	out := make([]byte, total)
 	copy(out[0:8], "RAILPOL2")
-	out[8] = 1
+	out[8] = version
 	out[9] = 1
 	binary.LittleEndian.PutUint32(out[12:16], uint32(len(rules)))
 	binary.LittleEndian.PutUint32(out[16:20], Policy2HeaderSize)
@@ -286,9 +478,9 @@ func BuildPolicy2(policyEpoch, authorityEpoch, minPolicyEpoch, leaseTTL, maxEscr
 		ioff := Policy2HeaderSize + i*Policy2IndexSize
 		ib := out[ioff : ioff+Policy2IndexSize]
 		binary.LittleEndian.PutUint64(ib[0:8], r.ResourceID)
-		binary.LittleEndian.PutUint32(ib[8:12], uint32(rulesOff+i*Policy2RuleSize))
-		binary.LittleEndian.PutUint32(ib[12:16], Policy2RuleSize)
-		rb := out[rulesOff+i*Policy2RuleSize : rulesOff+(i+1)*Policy2RuleSize]
+		binary.LittleEndian.PutUint32(ib[8:12], uint32(rulesOff+i*ruleSize))
+		binary.LittleEndian.PutUint32(ib[12:16], uint32(ruleSize))
+		rb := out[rulesOff+i*ruleSize : rulesOff+(i+1)*ruleSize]
 		binary.LittleEndian.PutUint64(rb[0:8], r.ResourceID)
 		binary.LittleEndian.PutUint16(rb[8:10], r.AllowedOps)
 		binary.LittleEndian.PutUint16(rb[10:12], r.Flags)
@@ -299,6 +491,17 @@ func BuildPolicy2(policyEpoch, authorityEpoch, minPolicyEpoch, leaseTTL, maxEscr
 		binary.LittleEndian.PutUint32(rb[44:48], r.AllowedMethods)
 		binary.LittleEndian.PutUint32(rb[48:52], r.MaxBodyBytes)
 		copy(rb[52:80], r.PathPrefix)
+		if version >= 2 {
+			binary.LittleEndian.PutUint64(rb[80:88], r.AutoReleaseAfterMs)
+			binary.LittleEndian.PutUint64(rb[88:96], r.MaxCallsPerWindow)
+			binary.LittleEndian.PutUint64(rb[96:104], r.MaxSpendMicrosPerWindow)
+			binary.LittleEndian.PutUint64(rb[104:112], r.WindowMs)
+		}
+		if version == 3 {
+			binary.LittleEndian.PutUint32(rb[112:116], r.MaxRequestBytes)
+			copy(rb[116:180], r.AllowedContentTypes)
+			copy(rb[180:308], r.DenyBodyPatterns)
+		}
 	}
 	return out, nil
 }

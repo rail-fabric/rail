@@ -15,7 +15,7 @@ use rail_sdk::{
 
 fn from_hex(s: &str) -> Vec<u8> {
     let bytes = s.as_bytes();
-    assert!(bytes.len() % 2 == 0);
+    assert!(bytes.len().is_multiple_of(2));
     let mut out = Vec::with_capacity(bytes.len() / 2);
     for pair in bytes.chunks(2) {
         let hi = (pair[0] as char).to_digit(16).expect("hex") as u8;
@@ -279,7 +279,7 @@ fn json_parser_rejects_malformed_input() {
     for _ in 0..17 {
         deep.push('[');
     }
-    deep.push_str("1");
+    deep.push('1');
     for _ in 0..17 {
         deep.push(']');
     }

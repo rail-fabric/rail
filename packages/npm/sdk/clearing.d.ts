@@ -95,3 +95,5 @@ export function withRailClearing(
   handler: (request: Request, clearing: RailVerifiedClearing, ...args: unknown[]) => unknown,
   options: RailClearingMiddlewareOptions,
 ): (request: Request, ...args: unknown[]) => Promise<Response>;
+
+export { verifyWebhookSignature } from './index.js';

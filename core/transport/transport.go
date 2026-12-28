@@ -11,7 +11,9 @@ package transport
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -158,38 +160,39 @@ func errCode(code, detail string) *core.Error {
 // these shared values so rejected requests perform zero heap allocations.
 // Callers must treat returned errors as immutable.
 var (
-	errInvalidMethod    = errCode(core.ErrEgressRequestInvalid, "method")
-	errHostLength       = errCode(core.ErrEgressRequestInvalid, "host length")
-	errHostIPLiteral    = errCode(core.ErrEgressHostDenied, "host ip literal")
-	errHostCharacter    = errCode(core.ErrEgressRequestInvalid, "host character")
-	errHostLabels       = errCode(core.ErrEgressRequestInvalid, "host labels")
-	errHostLabelLength  = errCode(core.ErrEgressRequestInvalid, "host label length")
-	errHostLabelHyphen  = errCode(core.ErrEgressRequestInvalid, "host label hyphen")
-	errHostMetadata     = errCode(core.ErrEgressHostDenied, "host metadata or localhost")
-	errHostNumeric      = errCode(core.ErrEgressHostDenied, "host numeric literal")
-	errHostAllowlist    = errCode(core.ErrEgressHostDenied, "host allowlist")
-	errPortInvalid      = errCode(core.ErrEgressRequestInvalid, "port")
-	errPathInvalid      = errCode(core.ErrEgressRequestInvalid, "path")
-	errBodyLength       = errCode(core.ErrEgressRequestInvalid, "body length")
-	errHeaderCount      = errCode(core.ErrEgressRequestInvalid, "header count")
-	errHeaderName       = errCode(core.ErrEgressRequestInvalid, "header name")
-	errHeaderValue      = errCode(core.ErrEgressRequestInvalid, "header value")
-	errConcurrencyLimit = errCode(core.ErrEgressFailed, "concurrency limit")
-	errResolveFailed    = errCode(core.ErrEgressFailed, "resolve failed")
-	errResolveTooMany   = errCode(core.ErrEgressFailed, "resolve too many addresses")
-	errResolvedDenied   = errCode(core.ErrEgressHostDenied, "resolved address denied")
-	errDialFailed       = errCode(core.ErrEgressFailed, "dial failed")
-	errTLSHandshake     = errCode(core.ErrEgressFailed, "tls handshake failed")
-	errTLSVersion       = errCode(core.ErrEgressFailed, "tls version")
-	errWriteFailed      = errCode(core.ErrEgressFailed, "write failed")
-	errReadResponse     = errCode(core.ErrEgressFailed, "read response failed")
-	errRedirectBlocked  = errCode(core.ErrEgressRedirectBlocked, "upstream redirect blocked")
-	errUpstreamStatus   = errCode(core.ErrEgressFailed, "upstream status")
-	errReadBodyFailed   = errCode(core.ErrEgressFailed, "read body failed")
-	errResponseTooLarge = errCode(core.ErrEgressFailed, "response too large")
-	errUpstreamHeader   = errCode(core.ErrEgressFailed, "upstream header name")
-	errUpstreamValue    = errCode(core.ErrEgressFailed, "upstream header value")
-	errDuplicateTimeout = errCode(core.ErrEgressFailed, "duplicate wait timeout")
+	errInvalidMethod        = errCode(core.ErrEgressRequestInvalid, "method")
+	errHostLength           = errCode(core.ErrEgressRequestInvalid, "host length")
+	errHostIPLiteral        = errCode(core.ErrEgressHostDenied, "host ip literal")
+	errHostCharacter        = errCode(core.ErrEgressRequestInvalid, "host character")
+	errHostLabels           = errCode(core.ErrEgressRequestInvalid, "host labels")
+	errHostLabelLength      = errCode(core.ErrEgressRequestInvalid, "host label length")
+	errHostLabelHyphen      = errCode(core.ErrEgressRequestInvalid, "host label hyphen")
+	errHostMetadata         = errCode(core.ErrEgressHostDenied, "host metadata or localhost")
+	errHostNumeric          = errCode(core.ErrEgressHostDenied, "host numeric literal")
+	errHostAllowlist        = errCode(core.ErrEgressHostDenied, "host allowlist")
+	errPortInvalid          = errCode(core.ErrEgressRequestInvalid, "port")
+	errPathInvalid          = errCode(core.ErrEgressRequestInvalid, "path")
+	errBodyLength           = errCode(core.ErrEgressRequestInvalid, "body length")
+	errHeaderCount          = errCode(core.ErrEgressRequestInvalid, "header count")
+	errHeaderName           = errCode(core.ErrEgressRequestInvalid, "header name")
+	errHeaderValue          = errCode(core.ErrEgressRequestInvalid, "header value")
+	errConcurrencyLimit     = errCode(core.ErrEgressFailed, "concurrency limit")
+	errResolveFailed        = errCode(core.ErrEgressFailed, "resolve failed")
+	errResolveTooMany       = errCode(core.ErrEgressFailed, "resolve too many addresses")
+	errResolvedDenied       = errCode(core.ErrEgressHostDenied, "resolved address denied")
+	errDialFailed           = errCode(core.ErrEgressFailed, "dial failed")
+	errTLSHandshake         = errCode(core.ErrEgressFailed, "tls handshake failed")
+	errTLSVersion           = errCode(core.ErrEgressFailed, "tls version")
+	errWriteFailed          = errCode(core.ErrEgressFailed, "write failed")
+	errReadResponse         = errCode(core.ErrEgressFailed, "read response failed")
+	errRedirectBlocked      = errCode(core.ErrEgressRedirectBlocked, "upstream redirect blocked")
+	errUpstreamStatus       = errCode(core.ErrEgressFailed, "upstream status")
+	errReadBodyFailed       = errCode(core.ErrEgressFailed, "read body failed")
+	errResponseTooLarge     = errCode(core.ErrEgressFailed, "response too large")
+	errUpstreamHeader       = errCode(core.ErrEgressFailed, "upstream header name")
+	errUpstreamValue        = errCode(core.ErrEgressFailed, "upstream header value")
+	errDuplicateTimeout     = errCode(core.ErrEgressFailed, "duplicate wait timeout")
+	errContentDigestInvalid = errCode(core.ErrContentDigestInvalid, "content digest mismatch")
 )
 
 var errPinnedMismatch = errors.New("pinned destination mismatch")
@@ -471,7 +474,7 @@ func validHeaderValue(v []byte) bool {
 // headers are rejected outright at the transport boundary.
 func validHeaderValueFor(name string, v []byte) bool {
 	if core.IsReservedRailHeader(name) {
-		if name != core.ClearingHeaderReceipt && name != core.ClearingHeaderContentDigest {
+		if name != core.ClearingHeaderReceipt && name != core.ClearingHeaderReceiptRef && name != core.ClearingHeaderContentDigest {
 			return false
 		}
 		if len(v) == 0 || len(v) > core.RailHeaderMaxValueLen {
@@ -547,13 +550,99 @@ func (s *Sender) Send(req core.UpstreamRequest) (core.UpstreamResponse, *core.Er
 
 	key := req.IdempotencyKey
 	if key == ([16]byte{}) {
-		resp, err := s.execute(method, req)
+		resp, err := s.execute(method, req, bytes.NewReader(req.Body), int64(len(req.Body)))
 		if err != nil {
 			return zero, s.fail(err)
 		}
 		return resp, nil
 	}
 	return s.sendDeduped(method, req)
+}
+
+// SendStream streams a content-addressed body of bodyLen bytes to the pinned
+// upstream while computing its SHA-256 Content-Digest in O(1) memory. If the
+// request carries a Content-Digest header, the streamed digest must match it
+// or the call fails closed with CONTENT_DIGEST_INVALID.
+func (s *Sender) SendStream(req core.UpstreamRequest, body io.Reader, bodyLen int64) (core.UpstreamResponse, *core.Error) {
+	var zero core.UpstreamResponse
+	method, ok := methodString(req.Method)
+	if !ok {
+		return zero, s.fail(errInvalidMethod)
+	}
+	if err := ValidateHostWithMode(req.Host, s.cfg.AllowPrivateHosts); err != nil {
+		return zero, s.fail(err)
+	}
+	if !s.hostAllowed(req.Host) {
+		return zero, s.fail(errHostAllowlist)
+	}
+	if req.Port == 0 || !s.portAllowed(req.Port) {
+		return zero, s.fail(errPortInvalid)
+	}
+	if !validRequestPath(req.Path) {
+		return zero, s.fail(errPathInvalid)
+	}
+	if bodyLen < 0 || bodyLen > core.MaxStreamBodyBytes || (bodyLen > 0 && body == nil) {
+		return zero, s.fail(errBodyLength)
+	}
+	if len(req.Headers) > core.EgressMaxHeaders+core.MaxClearingHeaders {
+		return zero, s.fail(errHeaderCount)
+	}
+	for _, h := range req.Headers {
+		if !validToken(h.Name) || isForbiddenReqHeader(h.Name) {
+			return zero, s.fail(errHeaderName)
+		}
+		if !validHeaderValueFor(h.Name, h.Value) {
+			return zero, s.fail(errHeaderValue)
+		}
+	}
+	key := req.IdempotencyKey
+	if key == ([16]byte{}) {
+		resp, err := s.execute(method, req, body, bodyLen)
+		if err != nil {
+			return zero, s.fail(err)
+		}
+		return resp, nil
+	}
+	return s.sendDedupedStream(method, req, body, bodyLen)
+}
+
+func (s *Sender) sendDedupedStream(method string, req core.UpstreamRequest, body io.Reader, bodyLen int64) (core.UpstreamResponse, *core.Error) {
+	key := req.IdempotencyKey
+	s.mu.Lock()
+	if e, ok := s.inflight[key]; ok {
+		s.stats.Deduped++
+		s.mu.Unlock()
+		select {
+		case <-e.done:
+			if e.err != nil {
+				return core.UpstreamResponse{}, e.err
+			}
+			return cloneResp(e.resp), nil
+		case <-time.After(s.cfg.RequestTimeout):
+			return core.UpstreamResponse{}, s.fail(errDuplicateTimeout)
+		}
+	}
+	e := &idemEntry{done: make(chan struct{})}
+	s.inflight[key] = e
+	s.order = append(s.order, key)
+	s.mu.Unlock()
+
+	resp, err := s.execute(method, req, body, bodyLen)
+
+	s.mu.Lock()
+	if err != nil {
+		e.err = err
+	} else {
+		e.resp = cloneResp(resp)
+	}
+	e.completed = true
+	close(e.done)
+	s.evictCompletedLocked()
+	s.mu.Unlock()
+	if err != nil {
+		return core.UpstreamResponse{}, s.fail(err)
+	}
+	return resp, nil
 }
 
 func (s *Sender) fail(err *core.Error) *core.Error {
@@ -597,7 +686,7 @@ func (s *Sender) sendDeduped(method string, req core.UpstreamRequest) (core.Upst
 	s.order = append(s.order, key)
 	s.mu.Unlock()
 
-	resp, err := s.execute(method, req)
+	resp, err := s.execute(method, req, bytes.NewReader(req.Body), int64(len(req.Body)))
 
 	s.mu.Lock()
 	if err != nil {
@@ -716,7 +805,7 @@ func (s *Sender) evictCompletedLocked() {
 	}
 }
 
-func (s *Sender) execute(method string, req core.UpstreamRequest) (core.UpstreamResponse, *core.Error) {
+func (s *Sender) execute(method string, req core.UpstreamRequest, bodyReader io.Reader, bodyLen int64) (core.UpstreamResponse, *core.Error) {
 	var zero core.UpstreamResponse
 	select {
 	case s.sem <- struct{}{}:
@@ -788,7 +877,7 @@ func (s *Sender) execute(method string, req core.UpstreamRequest) (core.Upstream
 		head = append(head, portStr...)
 	}
 	head = append(head, "\r\nConnection: close\r\nContent-Length: "...)
-	head = append(head, strconv.Itoa(len(req.Body))...)
+	head = append(head, strconv.FormatInt(bodyLen, 10)...)
 	head = append(head, "\r\n"...)
 	written := 0
 	_ = tlsConn.SetWriteDeadline(time.Now().Add(s.cfg.ResponseHeaderTimeout))
@@ -837,9 +926,26 @@ func (s *Sender) execute(method string, req core.UpstreamRequest) (core.Upstream
 		return zero, werr
 	}
 	zeroizeBuf(head)
-	if len(req.Body) > 0 {
-		if werr := writeAll(req.Body); werr != nil {
-			return zero, werr
+	if bodyLen > 0 {
+		h := sha256.New()
+		n, cerr := io.Copy(io.MultiWriter(tlsConn, h), io.LimitReader(bodyReader, bodyLen+1))
+		if cerr != nil || n != bodyLen {
+			return zero, errWriteFailed
+		}
+		written += int(n)
+		var got [32]byte
+		copy(got[:], h.Sum(nil))
+		for _, hdr := range req.Headers {
+			if strings.EqualFold(hdr.Name, core.ClearingHeaderContentDigest) {
+				want, perr := core.ParseContentDigestHeader(string(hdr.Value))
+				if perr != nil {
+					return zero, perr
+				}
+				if want != got {
+					return zero, errContentDigestInvalid
+				}
+				break
+			}
 		}
 	}
 	s.mu.Lock()

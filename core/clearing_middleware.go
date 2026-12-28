@@ -8,9 +8,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +55,11 @@ type ClearingMiddlewareConfig struct {
 	// clearing statements for local development middleware tests. False by
 	// default.
 	AllowPrivateHosts bool
+	// AllowedReceiptOrigins enables opt-in Rail-Receipt-Ref resolution against
+	// an explicit list of pinned HTTPS origins. Empty refuses pointer mode.
+	AllowedReceiptOrigins []string
+	// ReceiptOriginRootCAs pins the CA bundle used for receipt-origin fetches.
+	ReceiptOriginRootCAs *x509.CertPool
 }
 
 type replayEntry struct {
@@ -125,12 +132,19 @@ func newClearingMiddleware(cfg ClearingMiddlewareConfig) (*ClearingVerifier, *Er
 
 func (m *ClearingVerifier) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := readClearingBody(r, m.cfg.MaxBodyBytes)
+		bodyMem, bodyFile, bodyDigest, bodyLen, err := m.spoolClearingBody(r)
 		if err != nil {
 			m.deny(w, r, err)
 			return
 		}
-		stmt, receiptID, verr := m.verifyRequest(r, body)
+		if bodyFile != nil {
+			defer func() {
+				name := bodyFile.Name()
+				_ = bodyFile.Close()
+				_ = os.Remove(name)
+			}()
+		}
+		stmt, receiptID, verr := m.verifyRequestDigest(r, bodyDigest, bodyLen)
 		if verr != nil {
 			m.deny(w, r, verr)
 			return
@@ -147,7 +161,15 @@ func (m *ClearingVerifier) wrap(next http.Handler) http.Handler {
 			m.deny(w, r, rerr)
 			return
 		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bodyFile != nil {
+			if _, serr := bodyFile.Seek(0, io.SeekStart); serr != nil {
+				m.deny(w, r, errCode(ErrClearingDenied, "request body replay unavailable"))
+				return
+			}
+			r.Body = bodyFile
+		} else {
+			r.Body = io.NopCloser(bytes.NewReader(bodyMem))
+		}
 		ctx := context.WithValue(r.Context(), clearingContextKey{}, clearingContextValue{stmt: stmt, receiptID: receiptID})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -186,19 +208,71 @@ func writeClearingDeny(w http.ResponseWriter, err *Error) {
 	_, _ = w.Write(body)
 }
 
-func readClearingBody(r *http.Request, max int) ([]byte, *Error) {
+const clearingSpoolMemoryThreshold = 64 * 1024
+
+// spoolClearingBody streams the request body through SHA-256. Small bodies
+// stay in a bounded 64 KiB buffer; larger bodies spill to a temporary file so
+// multi-megabyte payloads are hashed and replayed in O(1) heap memory.
+func (m *ClearingVerifier) spoolClearingBody(r *http.Request) ([]byte, *os.File, [32]byte, int64, *Error) {
 	if r == nil || r.Body == nil {
-		return nil, nil
+		return nil, nil, sha256.Sum256(nil), 0, nil
 	}
-	data, err := io.ReadAll(io.LimitReader(r.Body, int64(max)+1))
-	if err != nil {
-		return nil, errCode(ErrEgressRequestInvalid, "request body read")
+	h := sha256.New()
+	head, rerr := io.ReadAll(io.LimitReader(r.Body, clearingSpoolMemoryThreshold+1))
+	if rerr != nil {
+		_ = r.Body.Close()
+		return nil, nil, [32]byte{}, 0, errCode(ErrEgressRequestInvalid, "request body read")
 	}
-	if len(data) > max {
-		return nil, errCode(ErrResourceExhausted, "request body too large")
+	n := len(head)
+	if n <= clearingSpoolMemoryThreshold {
+		_ = r.Body.Close()
+		if n > m.cfg.MaxBodyBytes {
+			return nil, nil, [32]byte{}, 0, errCode(ErrResourceExhausted, "request body too large")
+		}
+		_, _ = h.Write(head)
+		var digest [32]byte
+		copy(digest[:], h.Sum(nil))
+		return head, nil, digest, int64(n), nil
 	}
+	if int64(n) > int64(m.cfg.MaxBodyBytes) {
+		_ = r.Body.Close()
+		return nil, nil, [32]byte{}, 0, errCode(ErrResourceExhausted, "request body too large")
+	}
+	tmp, terr := os.CreateTemp("", "rail-clearing-body-*")
+	if terr != nil {
+		_ = r.Body.Close()
+		return nil, nil, [32]byte{}, 0, errCode(ErrClearingDenied, "request body spool unavailable")
+	}
+	cleanup := func() {
+		name := tmp.Name()
+		_ = tmp.Close()
+		_ = os.Remove(name)
+	}
+	if _, werr := tmp.Write(head[:n]); werr != nil {
+		cleanup()
+		_ = r.Body.Close()
+		return nil, nil, [32]byte{}, 0, errCode(ErrClearingDenied, "request body spool write")
+	}
+	_, _ = h.Write(head[:n])
+	remaining := int64(m.cfg.MaxBodyBytes) + 1 - int64(n)
+	rest, cerr := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(r.Body, remaining))
 	_ = r.Body.Close()
-	return data, nil
+	if cerr != nil {
+		cleanup()
+		return nil, nil, [32]byte{}, 0, errCode(ErrEgressRequestInvalid, "request body read")
+	}
+	total := int64(n) + rest
+	if total > int64(m.cfg.MaxBodyBytes) {
+		cleanup()
+		return nil, nil, [32]byte{}, 0, errCode(ErrResourceExhausted, "request body too large")
+	}
+	if _, serr := tmp.Seek(0, io.SeekStart); serr != nil {
+		cleanup()
+		return nil, nil, [32]byte{}, 0, errCode(ErrClearingDenied, "request body spool seek")
+	}
+	var digest [32]byte
+	copy(digest[:], h.Sum(nil))
+	return nil, tmp, digest, total, nil
 }
 
 type clearingContextKey struct{}
@@ -288,10 +362,10 @@ func VerifyClearingHTTPRequest(method, host, path string, headers []EgressHeader
 		return nil, zero, cerr
 	}
 	if cd != bodyDigest {
-		return nil, zero, errCode(ErrReceiptRoot, "content-digest mismatch")
+		return nil, zero, errCode(ErrContentDigestInvalid, "content-digest mismatch")
 	}
 	if stmt.ContentDigest != bodyDigest || stmt.BodyLen != uint64(len(body)) {
-		return nil, zero, errCode(ErrReceiptRoot, "clearing content binding mismatch")
+		return nil, zero, errCode(ErrContentDigestInvalid, "clearing content binding mismatch")
 	}
 	if stmt.Method != em || stmt.Port != port || strings.ToLower(stmt.Host) != strings.ToLower(hostName) || stmt.Path != path {
 		return nil, zero, errCode(ErrClearingDenied, "clearing request line mismatch")
@@ -337,9 +411,23 @@ func VerifyClearingHTTPRequest(method, host, path string, headers []EgressHeader
 	return stmt, ClearingReceiptID(receipt), nil
 }
 
-func (m *ClearingVerifier) verifyRequest(r *http.Request, body []byte) (*ClearingStatement, [32]byte, *Error) {
+func (m *ClearingVerifier) verifyRequestDigest(r *http.Request, bodyDigest [32]byte, bodyLen int64) (*ClearingStatement, [32]byte, *Error) {
 	receiptHeader := r.Header.Get(ClearingHeaderReceipt)
+	refHeader := r.Header.Get(ClearingHeaderReceiptRef)
 	digestHeader := r.Header.Get(ClearingHeaderContentDigest)
+	if strings.TrimSpace(receiptHeader) != "" && strings.TrimSpace(refHeader) != "" {
+		return nil, [32]byte{}, errCode(ErrReceiptRefInvalid, "conflicting clearing receipt headers")
+	}
+	if strings.TrimSpace(receiptHeader) == "" && strings.TrimSpace(refHeader) != "" {
+		if len(m.cfg.AllowedReceiptOrigins) == 0 {
+			return nil, [32]byte{}, errCode(ErrReceiptOriginDenied, "receipt pointer origins not configured")
+		}
+		resolved, rferr := ResolveReceiptRef(refHeader, m.cfg.AllowedReceiptOrigins, m.cfg.ReceiptOriginRootCAs, ClearingReceiptMaxBytes)
+		if rferr != nil {
+			return nil, [32]byte{}, rferr
+		}
+		receiptHeader = FormatClearingReceiptHeader(resolved)
+	}
 	if strings.TrimSpace(receiptHeader) == "" || strings.TrimSpace(digestHeader) == "" {
 		return nil, [32]byte{}, errCode(ErrReceiptUnavailable, "clearing headers missing")
 	}
@@ -363,7 +451,7 @@ func (m *ClearingVerifier) verifyRequest(r *http.Request, body []byte) (*Clearin
 	if rerr != nil {
 		return nil, [32]byte{}, rerr
 	}
-	stmt, _, verr := VerifyClearingReceiptWithMode(receipt, trust.LogPub, trust.MLDSAPub, policy, m.cfg.AllowPrivateHosts)
+	stmt, _, verr := VerifyClearingReceiptWithKeySet(receipt, trust, policy, m.cfg.AllowPrivateHosts)
 	if verr != nil {
 		return nil, [32]byte{}, verr
 	}
@@ -379,13 +467,12 @@ func (m *ClearingVerifier) verifyRequest(r *http.Request, body []byte) (*Clearin
 	if !hok || hostName == "" {
 		return nil, [32]byte{}, errCode(ErrEgressRequestInvalid, "clearing host")
 	}
-	bodyDigest := sha256.Sum256(body)
 	cd, cerr := ParseContentDigestHeader(digestHeader)
 	if cerr != nil {
 		return nil, [32]byte{}, cerr
 	}
-	if cd != bodyDigest || stmt.ContentDigest != bodyDigest || stmt.BodyLen != uint64(len(body)) {
-		return nil, [32]byte{}, errCode(ErrReceiptRoot, "content-digest mismatch")
+	if cd != bodyDigest || stmt.ContentDigest != bodyDigest || stmt.BodyLen != uint64(bodyLen) {
+		return nil, [32]byte{}, errCode(ErrContentDigestInvalid, "content-digest mismatch")
 	}
 	if stmt.Method != em || stmt.Port != port || strings.ToLower(stmt.Host) != strings.ToLower(hostName) || stmt.Path != path {
 		return nil, [32]byte{}, errCode(ErrClearingDenied, "clearing request line mismatch")

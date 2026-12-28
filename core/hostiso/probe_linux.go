@@ -9,7 +9,6 @@ import (
 	"context"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"syscall"
 
@@ -69,18 +68,11 @@ func probeNamespace(ctx context.Context) *core.Error {
 	if _, err := os.Stat("/proc/self/ns/net"); err != nil {
 		return errCode(core.ErrUnsupportedSubstrate, "network namespace unsupported")
 	}
-	if data, err := os.ReadFile("/proc/sys/kernel/unprivileged_userns_clone"); err == nil {
-		if len(data) > 0 && data[0] == '0' {
-			return errCode(core.ErrUnsupportedSubstrate, "unprivileged user namespaces disabled")
-		}
+	if detail, forced := sandboxForceEPERM(); forced {
+		return errCode(core.ErrUnsupportedSubstrate, detail)
 	}
-	path, err := exec.LookPath("unshare")
-	if err != nil {
-		return errCode(core.ErrUnsupportedSubstrate, "unshare utility absent")
-	}
-	cmd := exec.CommandContext(contextOrBackground(ctx), path, "--user", "--net", "true")
-	if err := cmd.Run(); err != nil {
-		return errCode(core.ErrUnsupportedSubstrate, "namespace unshare probe failed")
+	if detail, _ := probeCloneNamespaces(ctx); detail != "" {
+		return errCode(core.ErrUnsupportedSubstrate, detail)
 	}
 	return nil
 }

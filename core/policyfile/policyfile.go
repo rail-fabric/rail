@@ -119,6 +119,13 @@ const (
 	rfEscrowThreshold
 	rfRequireEscrow
 	rfLabel
+	rfAutoRelease
+	rfMaxCalls
+	rfMaxSpend
+	rfWindowMs
+	rfMaxRequest
+	rfContentTypes
+	rfDenyPatterns
 )
 
 type rawRule struct {
@@ -129,6 +136,13 @@ type rawRule struct {
 	rateLimit       uint64
 	escrowThreshold int64
 	requireEscrow   bool
+	autoReleaseMs   uint64
+	maxCalls        uint64
+	maxSpendMicros  uint64
+	windowMs        uint64
+	maxRequestBytes uint64
+	contentTypes    []string
+	denyPatterns    []string
 	label           string
 	seen            uint32
 	line, col       int
@@ -271,6 +285,76 @@ func compileRaw(raw rawPolicy) Result {
 		if r.seen&rfEscrowThreshold != 0 && r.escrowThreshold > r.maxAmount {
 			add(r.esLine, r.esCol, field("escrow_threshold_minor"), CodeRange, "escrow_threshold_minor exceeds max_amount_minor")
 		}
+		if r.autoReleaseMs != 0 {
+			if r.autoReleaseMs < 100 || r.autoReleaseMs > 86400000 {
+				add(r.line, r.col, field("auto_release_after_ms"), CodeRange, "auto_release_after_ms must be 100..86400000")
+			}
+			if !r.requireEscrow && r.escrowThreshold == 0 {
+				add(r.line, r.col, field("auto_release_after_ms"), CodeField, "auto_release_after_ms requires an escrow rule")
+			}
+		}
+		if r.maxCalls == 0 && r.maxSpendMicros == 0 {
+			if r.windowMs != 0 {
+				add(r.line, r.col, field("window_ms"), CodeField, "window_ms requires a velocity threshold")
+			}
+		} else if r.windowMs < 1 || r.windowMs > 86400000 {
+			add(r.line, r.col, field("window_ms"), CodeRange, "window_ms must be 1..86400000")
+		}
+		if r.seen&rfMaxRequest != 0 && (r.maxRequestBytes < 1 || r.maxRequestBytes > uint64(core.MaxStreamBodyBytes)) {
+			add(r.line, r.col, field("max_request_bytes"), CodeRange, "max_request_bytes must be 1..16777216")
+		}
+		if r.seen&rfContentTypes != 0 {
+			if len(r.contentTypes) < 1 || len(r.contentTypes) > core.MaxGuardContentTypes {
+				add(r.line, r.col, field("allowed_content_types"), CodeRange, "allowed_content_types must have 1..4 entries")
+			}
+			total := 0
+			for _, ct := range r.contentTypes {
+				if len(ct) < 1 || len(ct) > 64 {
+					add(r.line, r.col, field("allowed_content_types"), CodeRange, "content type must be 1..64 bytes")
+					continue
+				}
+				for i := 0; i < len(ct); i++ {
+					c := ct[i]
+					if c < 0x21 || c > 0x7e || c == ',' || c == ';' {
+						add(r.line, r.col, field("allowed_content_types"), CodeRange, "content type has invalid byte")
+						break
+					}
+				}
+				total += len(ct)
+			}
+			if len(r.contentTypes) > 0 {
+				total += len(r.contentTypes) - 1
+			}
+			if total > core.MaxGuardContentTypeBytes {
+				add(r.line, r.col, field("allowed_content_types"), CodeRange, "allowed_content_types exceeds 64 bytes")
+			}
+		}
+		if r.seen&rfDenyPatterns != 0 {
+			if len(r.denyPatterns) < 1 || len(r.denyPatterns) > core.MaxGuardPatterns {
+				add(r.line, r.col, field("deny_body_patterns"), CodeRange, "deny_body_patterns must have 1..4 entries")
+			}
+			total := 0
+			for _, pat := range r.denyPatterns {
+				if len(pat) < 1 || len(pat) > core.MaxGuardPatternBytes {
+					add(r.line, r.col, field("deny_body_patterns"), CodeRange, "deny pattern must be 1..32 bytes")
+					continue
+				}
+				for i := 0; i < len(pat); i++ {
+					c := pat[i]
+					if c < 0x20 || c > 0x7e {
+						add(r.line, r.col, field("deny_body_patterns"), CodeRange, "deny pattern has invalid byte")
+						break
+					}
+				}
+				total += len(pat)
+			}
+			if len(r.denyPatterns) > 0 {
+				total += len(r.denyPatterns) - 1
+			}
+			if total > core.MaxGuardPatternsBytes {
+				add(r.line, r.col, field("deny_body_patterns"), CodeRange, "deny_body_patterns exceeds 128 bytes")
+			}
+		}
 	}
 	if len(diags) > 0 {
 		return diagResult(diags)
@@ -313,13 +397,20 @@ func compileRaw(raw rawPolicy) Result {
 		}
 		rules2[i] = core.PolicyRule2{
 			PolicyRule: core.PolicyRule{
-				ResourceID:           r.resourceID,
-				AllowedOps:           r.ops,
-				Flags:                flags,
-				MaxAmountMinor:       r.maxAmount,
-				SpendLimitMinor:      r.spendLimit,
-				RateLimit:            r.rateLimit,
-				EscrowThresholdMinor: r.escrowThreshold,
+				ResourceID:              r.resourceID,
+				AllowedOps:              r.ops,
+				Flags:                   flags,
+				MaxAmountMinor:          r.maxAmount,
+				SpendLimitMinor:         r.spendLimit,
+				RateLimit:               r.rateLimit,
+				EscrowThresholdMinor:    r.escrowThreshold,
+				AutoReleaseAfterMs:      r.autoReleaseMs,
+				MaxCallsPerWindow:       r.maxCalls,
+				MaxSpendMicrosPerWindow: r.maxSpendMicros,
+				WindowMs:                r.windowMs,
+				MaxRequestBytes:         uint32(r.maxRequestBytes),
+				AllowedContentTypes:     strings.Join(r.contentTypes, ","),
+				DenyBodyPatterns:        strings.Join(r.denyPatterns, "\n"),
 			},
 		}
 		infos[i] = RuleInfo{ResourceID: r.resourceID, Label: r.label}

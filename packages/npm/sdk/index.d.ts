@@ -391,6 +391,12 @@ export interface ClearingStatement {
   requestBindingDigest: Uint8Array;
   issuedAtMs: bigint;
   expMs: bigint;
+  extension?: Record<string, string>;
+  extDecision?: string | null;
+  extEscrowResolution?: string | null;
+  extParentLeaseId?: string | null;
+  extDelegationDepth?: number;
+  extLeaseId?: string | null;
 }
 
 export interface VerifiedClearingReceipt {
@@ -469,3 +475,11 @@ export function verifyClearingRequestDigestHeaders(
   bindingDigest: Uint8Array;
   bodyDigest: Uint8Array;
 };
+
+export function verifyWebhookSignature(
+  secret: Uint8Array | string | null,
+  timestamp: string,
+  body: Uint8Array | string,
+  signatureHeader: string,
+  edPublicKey?: Uint8Array | null,
+): boolean;

@@ -66,6 +66,11 @@ pub struct ClearingStatement {
     pub request_binding_digest: [u8; 32],
     pub issued_at_ms: u64,
     pub exp_ms: u64,
+    pub ext_decision: String,
+    pub ext_escrow_resolution: String,
+    pub ext_parent_lease_id: String,
+    pub ext_delegation_depth: u64,
+    pub ext_lease_id: String,
 }
 
 /// Verified clearing receipt result.
@@ -84,16 +89,17 @@ fn fixed<const N: usize>(v: Vec<u8>, detail: &'static str) -> Result<[u8; N], Sd
     Ok(arr)
 }
 
-/// Strictly decodes the canonical 26-item clearing statement (version 2).
+/// Strictly decodes the canonical clearing statement (version 2; 26 items or
+/// 27 items when signed extension metadata is present).
 pub fn decode_clearing_statement(b: &[u8]) -> Result<ClearingStatement, SdkError> {
     if b.is_empty() || b.len() > CLEARING_STATEMENT_MAX_BYTES {
         return Err(err("RECEIPT_MALFORMED", "clearing statement length"));
     }
     let mut d = Decoder::new(b);
     let n = d
-        .array_len(26)
+        .array_len(27)
         .map_err(|_| err("RECEIPT_MALFORMED", "clearing statement array"))?;
-    if n != 26 {
+    if n != 26 && n != 27 {
         return Err(err("RECEIPT_MALFORMED", "clearing statement array"));
     }
     let take = |r: Result<u64, SdkError>| {
@@ -178,6 +184,72 @@ pub fn decode_clearing_statement(b: &[u8]) -> Result<ClearingStatement, SdkError
     )?;
     let issued_at_ms = take(d.uint())?;
     let exp_ms = take(d.uint())?;
+    let mut ext_decision = String::new();
+    let mut ext_escrow_resolution = String::new();
+    let mut ext_parent_lease_id = String::new();
+    let mut ext_delegation_depth = 0u64;
+    let mut ext_lease_id = String::new();
+    if n == 27 {
+        let mn = d
+            .map_len(8)
+            .map_err(|_| err("RECEIPT_MALFORMED", "clearing statement extension map"))?;
+        if mn == 0 {
+            return Err(err("RECEIPT_MALFORMED", "clearing statement extension map"));
+        }
+        let mut prev_key = String::new();
+        for i in 0..mn {
+            let k = d
+                .text(64)
+                .map_err(|_| err("RECEIPT_MALFORMED", "clearing statement extension key"))?;
+            if i > 0 && k <= prev_key {
+                return Err(err(
+                    "RECEIPT_MALFORMED",
+                    "clearing statement extension order",
+                ));
+            }
+            let v = d
+                .text(128)
+                .map_err(|_| err("RECEIPT_MALFORMED", "clearing statement extension value"))?;
+            match k.as_str() {
+                "decision" if v == "ALLOW" || v == "DENY" => ext_decision = v,
+                "escrow_resolution" if v == "AUTO_RELEASED" || v == "VETOED" || v == "APPROVED" => {
+                    ext_escrow_resolution = v
+                }
+                "parent_lease_id"
+                    if v.len() == 32
+                        && v.bytes()
+                            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) =>
+                {
+                    ext_parent_lease_id = v
+                }
+                "lease_id"
+                    if v.len() == 32
+                        && v.bytes()
+                            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) =>
+                {
+                    ext_lease_id = v
+                }
+                "delegation_depth"
+                    if !v.is_empty() && v.len() <= 3 && v.bytes().all(|c| c.is_ascii_digit()) =>
+                {
+                    let parsed: u64 = v
+                        .parse()
+                        .map_err(|_| err("RECEIPT_MALFORMED", "clearing delegation depth"))?;
+                    if parsed == 0 || parsed.to_string() != v {
+                        return Err(err("RECEIPT_MALFORMED", "clearing delegation depth"));
+                    }
+                    ext_delegation_depth = parsed;
+                }
+                _ => {
+                    return Err(err(
+                        "RECEIPT_MALFORMED",
+                        "clearing statement extension field",
+                    ));
+                }
+            }
+            prev_key = k;
+        }
+    }
     d.finish()
         .map_err(|_| err("RECEIPT_MALFORMED", "clearing statement trailing bytes"))?;
     if resource_id == 0
@@ -226,6 +298,11 @@ pub fn decode_clearing_statement(b: &[u8]) -> Result<ClearingStatement, SdkError
         request_binding_digest,
         issued_at_ms,
         exp_ms,
+        ext_decision,
+        ext_escrow_resolution,
+        ext_parent_lease_id,
+        ext_delegation_depth,
+        ext_lease_id,
     })
 }
 
@@ -426,7 +503,7 @@ fn decode_b64(s: &str, url_safe: bool) -> Result<Vec<u8>, SdkError> {
     for &c in bytes {
         if c == b'=' {
             pad += 1;
-            if pad > 2 || bytes.len() % 4 != 0 {
+            if pad > 2 || !bytes.len().is_multiple_of(4) {
                 return Err(err("RECEIPT_MALFORMED", "base64 padding"));
             }
             continue;
@@ -466,7 +543,7 @@ fn decode_b64(s: &str, url_safe: bool) -> Result<Vec<u8>, SdkError> {
 /// Decodes a Rail-Clearing-Receipt header (unpadded base64url).
 pub fn parse_clearing_receipt_header(v: &str) -> Result<Vec<u8>, SdkError> {
     let v = v.trim();
-    if v.is_empty() || v.len() > (CLEARING_RECEIPT_MAX_BYTES * 4 + 2) / 3 {
+    if v.is_empty() || v.len() > (CLEARING_RECEIPT_MAX_BYTES * 4).div_ceil(3) {
         return Err(err("RECEIPT_MALFORMED", "clearing receipt header length"));
     }
     if !v

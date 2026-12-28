@@ -65,6 +65,9 @@ type AgentEgressConfig struct {
 	// AllowPrivateHosts mirrors the explicit development opt-in used by
 	// rail serve --allow-private-hosts. It is false by default.
 	AllowPrivateHosts bool
+	// CompactReceiptPointers emits Rail-Receipt-Ref instead of the full
+	// Rail-Clearing-Receipt header; the full receipt is served by the origin.
+	CompactReceiptPointers bool
 	// Authority, when non-nil, enforces policy, amount, cumulative spend,
 	// escrow threshold, and rate limits identically to rail exec before any
 	// egress mutation is authorized.
@@ -79,6 +82,31 @@ type AgentEgressConfig struct {
 	// submissions so concurrent MCP/proxy calls cannot submit sequences out
 	// of order. It does not cover egress or upstream I/O.
 	AuthorityMu *sync.Mutex
+	// EscrowTicketPath enables SPEC-025 autonomous escrow tickets for rules
+	// with auto_release_after_ms. Empty keeps fail-closed ESCROW_REQUIRED.
+	EscrowTicketPath string
+	// OnEscrowRequired, when set, is called after a new ticket is recorded.
+	OnEscrowRequired func(ticket EscrowTicket)
+	// LeaseID, ParentLeaseID, and DelegationDepth are embedded into clearing
+	// receipt extension metadata for offline delegation-chain audit (SPEC-026).
+	LeaseID         string
+	ParentLeaseID   string
+	DelegationDepth uint64
+	// OnDeny, when set, is called for every denied egress attempt with the
+	// stable error code (used for DENY webhook events, SPEC-026).
+	OnDeny func(resourceID uint64, code string)
+	// ScrubResponseSecrets redacts registered canary/secret values from
+	// upstream response bodies and headers before returning to the workload.
+	ScrubResponseSecrets bool
+	// SecretValues and CanaryTokens are registered values checked by the
+	// egress guard and scrubbed when ScrubResponseSecrets is enabled.
+	SecretValues [][]byte
+	CanaryTokens []string
+	// OnEgressGuardBlocked is invoked when the egress guard denies a request.
+	OnEgressGuardBlocked func(resourceID uint64, detail string)
+	// OnDecision, when set, observes every clearing attempt decision, reason,
+	// and latency for bounded-cardinality telemetry (SPEC-027).
+	OnDecision func(decision uint8, reason ReasonCode, latency time.Duration)
 }
 
 func (c *AgentEgressConfig) validate() *Error {
@@ -161,6 +189,10 @@ func reasonToEgressError(reason ReasonCode) *Error {
 		return errCode(ErrStaleEpoch, "policy epoch stale")
 	case ReasonLeaseExpired:
 		return errCode(ErrLeaseExpired, "authority lease expired")
+	case ReasonVelocityTripped:
+		return errCode(ErrVelocityTripped, "velocity circuit breaker tripped")
+	case ReasonEscrowPending:
+		return errCode(ErrEscrowPending, "escrow pending")
 	case ReasonIdempotencyConflict, ReasonSequenceReplay:
 		return errCode(ErrIdempotencyConflict, "idempotency conflict")
 	default:
@@ -200,6 +232,27 @@ func (c *AgentEgressConfig) verifyEgressApproval(approval []byte, digest [32]byt
 // monetary amount (minor units) that policy max_amount_minor, cumulative
 // spend_limit_minor, escrow_threshold_minor, and rate_limit are evaluated on.
 func (c *AgentEgressConfig) executeEgressWithApprovalAmount(secretID [16]byte, resourceID uint64, method uint8, host string, port uint16, path string, headers []EgressHeader, body []byte, idemKey [16]byte, class IdempotencyClass, approval []byte, amountMinor int64) (EgressResult, *Error) {
+	start := time.Now()
+	res, err := c.executeEgressCore(secretID, resourceID, method, host, port, path, headers, body, idemKey, class, approval, amountMinor)
+	if err != nil && c.OnDeny != nil {
+		c.OnDeny(resourceID, err.Code)
+	}
+	if c.OnDecision != nil {
+		decision := uint8(DecisionAllow)
+		reason := ReasonOK
+		if err != nil {
+			decision = DecisionDeny
+			if err.Code == ErrEscrowPending || err.Code == ErrEscrowRequired {
+				decision = DecisionEscrow
+			}
+			reason = ReasonCodeOf(err)
+		}
+		c.OnDecision(decision, reason, time.Since(start))
+	}
+	return res, err
+}
+
+func (c *AgentEgressConfig) executeEgressCore(secretID [16]byte, resourceID uint64, method uint8, host string, port uint16, path string, headers []EgressHeader, body []byte, idemKey [16]byte, class IdempotencyClass, approval []byte, amountMinor int64) (EgressResult, *Error) {
 	var out EgressResult
 	if err := c.validate(); err != nil {
 		return out, err
@@ -219,6 +272,16 @@ func (c *AgentEgressConfig) executeEgressWithApprovalAmount(secretID [16]byte, r
 				return out, errCode(ErrCapabilityDenied, "policy resource not allowed")
 			}
 			return out, errCode(ErrCapabilityDenied, "policy rule constraint")
+		}
+	}
+	if c.Policy != nil {
+		if rule, ok := PolicyRuleLimits(c.Policy, resourceID); ok {
+			if gerr := CheckEgressGuard(&rule, headers, body, c.CanaryTokens, c.SecretValues); gerr != nil {
+				if c.OnEgressGuardBlocked != nil {
+					c.OnEgressGuardBlocked(resourceID, gerr.Detail)
+				}
+				return out, gerr
+			}
 		}
 	}
 	if port == 0 {
@@ -311,6 +374,49 @@ func (c *AgentEgressConfig) executeEgressWithApprovalAmount(secretID [16]byte, r
 			}
 			if resp.Decision() == DecisionEscrow {
 				if len(approval) == 0 {
+					rule, _ := PolicyRuleLimits(c.Policy, resourceID)
+					if rule.AutoReleaseAfterMs > 0 && c.EscrowTicketPath != "" {
+						attDigest := attestation.ResultDigest
+						if isZero32(attDigest) {
+							attDigest = computeAttestationResultDigest(attestation)
+						}
+						actDigest := ActionDigest(authEnv)
+						ticket := EscrowTicket{
+							EscrowID:       EscrowTicketID(digest, idemKey),
+							RequestDigest:  hex.EncodeToString(digest[:]),
+							IdempotencyKey: hex.EncodeToString(idemKey[:]),
+							WorkloadID:     hex.EncodeToString(c.WorkloadID[:]),
+							Scope:          hex.EncodeToString(c.WorkloadID[:]),
+							ResourceID:     resourceID, AmountMinor: amountMinor,
+							FencingToken: resp.FencingToken(), PolicyEpoch: policyEpoch,
+							AuthorityEpoch:     authorityEpoch,
+							CreatedMonoNs:      nowTick * 1_000_000,
+							ReleaseAtUnixMs:    uint64(nowMs) + rule.AutoReleaseAfterMs,
+							AutoReleaseAfterMs: rule.AutoReleaseAfterMs,
+							Method:             method, Host: host, Port: port, Path: path,
+							HeadersDigest:           hex.EncodeToString(headersDigest[:]),
+							ContentDigest:           hex.EncodeToString(bodyDigest[:]),
+							BodyLen:                 uint64(len(body)),
+							ActionDigest:            hex.EncodeToString(actDigest[:]),
+							PolicyHash:              hex.EncodeToString(policyHash[:]),
+							AttestationLevel:        uint8(attestation.Level),
+							AttestationMeasurement:  hex.EncodeToString(attestation.Measurement[:]),
+							AttestationResultDigest: hex.EncodeToString(attDigest[:]),
+							CredentialHeader:        credHeader,
+							RequestBindingDigest:    hex.EncodeToString(bindingDigest[:]),
+							IssuedAtMs:              uint64(nowMs), ExpMs: uint64(nowMs) + ClearingReceiptTTLMs,
+						}
+						saved, terr := CreateEscrowTicket(c.EscrowTicketPath, ticket)
+						if terr != nil {
+							authErr = terr
+							return
+						}
+						if c.OnEscrowRequired != nil && saved.Status == EscrowStatusPending {
+							c.OnEscrowRequired(*saved)
+						}
+						authErr = errCode(ErrEscrowPending, "escrow ticket "+saved.EscrowID+" pending")
+						return
+					}
 					authErr = errCode(ErrEscrowRequired, "escrow approval required")
 					return
 				}
@@ -404,6 +510,7 @@ func (c *AgentEgressConfig) executeEgressWithApprovalAmount(secretID [16]byte, r
 		AttestationResultDigest: resultDigest, CredentialHeader: credHeader,
 		EscrowApprovalDigest: approvalDigest, RequestDigest: digest, RequestBindingDigest: bindingDigest,
 		IssuedAtMs: issuedAtMs, ExpMs: issuedAtMs + ClearingReceiptTTLMs,
+		ExtLeaseID: c.LeaseID, ExtParentLeaseID: c.ParentLeaseID, ExtDelegationDepth: c.DelegationDepth,
 	}
 	statementRaw, sterr := EncodeClearingStatementAllocWithMode(statement, c.AllowPrivateHosts)
 	if sterr != nil {
@@ -412,6 +519,10 @@ func (c *AgentEgressConfig) executeEgressWithApprovalAmount(secretID [16]byte, r
 	clearingReceipt, rerr := c.Pipeline.SignClearingWithMode(statementRaw, c.AllowPrivateHosts)
 	if rerr != nil {
 		return out, rerr
+	}
+	receiptHeader := EgressHeader{Name: ClearingHeaderReceipt, Value: FormatClearingReceiptHeader(clearingReceipt)}
+	if c.CompactReceiptPointers {
+		receiptHeader = EgressHeader{Name: ClearingHeaderReceiptRef, Value: FormatReceiptRef(clearingReceipt)}
 	}
 	req := &EgressRequest{
 		Method:         method,
@@ -426,7 +537,7 @@ func (c *AgentEgressConfig) executeEgressWithApprovalAmount(secretID [16]byte, r
 		IdempotencyKey: idemKey,
 		RequestDigest:  digest,
 		Clearing: []EgressHeader{
-			{Name: ClearingHeaderReceipt, Value: FormatClearingReceiptHeader(clearingReceipt)},
+			receiptHeader,
 			{Name: ClearingHeaderContentDigest, Value: ContentDigestHeader(bodyDigest)},
 		},
 	}
@@ -472,6 +583,20 @@ func (c *AgentEgressConfig) executeEgressWithApprovalAmount(secretID [16]byte, r
 	resp, perr := c.Pipeline.Submit(preq)
 	if perr != nil {
 		return out, perr
+	}
+	if c.ScrubResponseSecrets {
+		var values [][]byte
+		for _, v := range c.SecretValues {
+			if len(v) > 0 {
+				values = append(values, v)
+			}
+		}
+		for _, t := range c.CanaryTokens {
+			if t != "" {
+				values = append(values, []byte(t))
+			}
+		}
+		ScrubEgressResult(&resp.Egress, values)
 	}
 	if c.OnClearing != nil {
 		c.OnClearing(resp.ReceiptSequence, clearingReceipt, statement, attestation)
