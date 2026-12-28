@@ -148,9 +148,12 @@ material from its output. It checks:
 - OS substrate, architecture, and whether `SO_PEERCRED` peer-UID enforcement is
   available on this target;
 - Linux user-namespace availability for `rail exec --sandbox`
-  (`user_namespaces`: `PASS` when `CLONE_NEWUSER` is permitted; `WARN` with
-  the exact `EPERM` / AppArmor restriction detail and sysctl next action when
-  restricted; the check is only emitted on Linux);
+  (`user_namespaces`: `PASS` when the exact
+  `clone(CLONE_NEWUSER|CLONE_NEWNS|CLONE_NEWPID|CLONE_NEWNET)` self-reexec
+  probe succeeds for the `rail` binary; `WARN` with the exact `EPERM` /
+  AppArmor restriction detail and sysctl next action when restricted; the
+  check is only emitted on Linux and never shells out to `/usr/bin/unshare`,
+  so it always agrees with `rail exec --sandbox`);
 - memory locking support (`mlock`/`VirtualLock`) and the locked-secret
   self-test;
 - monotonic vs. wall clock sanity (no backwards jump, boot clock advancing);

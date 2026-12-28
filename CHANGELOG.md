@@ -69,6 +69,18 @@ the gate work.
 - Rust live HTTPS receipt-pointer fetch remains `BLOCKED` (zero-dependency
   no-TLS design; caller-supplied resolved receipt is verified).
 
+### Sandbox probe clone parity and CI user-namespace enforcement (`SPEC-032`, `GATE-0038`)
+
+- `SandboxDiagnose` and `probeNamespace` now test the exact
+  `clone(CLONE_NEWUSER|CLONE_NEWNS|CLONE_NEWPID|CLONE_NEWNET)` syscall path
+  used by `rail exec --sandbox` via a lightweight self-reexec probe child,
+  removing the `/usr/bin/unshare` AppArmor-whitelist mismatch on Ubuntu 24.04.
+- `RAIL_SANDBOX_FORCE_EPERM=1` deterministically forces the fail-closed EPERM
+  diagnostic path for tests and blackbox probes (deny-only hook).
+- CI logs and sets `kernel.apparmor_restrict_unprivileged_userns=0` with
+  unconditional passwordless `sudo sysctl` before the blackbox replay;
+  `gateway_seal.sh` uses the deterministic hook for `linux_sandbox_fail_closed`.
+
 ### Linux sandbox diagnostics and CI user namespaces (`SPEC-031`, `GATE-0037`)
 
 - `rail exec --sandbox` / `--require-i1` keep failing closed with exit `3`

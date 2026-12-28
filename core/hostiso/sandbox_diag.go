@@ -3,7 +3,33 @@
 
 package hostiso
 
-import "strings"
+import (
+	"errors"
+	"os"
+	"strings"
+)
+
+const (
+	// SandboxProbeEnv marks the lightweight self-reexec probe child. Combined
+	// with SandboxProbeArg it exits 0 from package init inside the new
+	// namespaces without running the CLI.
+	SandboxProbeEnv = "RAIL_SANDBOX_PROBE"
+	// SandboxProbeArg is the sentinel argument used by the self-reexec probe.
+	SandboxProbeArg = "__sandbox-probe"
+	// SandboxForceEPERMEnv deterministically forces the fail-closed EPERM
+	// diagnostic path for tests and blackbox probes. It can only deny.
+	SandboxForceEPERMEnv = "RAIL_SANDBOX_FORCE_EPERM"
+)
+
+// sandboxForceEPERM returns the deterministic EPERM diagnostic when the test
+// hook is set. The hook only forces a denial and never enables execution.
+func sandboxForceEPERM() (string, bool) {
+	if os.Getenv(SandboxForceEPERMEnv) != "1" {
+		return "", false
+	}
+	detail, _ := classifyUnshareFailure(SandboxProbeFailedPrefix, "", errors.New("operation not permitted"), true)
+	return detail, true
+}
 
 // SandboxProbeFailedPrefix is the stable prefix for Linux user-namespace
 // probe failures. The detail carries an actionable cause in parentheses.

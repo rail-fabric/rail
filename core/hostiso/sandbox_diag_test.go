@@ -104,3 +104,26 @@ func TestSandboxDiagnoseNonLinuxFailsClosed(t *testing.T) {
 		t.Fatalf("SandboxEvidence non-linux = %v %q", ok, detail)
 	}
 }
+
+func TestSandboxDiagnoseForceEPERMHook(t *testing.T) {
+	t.Setenv(SandboxForceEPERMEnv, "1")
+	want := "linux sandbox namespace probe failed (EPERM: unprivileged user namespaces restricted by kernel/AppArmor)"
+	diag := SandboxDiagnose(context.Background())
+	if diag.Supported || diag.Status != "restricted" || diag.Code != core.ErrUnsupportedSubstrate {
+		t.Fatalf("forced diag = %+v", diag)
+	}
+	if diag.Detail != want {
+		t.Fatalf("forced detail = %q, want %q", diag.Detail, want)
+	}
+	if diag.Action == "" {
+		t.Fatal("forced diag missing action")
+	}
+	err := SandboxSupported(context.Background())
+	if err == nil || err.Code != core.ErrUnsupportedSubstrate || err.Detail != want {
+		t.Fatalf("SandboxSupported forced = %v", err)
+	}
+	ok, detail := SandboxEvidence(context.Background())
+	if ok || detail != core.ErrUnsupportedSubstrate+": "+want {
+		t.Fatalf("SandboxEvidence forced = %v %q", ok, detail)
+	}
+}

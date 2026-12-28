@@ -26,7 +26,8 @@ identifiers starting at `SPEC-021`:
 | `SPEC-029` | Final enterprise audit and `v0.2.0` release readiness (`GATE-0035`). |
 | `SPEC-030` | Final pre-push cleanup and brutal enterprise verification on `release/v0.2.0` (`GATE-0036`). |
 | `SPEC-031` | Linux sandbox EPERM/AppArmor diagnostics, `rail doctor` user-namespace check, and CI user-namespace enablement (`GATE-0037`). |
-| `SPEC-032+` | Next free identifiers for the transport, custody, and scale tracks below; each MUST be frozen in a new gate before implementation. |
+| `SPEC-032` | Sandbox probe clone-syscall parity with `rail exec --sandbox` and CI sysctl enforcement (`GATE-0038`). |
+| `SPEC-033+` | Next free identifiers for the transport, custody, and scale tracks below; each MUST be frozen in a new gate before implementation. |
 
 ## 0A. Phase status (`GATE-0027`–`GATE-0034`)
 
@@ -41,6 +42,7 @@ identifiers starting at `SPEC-021`:
 - [x] `GATE-0035` — Final enterprise audit and `v0.2.0` release readiness (`SPEC-029`): version alignment, governance/SKILL audit, static analysis, E2E lifecycle drill.
 - [x] `GATE-0036` — Final pre-push cleanup (`release/v0.2.0`) and brutal enterprise verification (`SPEC-030`): branch/doc hygiene, full multi-layer re-verification, ledger seal.
 - [x] `GATE-0037` — Linux sandbox diagnostics and `ubuntu-24.04` CI user-namespace fix (`SPEC-031`).
+- [x] `GATE-0038` — Sandbox probe clone-syscall parity and CI sysctl enforcement (`SPEC-032`).
 - [ ] `v0.2.0` release cut — requires explicit human approval, push/tag, hosted CI (including Linux sandbox probe), and registry publication; `main` stays at `89021f0` (`0.1.4`).
 
 ## 1. Autonomy Track (`SPEC-023+`)

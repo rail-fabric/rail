@@ -532,7 +532,7 @@ fi
 # EPERM unless the host/CI runner enables unprivileged user namespaces. The
 # probe asks `rail doctor --json` for real availability first:
 #   - available: assert the full child isolation probe AND assert fail-closed
-#     exit 3 (UNSUPPORTED_SUBSTRATE) when unshare is unavailable/EPERM;
+#     exit 3 (UNSUPPORTED_SUBSTRATE) via RAIL_SANDBOX_FORCE_EPERM=1;
 #   - restricted/EPERM: verify real fail-closed exit 3 with actionable
 #     diagnostic and SKIP the child-execution assertion (never falsify PASS);
 #   - non-Linux: SKIP.
@@ -548,14 +548,12 @@ if [ "$(uname -s)" = "Linux" ]; then
   NS_DETAIL="$(node -e 'const fs=require("fs");try{const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const c=(d.checks||[]).find((x)=>x.name==="user_namespaces");process.stdout.write(c?c.detail:"missing");}catch(e){process.stdout.write("missing");}' "$WORK/sandbox-doctor.json")"
   echo "PROBE linux_user_namespaces status=$NS_STATUS detail=$(printf '%s' "$NS_DETAIL" | tr '\n' ' ' | cut -c1-200)"
 
-  # Simulated blocked userns: a failing unshare shim earlier in PATH exercises
-  # the real probe failure path and must fail closed with exit 3.
-  mkdir -p "$WORK/no-userns-bin"
-  printf '#!/bin/sh\necho "unshare: unshare failed: Operation not permitted" >&2\nexit 1\n' > "$WORK/no-userns-bin/unshare"
-  chmod +x "$WORK/no-userns-bin/unshare"
+  # Deterministic EPERM simulation: RAIL_SANDBOX_FORCE_EPERM=1 forces the
+  # fail-closed probe path (it can only deny) and must exit 3 with the exact
+  # EPERM/AppArmor diagnostic without running the child.
   rm -f "$SANDBOX_CHILD_MARKER"
   set +e
-  PATH="$WORK/no-userns-bin:$PATH" "$RAIL" exec --config "$WORK/ws-sandbox/rail.workspace.json" --sandbox --require-i1 -- /bin/sh -c "echo ran > '$SANDBOX_CHILD_MARKER'" >"$WORK/sandbox-sim.out" 2>"$WORK/sandbox-sim.err"
+  RAIL_SANDBOX_FORCE_EPERM=1 "$RAIL" exec --config "$WORK/ws-sandbox/rail.workspace.json" --sandbox --require-i1 -- /bin/sh -c "echo ran > '$SANDBOX_CHILD_MARKER'" >"$WORK/sandbox-sim.out" 2>"$WORK/sandbox-sim.err"
   SIM_CODE=$?
   set -e
   SIM_ERR="$(tr '\n' ' ' < "$WORK/sandbox-sim.err" | cut -c1-240)"

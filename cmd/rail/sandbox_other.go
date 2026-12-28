@@ -10,12 +10,13 @@ import (
 	"os/exec"
 
 	"rail/core"
+	"rail/core/hostiso"
 )
 
 const sandboxSetupExitCode = 125
 
 func sandboxPreflight() *core.Error {
-	return &core.Error{Code: core.ErrUnsupportedSubstrate, Detail: "linux sandbox requires linux"}
+	return hostiso.SandboxSupported(context.Background())
 }
 
 func newSandboxedCommand(context.Context, []string) (*exec.Cmd, *core.Error) {

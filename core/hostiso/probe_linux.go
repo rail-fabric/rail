@@ -6,11 +6,9 @@
 package hostiso
 
 import (
-	"bytes"
 	"context"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"syscall"
 
@@ -70,21 +68,10 @@ func probeNamespace(ctx context.Context) *core.Error {
 	if _, err := os.Stat("/proc/self/ns/net"); err != nil {
 		return errCode(core.ErrUnsupportedSubstrate, "network namespace unsupported")
 	}
-	if data, err := os.ReadFile("/proc/sys/kernel/unprivileged_userns_clone"); err == nil {
-		if len(data) > 0 && data[0] == '0' {
-			return errCode(core.ErrUnsupportedSubstrate, "unprivileged user namespaces disabled")
-		}
+	if detail, forced := sandboxForceEPERM(); forced {
+		return errCode(core.ErrUnsupportedSubstrate, detail)
 	}
-	path, err := exec.LookPath("unshare")
-	if err != nil {
-		return errCode(core.ErrUnsupportedSubstrate, "unshare utility absent")
-	}
-	var stderr bytes.Buffer
-	cmd := exec.CommandContext(contextOrBackground(ctx), path, "--user", "--net", "true")
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		apparmor := readSysctlFlag(apparmorUsernsRestrictPath) == "1"
-		detail, _ := classifyUnshareFailure("namespace unshare probe failed", stderr.String(), err, apparmor)
+	if detail, _ := probeCloneNamespaces(ctx); detail != "" {
 		return errCode(core.ErrUnsupportedSubstrate, detail)
 	}
 	return nil
