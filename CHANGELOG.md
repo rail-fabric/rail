@@ -69,6 +69,18 @@ the gate work.
 - Rust live HTTPS receipt-pointer fetch remains `BLOCKED` (zero-dependency
   no-TLS design; caller-supplied resolved receipt is verified).
 
+### Pre-push cleanup (`SPEC-030`, `GATE-0036`)
+
+- Active branch renamed to `release/v0.2.0`; `SECURITY.md` 0.2.x support row
+  updated to the active release line.
+- Zero superseded branch references remain in active docs, scripts, source,
+  packages, or deploy manifests; frozen historical specs and ledger entries
+  are untouched.
+- Full multi-layer re-verification at the final commit: Go `gofmt`/`vet`/race
+  suites and benchmarks, Rust clippy/tests, Node.js tests, Python
+  pytest/unittest, cross-language conformance, 11-stage E2E drill,
+  `gateway_seal.sh`, and `release-check` license/package/workflows/ruleset.
+
 ### Release-readiness audit (`SPEC-029`, `GATE-0035`)
 
 - Canonical `0.2.0` version alignment across Go (`rail version`), Rust crates

@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,6 +63,58 @@ func TestVersionAlignmentV020(t *testing.T) {
 	} {
 		if !strings.Contains(skill, cmd) {
 			t.Fatalf("SKILL.md missing %q", cmd)
+		}
+	}
+}
+
+// TestReleaseHygieneV020 guards the release/v0.2.0 pre-push cleanup: the
+// superseded branch token must not appear in active user-facing files, frozen
+// specs/ledger history stays intact, and SECURITY.md carries the exact row.
+func TestReleaseHygieneV020(t *testing.T) {
+	root := filepath.Join("..", "..")
+	read := func(rel string) string {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(raw)
+	}
+	wantRow := "| `0.2.x` | **Supported** — active release line (v0.2.0 on release/v0.2.0, targeting main). |"
+	if !strings.Contains(read("SECURITY.md"), wantRow) {
+		t.Fatal("SECURITY.md missing exact 0.2.x supported row")
+	}
+	needle := "frontier-" + "2027"
+	activeFiles := []string{"README.md", "SECURITY.md", "CONTRIBUTING.md", "CHANGELOG.md", "ROADMAP.md", "LICENSING.md", "SKILL.md"}
+	activeDirs := []string{"docs", "deploy", "scripts", "core", "cmd", "packages"}
+	for _, f := range activeFiles {
+		if strings.Contains(read(f), needle) {
+			t.Fatalf("active file %s contains superseded branch token", f)
+		}
+	}
+	for _, dir := range activeDirs {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, werr error) error {
+			if werr != nil {
+				return werr
+			}
+			if d.IsDir() {
+				switch d.Name() {
+				case ".git", "node_modules", "target", ".workbuddy-ai":
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			raw, rerr := os.ReadFile(path)
+			if rerr != nil {
+				return rerr
+			}
+			if strings.Contains(string(raw), needle) {
+				rel, _ := filepath.Rel(root, path)
+				t.Fatalf("active file %s contains superseded branch token", rel)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", dir, err)
 		}
 	}
 }
