@@ -328,6 +328,32 @@ test('bare node:http middleware buffers streams, chunks, replay 409, and oversiz
   assert.equal(streamNext, 0);
 });
 
+test('concurrent oversize and denied spool requests never race temp-dir cleanup', async () => {
+  const trust = verifyTrustBundle(TRUST_BUNDLE);
+  const headers = headersFor(HYBRID_RECEIPT_HEADER);
+  const mwOver = createClearingMiddleware({ trust, now: () => VECTOR_NOW, maxBodyBytes: 10 });
+  let nextCalls = 0;
+  const server = http.createServer((req, res) => {
+    mwOver(req, res, () => { nextCalls += 1; res.statusCode = 204; res.end('ok'); });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const send = (body) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/v1/echo?x=1', headers }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+  // Oversize requests reject while the spool file may still be opening under
+  // load; the middleware must clean up asynchronously and never emit ENOENT.
+  const statuses = await Promise.all(Array.from({ length: 64 }, () => send(BODY)));
+  assert.equal(statuses.every((s) => s === 413), true);
+  assert.equal(nextCalls, 0);
+  await new Promise((resolve) => server.close(resolve));
+});
+
 test('bare node:http middleware rejects consumed streams and ignores aborted sockets', async () => {
   const trust = verifyTrustBundle(TRUST_BUNDLE);
   const mw = createClearingMiddleware({ trust, now: () => VECTOR_NOW });

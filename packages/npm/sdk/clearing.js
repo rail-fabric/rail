@@ -421,7 +421,18 @@ function spoolRequestStream(req, maxBodyBytes) {
   return new Promise((resolve, reject) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rail-clearing-'));
     const filePath = path.join(dir, 'body.bin');
-    const ws = fs.createWriteStream(filePath, { flags: 'wx', mode: 0o600 });
+    // Open the spool file synchronously so no async open can race a later
+    // fail()/cleanup() rmSync of the temp directory (which surfaced as ENOENT
+    // under threadpool/CPU load).
+    let fd;
+    try {
+      fd = fs.openSync(filePath, 'wx', 0o600);
+    } catch {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+      reject(new RailClearingError('CLEARING_DENIED', 'request body spool failed', 400));
+      return;
+    }
+    const ws = fs.createWriteStream(filePath, { fd, autoClose: true });
     const hash = createHash('sha256');
     let total = 0;
     let settled = false;
@@ -435,7 +446,7 @@ function spoolRequestStream(req, maxBodyBytes) {
       }
       if (typeof ws.removeListener === 'function') {
         ws.removeListener('finish', onFinish);
-        ws.removeListener('error', onWsError);
+        ws.removeListener('close', onClose);
         ws.removeListener('drain', onDrain);
       }
     };
@@ -446,14 +457,21 @@ function spoolRequestStream(req, maxBodyBytes) {
       if (settled) return;
       settled = true;
       cleanup();
-      try { ws.destroy(); } catch { /* ignore */ }
-      removeFile();
+      ws.destroy();
+      if (ws.closed) removeFile();
+      else ws.once('close', removeFile);
       reject(err);
     };
+    // Kept attached after settle so a late stream error can never become an
+    // unhandled 'error' event; fail() is a no-op once settled.
     const onWsError = () => fail(new RailClearingError('CLEARING_DENIED', 'request body spool failed', 400));
-    const onFinish = () => {
-      wsFinished = true;
+    const onFinish = () => { wsFinished = true; };
+    const onClose = () => {
       if (settled) return;
+      if (!wsFinished) {
+        fail(new RailClearingError('CLEARING_DENIED', 'request body spool failed', 400));
+        return;
+      }
       settled = true;
       cleanup();
       resolve({ path: filePath, dir, digest: hash.digest(), length: BigInt(total) });
@@ -489,6 +507,7 @@ function spoolRequestStream(req, maxBodyBytes) {
       fail(err);
     };
     ws.on('finish', onFinish);
+    ws.on('close', onClose);
     ws.on('error', onWsError);
     req.on('data', onData);
     req.on('end', onEnd);
@@ -523,7 +542,12 @@ export function createClearingMiddleware(options = {}) {
         }
         streamed = await spoolRequestStream(req, maxBodyBytes);
         req.railBodyFile = streamed.path;
-        const cleanup = () => { try { fs.rmSync(streamed.dir, { recursive: true, force: true }); } catch { /* best effort */ } };
+        let cleaned = false;
+        const cleanup = () => {
+          if (cleaned) return;
+          cleaned = true;
+          try { fs.rmSync(streamed.dir, { recursive: true, force: true }); } catch { /* best effort */ }
+        };
         if (res && typeof res.once === 'function') {
           res.once('finish', cleanup);
           res.once('close', cleanup);

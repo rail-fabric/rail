@@ -69,6 +69,18 @@ the gate work.
 - Rust live HTTPS receipt-pointer fetch remains `BLOCKED` (zero-dependency
   no-TLS design; caller-supplied resolved receipt is verified).
 
+### Node.js clearing spool temp-dir cleanup race (`SPEC-037`, `GATE-0043`)
+
+- Fixed the flaky `ENOENT: open '/tmp/rail-clearing-.../body.bin'` failure in
+  `packages/npm/sdk` clearing middleware: `spoolRequestStream` now opens the
+  spool file synchronously and passes the descriptor to
+  `fs.createWriteStream`, removes the temp directory only after the stream
+  emits `close`, retains an `error` listener after settlement, and resolves
+  success only after `finish` + `close`.
+- Response cleanup is idempotent and bound to both `finish` and `close`;
+  added a 64-request concurrent oversize regression test and verified the SDK
+  suite 25 consecutive times under CPU load with zero `ENOENT` flakes.
+
 ### Circuit reset window baseline and daemon/file sync (`SPEC-036`, `GATE-0042`)
 
 - `VelocityCircuit` reset now advances a reset epoch, clears every sliding-window
