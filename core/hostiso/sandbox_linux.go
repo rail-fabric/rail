@@ -47,6 +47,23 @@ func readSysctlFlag(path string) string {
 	return ""
 }
 
+// NewSandboxSysProcAttr returns the exact SysProcAttr configuration used by
+// both the sandbox preflight probe and `rail exec --sandbox` launch. Sharing
+// one builder guarantees the probe and launch never diverge on clone flags,
+// UID/GID mappings, or setgroups handling.
+func NewSandboxSysProcAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{
+		Cloneflags: syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWNET,
+		UidMappings: []syscall.SysProcIDMap{{
+			ContainerID: 0, HostID: os.Getuid(), Size: 1,
+		}},
+		GidMappings: []syscall.SysProcIDMap{{
+			ContainerID: 0, HostID: os.Getgid(), Size: 1,
+		}},
+		GidMappingsEnableSetgroups: false,
+	}
+}
+
 func sandboxProbeEnv(base []string) []string {
 	out := make([]string, 0, len(base)+1)
 	for _, kv := range base {
@@ -72,16 +89,7 @@ func probeCloneNamespaces(ctx context.Context) (string, bool) {
 	cmd := exec.CommandContext(contextOrBackground(ctx), exe, SandboxProbeArg)
 	cmd.Env = sandboxProbeEnv(os.Environ())
 	cmd.Stderr = &stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags: syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWNET,
-		UidMappings: []syscall.SysProcIDMap{{
-			ContainerID: 0, HostID: os.Getuid(), Size: 1,
-		}},
-		GidMappings: []syscall.SysProcIDMap{{
-			ContainerID: 0, HostID: os.Getgid(), Size: 1,
-		}},
-		GidMappingsEnableSetgroups: false,
-	}
+	cmd.SysProcAttr = NewSandboxSysProcAttr()
 	runErr := cmd.Run()
 	if runErr == nil {
 		return "", false

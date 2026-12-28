@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"rail/core"
@@ -566,13 +565,21 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 	if beforeRun != nil {
 		beforeRun(sockPath)
 	}
-	err := cmd.Run()
+	var err error
+	if sandbox {
+		// Distinguish launch (cmd.Start) failures from child exit failures so a
+		// real launch-time EPERM is reported with the exact wrapped Go error
+		// instead of being mislabeled as a preflight probe failure.
+		if startErr := cmd.Start(); startErr != nil {
+			fmt.Fprintln(os.Stderr, sanitizeTerminal(sandboxLaunchError(startErr).Error()))
+			return exitUnsupported
+		}
+		err = cmd.Wait()
+	} else {
+		err = cmd.Run()
+	}
 	if err == nil {
 		return exitOK
-	}
-	if sandbox && (errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES)) {
-		fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": linux sandbox namespace probe failed (EPERM: unprivileged user namespaces restricted by kernel/AppArmor)")
-		return exitUnsupported
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
@@ -588,6 +595,13 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 	}
 	fmt.Fprintln(os.Stderr, "EXEC_FAILED")
 	return exitUsage
+}
+
+// sandboxLaunchError wraps a cmd.Start failure with the stable
+// UNSUPPORTED_SUBSTRATE code while preserving the exact Go error chain
+// (for example fork/exec ...: operation not permitted).
+func sandboxLaunchError(err error) error {
+	return fmt.Errorf("%s: sandbox launch failed: %w", core.ErrUnsupportedSubstrate, err)
 }
 
 func deriveSecretID() [16]byte {

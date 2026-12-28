@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -78,5 +79,24 @@ func TestExecSandboxForceEPERMFailsClosed(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("child executed despite forced EPERM sandbox failure")
+	}
+}
+
+// TestSandboxLaunchErrorPreservesCause verifies launch-time cmd.Start errors
+// are wrapped with UNSUPPORTED_SUBSTRATE while keeping the exact underlying
+// Go error chain, never relabeled as a probe failure.
+func TestSandboxLaunchErrorPreservesCause(t *testing.T) {
+	cause := errors.New("fork/exec /tmp/rail: operation not permitted")
+	err := sandboxLaunchError(cause)
+	if !errors.Is(err, cause) {
+		t.Fatalf("wrapped error lost cause: %v", err)
+	}
+	got := err.Error()
+	want := "UNSUPPORTED_SUBSTRATE: sandbox launch failed: fork/exec /tmp/rail: operation not permitted"
+	if got != want {
+		t.Fatalf("launch error=%q want %q", got, want)
+	}
+	if strings.Contains(got, "linux sandbox namespace probe failed") {
+		t.Fatalf("launch error mislabeled as probe failure: %q", got)
 	}
 }

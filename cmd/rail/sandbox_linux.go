@@ -36,16 +36,7 @@ func newSandboxedCommand(ctx context.Context, childArgs []string) (*exec.Cmd, *c
 	}
 	args := append([]string{"__sandbox-init", "--"}, childArgs...)
 	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags: syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWNET,
-		UidMappings: []syscall.SysProcIDMap{{
-			ContainerID: 0, HostID: os.Getuid(), Size: 1,
-		}},
-		GidMappings: []syscall.SysProcIDMap{{
-			ContainerID: 0, HostID: os.Getgid(), Size: 1,
-		}},
-		GidMappingsEnableSetgroups: false,
-	}
+	cmd.SysProcAttr = hostiso.NewSandboxSysProcAttr()
 	return cmd, nil
 }
 

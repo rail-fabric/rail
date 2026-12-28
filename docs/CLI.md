@@ -128,15 +128,22 @@ blocking `ptrace`, `process_vm_readv`, `process_vm_writev`, and non-`AF_UNIX`
 or raw sockets. On Linux the sandbox is probed before launch and satisfies
 `--require-i1` as kernel sandbox isolation; on Windows and macOS the command
 fails closed with `UNSUPPORTED_SUBSTRATE` (exit `3`) before writing a receipt.
-On Linux hosts that restrict unprivileged user namespaces (Ubuntu 24.04+
-defaults to `kernel.apparmor_restrict_unprivileged_userns=1`, so
+The preflight probe and the real launch share one `SysProcAttr` builder
+(`hostiso.NewSandboxSysProcAttr`), so both use the exact same
+`CLONE_NEWUSER|CLONE_NEWNS|CLONE_NEWPID|CLONE_NEWNET` flags and UID/GID
+mappings. On Linux hosts that restrict unprivileged user namespaces (Ubuntu
+24.04+ defaults to `kernel.apparmor_restrict_unprivileged_userns=1`, so
 `CLONE_NEWUSER` returns `EPERM`), the command never falls back to unsandboxed
-execution: it exits `3` with an actionable diagnostic such as
-`UNSUPPORTED_SUBSTRATE: linux sandbox namespace probe failed (EPERM:
-unprivileged user namespaces restricted by kernel/AppArmor)`. Enable
-unprivileged user namespaces (`sudo sysctl -w
-kernel.apparmor_restrict_unprivileged_userns=0` on the host/CI runner) to run
-the sandbox. The custodian IPC socket is bind-mounted at `/run/rail/<name>`.
+execution: preflight failures exit `3` with `UNSUPPORTED_SUBSTRATE: linux
+sandbox namespace probe failed (EPERM: unprivileged user namespaces restricted
+by kernel/AppArmor)`, while a launch-time `cmd.Start` failure exits `3` with
+the exact wrapped Go error (`UNSUPPORTED_SUBSTRATE: sandbox launch failed:
+fork/exec ...: operation not permitted`) and is never relabeled as a probe
+failure. Child setup failures exit `3` with `UNSUPPORTED_SUBSTRATE: linux
+sandbox setup failed` plus the exact failing operation. Enable unprivileged
+user namespaces (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`
+on the host/CI runner) to run the sandbox. The custodian IPC socket is
+bind-mounted at `/run/rail/<name>`.
 
 ### `rail doctor`
 

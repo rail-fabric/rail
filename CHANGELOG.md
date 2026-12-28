@@ -69,6 +69,17 @@ the gate work.
 - Rust live HTTPS receipt-pointer fetch remains `BLOCKED` (zero-dependency
   no-TLS design; caller-supplied resolved receipt is verified).
 
+### Sandbox launch diagnostics and shared SysProcAttr (`SPEC-033`, `GATE-0039`)
+
+- `hostiso.NewSandboxSysProcAttr` is now the single builder used by both the
+  preflight probe and `rail exec --sandbox` (`newSandboxedCommand`), pinning
+  identical clone flags, UID/GID mappings, and setgroups handling.
+- Launch-time `cmd.Start` failures for `--sandbox` are reported as
+  `UNSUPPORTED_SUBSTRATE: sandbox launch failed: <wrapped Go error>` (exit `3`)
+  instead of being mislabeled as a preflight probe failure; child setup
+  failures keep `UNSUPPORTED_SUBSTRATE: linux sandbox setup failed` plus the
+  exact failing operation.
+
 ### Sandbox probe clone parity and CI user-namespace enforcement (`SPEC-032`, `GATE-0038`)
 
 - `SandboxDiagnose` and `probeNamespace` now test the exact
