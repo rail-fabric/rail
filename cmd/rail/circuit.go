@@ -23,6 +23,20 @@ func circuitControlPath(baseDir string) string {
 	return filepath.Join(baseDir, ".rail", "circuit-control.json")
 }
 
+// circuitHasScope reports whether persisted circuit entries still reference
+// the requested lease scope ("all" matches any entry).
+func circuitHasScope(entries []core.CircuitStatusEntry, scope string) bool {
+	if scope == "all" {
+		return len(entries) > 0
+	}
+	for _, e := range entries {
+		if e.Scope == scope {
+			return true
+		}
+	}
+	return false
+}
+
 func runCircuit(args []string) int {
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "USAGE: circuit status|reset [flags]")
@@ -101,13 +115,39 @@ func runCircuitReset(args []string) int {
 	}
 	nonce := fmt.Sprintf("%d", time.Now().UnixNano())
 	raw, _ := json.Marshal(circuitControlRequest{Lease: scope, Nonce: nonce})
-	if err := writeFileAtomic(circuitControlPath(*workspace), raw, 0o600); err != nil {
+	controlPath := circuitControlPath(*workspace)
+	statePath := circuitStatePath(*workspace)
+	if err := writeFileAtomic(controlPath, raw, 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, "IO_ERROR: cannot write circuit control request")
 		return exitVerify
 	}
-	// Also apply offline to the persisted authority state when no serve worker
-	// consumes the control request (best-effort).
-	_, _ = core.ResetAuthorityStateCircuit(circuitStatePath(*workspace), scope)
+	// A live serve worker consumes the control file (removing it) and applies
+	// ResetCircuit in memory + persists the cleared state. Wait for that
+	// handshake before falling back to an offline state-file edit so the CLI
+	// and daemon writers never race and resurrect a stale trip entry.
+	consumed := false
+	deadline := time.Now().Add(250 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, serr := os.Stat(controlPath); os.IsNotExist(serr) {
+			consumed = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if consumed {
+		for time.Now().Before(deadline) {
+			entries, rerr := core.ReadAuthorityCircuitStatus(statePath)
+			if rerr == nil && !circuitHasScope(entries, scope) {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if entries, rerr := core.ReadAuthorityCircuitStatus(statePath); rerr != nil || circuitHasScope(entries, scope) {
+		// No live worker consumed the request (or its persist is delayed):
+		// clear the persisted trip entries for this scope offline.
+		_, _ = core.ResetAuthorityStateCircuit(statePath, scope)
+	}
 	if *jsonOut {
 		emitJSON(map[string]any{"reset_requested": true, "lease": scope})
 	} else {

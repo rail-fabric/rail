@@ -30,7 +30,8 @@ identifiers starting at `SPEC-021`:
 | `SPEC-033` | Shared sandbox `SysProcAttr` builder and true launch-time `EPERM` diagnostics (`GATE-0039`). |
 | `SPEC-034` | Sandbox launch ordering before custodian `PR_SET_DUMPABLE=0` hardening and readiness handshake (`GATE-0040`). |
 | `SPEC-035` | Rust formatting conformance across all crates (`GATE-0041`). |
-| `SPEC-036+` | Next free identifiers for the transport, custody, and scale tracks below; each MUST be frozen in a new gate before implementation. |
+| `SPEC-036` | Circuit reset window baseline, reset epoch, and daemon/file sync (`GATE-0042`). |
+| `SPEC-037+` | Next free identifiers for the transport, custody, and scale tracks below; each MUST be frozen in a new gate before implementation. |
 
 ## 0A. Phase status (`GATE-0027`–`GATE-0034`)
 
@@ -49,6 +50,7 @@ identifiers starting at `SPEC-021`:
 - [x] `GATE-0039` — Shared sandbox `SysProcAttr` builder and true launch-time `EPERM` diagnostics (`SPEC-033`).
 - [x] `GATE-0040` — Sandbox launch ordering before custodian hardening and readiness handshake (`SPEC-034`).
 - [x] `GATE-0041` — Rust formatting conformance across all crates (`SPEC-035`).
+- [x] `GATE-0042` — Circuit reset window baseline, reset epoch, and daemon/file sync (`SPEC-036`).
 - [ ] `v0.2.0` release cut — requires explicit human approval, push/tag, hosted CI (including Linux sandbox probe), and registry publication; `main` stays at `89021f0` (`0.1.4`).
 
 ## 1. Autonomy Track (`SPEC-023+`)

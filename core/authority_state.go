@@ -510,7 +510,10 @@ func ResetAuthorityStateCircuit(path, scope string) (bool, *Error) {
 	kept := make([]CircuitStatusEntry, 0, len(st.Circuits))
 	changed := false
 	for _, c := range st.Circuits {
-		if scope == "" || scope == "all" || c.Scope == scope {
+		// Remove entries attributed to the requested scope plus unscoped
+		// legacy resource-slot entries (the in-memory ResetScope clears every
+		// slot bucket for the reset as well).
+		if scope == "" || scope == "all" || c.Scope == scope || (c.Scope == "" && c.ResourceID != 0) {
 			changed = true
 			continue
 		}

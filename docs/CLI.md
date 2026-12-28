@@ -333,7 +333,13 @@ worker commits the escrow, writes a signed clearing receipt under
 the hot-path evaluator uses fixed-size ring buckets with zero heap allocations
 and trips to `VELOCITY_TRIPPED`, blocking later mutations, freezing pending
 tickets for the scope, and emitting a signed denial receipt. `rail circuit
-status` reads persisted trips; `rail circuit reset --lease <id>` clears them.
+status` reads persisted trips; `rail circuit reset --lease <id>` (or `all`)
+waits for a live serve worker to consume the control request and persist the
+reset (or falls back to an offline state edit when no worker is running),
+advances the circuit reset epoch, zeroes all sliding-window buckets for the
+scope, and clears both scope and rule-slot trip entries so status is
+immediately clean within the same `window_ms`; a new burst after reset still
+trips `VELOCITY_TRIPPED` deterministically.
 
 **Crash recovery, egress guard, and audit (SPEC-027).** `rail recover
 --workspace D [--dry-run] [--repair-tail] [--json]` validates `.rail/cli.wal`,

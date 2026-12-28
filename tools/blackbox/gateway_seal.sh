@@ -381,7 +381,18 @@ fi
 
 # 6. Start a second Ed25519-only serve workspace sharing the same log key but
 #    without ML-DSA-65, to obtain a classical-only receipt for downgrade tests.
-cp -R "$WORK/ws" "$WORK/ws-ed"
+# Snapshot only the immutable workspace config and key files for the second
+# Ed25519-only workspace: copying .rail wholesale races with the live serve
+# worker's WAL/state/lock writes on fast or Windows filesystems.
+rm -rf "$WORK/ws-ed"
+mkdir -p "$WORK/ws-ed/.rail/receipts" "$WORK/ws-ed/.rail/pending"
+for f in rail.toml rail.workspace.json rail.secret upstream.crt; do
+  if [ -e "$WORK/ws/$f" ]; then cp "$WORK/ws/$f" "$WORK/ws-ed/$f"; fi
+done
+for f in "$WORK/ws/.rail/"*.key "$WORK/ws/.rail/"*.pub; do
+  [ -e "$f" ] || continue
+  cp "$f" "$WORK/ws-ed/.rail/$(basename "$f")"
+done
 rm -f "$WORK/ws-ed/.rail/mldsa.key" "$WORK/ws-ed/.rail/mldsa.pub"
 node - "$WORK/ws-ed/rail.workspace.json" "$ED_UPSTREAM_PORT" <<'NODE'
 const fs = require('node:fs');

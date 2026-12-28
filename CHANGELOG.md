@@ -69,6 +69,20 @@ the gate work.
 - Rust live HTTPS receipt-pointer fetch remains `BLOCKED` (zero-dependency
   no-TLS design; caller-supplied resolved receipt is verified).
 
+### Circuit reset window baseline and daemon/file sync (`SPEC-036`, `GATE-0042`)
+
+- `VelocityCircuit` reset now advances a reset epoch, clears every sliding-window
+  bucket and scope/slot trip, and attributes tripped rule slots to their lease
+  scope so persisted status and `rail circuit reset --lease` remove both scope
+  and rule-slot entries immediately.
+- `rail circuit reset` waits for a live serve worker to consume the control
+  request and persist the cleared state before falling back to an offline state
+  edit, eliminating the fast-CPU Linux race where a stale CLI read-modify-write
+  could resurrect a trip entry.
+- Added `TestCircuitResetClearsWindowImmediatelyWithinSameWindowMs` covering
+  0 ms reset, immediate status/state cleanup, single post-reset call allow, and
+  deterministic re-trip on a new burst.
+
 ### Rust formatting conformance (`SPEC-035`, `GATE-0041`)
 
 - Applied `cargo fmt --all` across `rail-wire`, `rail-verify`, and `rail-sdk`

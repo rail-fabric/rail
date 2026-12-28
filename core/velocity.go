@@ -6,6 +6,7 @@ package core
 import (
 	"encoding/hex"
 	"sync"
+	"sync/atomic"
 )
 
 // SPEC-025 sliding-window velocity circuit breaker.
@@ -33,7 +34,14 @@ type velocitySlot struct {
 	maxSpend   uint64
 	tripped    bool
 	trippedAt  uint64
-	ring       [VelocityRingBuckets]velocityBucket
+	// scope records the lease/workload scope that tripped this slot so
+	// persisted status and `rail circuit reset --lease` can attribute it.
+	scope    [16]byte
+	hasScope bool
+	// epoch mirrors VelocityCircuit.resetEpoch so a reset discards any
+	// pre-reset sliding-window buckets even if Evaluate raced with Reset.
+	epoch uint64
+	ring  [VelocityRingBuckets]velocityBucket
 }
 
 type scopeCircuit struct {
@@ -47,9 +55,10 @@ type scopeCircuit struct {
 // VelocityCircuit is a deterministic sliding-window rate/spend circuit
 // breaker. It is safe for concurrent use.
 type VelocityCircuit struct {
-	slots  [VelocityMaxSlots]velocitySlot
-	mu     sync.Mutex
-	scopes [VelocityMaxScopes]scopeCircuit
+	slots      [VelocityMaxSlots]velocitySlot
+	mu         sync.Mutex
+	scopes     [VelocityMaxScopes]scopeCircuit
+	resetEpoch atomic.Uint64
 }
 
 // CircuitStatusEntry is the JSON-friendly status of one tripped scope or rule.
@@ -135,6 +144,19 @@ func (c *VelocityCircuit) Evaluate(scope [16]byte, resourceID uint64, nowMs uint
 			continue
 		}
 		slot.mu.Lock()
+		epoch := c.resetEpoch.Load()
+		if slot.epoch != epoch {
+			// A reset advanced the epoch while this Evaluate was racing; drop
+			// pre-reset buckets before recording the new call.
+			slot.epoch = epoch
+			slot.tripped = false
+			slot.trippedAt = 0
+			slot.hasScope = false
+			slot.scope = [16]byte{}
+			for b := 0; b < VelocityRingBuckets; b++ {
+				slot.ring[b] = velocityBucket{}
+			}
+		}
 		if slot.tripped {
 			slot.mu.Unlock()
 			return true
@@ -174,6 +196,8 @@ func (c *VelocityCircuit) Evaluate(scope [16]byte, resourceID uint64, nowMs uint
 		if tripped {
 			slot.tripped = true
 			slot.trippedAt = nowMs
+			slot.scope = scope
+			slot.hasScope = true
 		}
 		slot.mu.Unlock()
 		if tripped {
@@ -215,12 +239,16 @@ func (c *VelocityCircuit) TripScope(scope [16]byte, nowMs uint64) {
 	}
 }
 
-// ResetScope clears the trip state for a scope and re-arms the rule slots.
+// ResetScope clears the trip state for a scope, advances the reset epoch,
+// and zeroes every sliding-window bucket so calls/spend recorded before the
+// reset cannot trip a new burst and a single call immediately after reset
+// succeeds even within the same window_ms.
 func (c *VelocityCircuit) ResetScope(scope [16]byte) bool {
 	if c == nil {
 		return false
 	}
 	found := false
+	epoch := c.resetEpoch.Add(1)
 	c.mu.Lock()
 	for i := 0; i < VelocityMaxScopes; i++ {
 		sc := &c.scopes[i]
@@ -232,25 +260,33 @@ func (c *VelocityCircuit) ResetScope(scope [16]byte) bool {
 	c.mu.Unlock()
 	for s := 0; s < VelocityMaxSlots; s++ {
 		slot := &c.slots[s]
+		if !slot.used {
+			continue
+		}
 		slot.mu.Lock()
-		if slot.tripped {
-			slot.tripped = false
-			slot.trippedAt = 0
-			for b := 0; b < VelocityRingBuckets; b++ {
-				slot.ring[b] = velocityBucket{}
-			}
+		if slot.tripped || slot.hasScope || slot.ringNonEmpty() {
 			found = true
 		}
+		slot.tripped = false
+		slot.trippedAt = 0
+		slot.hasScope = false
+		slot.scope = [16]byte{}
+		for b := 0; b < VelocityRingBuckets; b++ {
+			slot.ring[b] = velocityBucket{}
+		}
+		slot.epoch = epoch
 		slot.mu.Unlock()
 	}
 	return found
 }
 
-// ResetAll clears every scope and rule trip.
+// ResetAll clears every scope and rule trip, advances the reset epoch, and
+// zeroes every sliding-window bucket.
 func (c *VelocityCircuit) ResetAll() {
 	if c == nil {
 		return
 	}
+	epoch := c.resetEpoch.Add(1)
 	c.mu.Lock()
 	for i := 0; i < VelocityMaxScopes; i++ {
 		c.scopes[i] = scopeCircuit{}
@@ -261,11 +297,23 @@ func (c *VelocityCircuit) ResetAll() {
 		slot.mu.Lock()
 		slot.tripped = false
 		slot.trippedAt = 0
+		slot.hasScope = false
+		slot.scope = [16]byte{}
 		for b := 0; b < VelocityRingBuckets; b++ {
 			slot.ring[b] = velocityBucket{}
 		}
+		slot.epoch = epoch
 		slot.mu.Unlock()
 	}
+}
+
+func (s *velocitySlot) ringNonEmpty() bool {
+	for b := 0; b < VelocityRingBuckets; b++ {
+		if s.ring[b].calls != 0 || s.ring[b].spend != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // RestoreStatus re-installs persisted trip entries (used at startup).
@@ -277,14 +325,15 @@ func (c *VelocityCircuit) RestoreStatus(entries []CircuitStatusEntry) {
 		if e.Status != "TRIPPED" {
 			continue
 		}
+		var scope [16]byte
+		hasScope := false
 		if e.Scope != "" {
 			raw, err := hex.DecodeString(e.Scope)
 			if err == nil && len(raw) == 16 {
-				var scope [16]byte
 				copy(scope[:], raw)
+				hasScope = true
 				c.TripScope(scope, e.TrippedAtMs)
 			}
-			continue
 		}
 		if e.ResourceID != 0 {
 			for s := 0; s < VelocityMaxSlots; s++ {
@@ -293,6 +342,10 @@ func (c *VelocityCircuit) RestoreStatus(entries []CircuitStatusEntry) {
 					slot.mu.Lock()
 					slot.tripped = true
 					slot.trippedAt = e.TrippedAtMs
+					if hasScope {
+						slot.scope = scope
+						slot.hasScope = true
+					}
 					slot.mu.Unlock()
 				}
 			}
@@ -326,10 +379,14 @@ func (c *VelocityCircuit) Status() []CircuitStatusEntry {
 				calls += slot.ring[b].calls
 				spend += slot.ring[b].spend
 			}
-			out = append(out, CircuitStatusEntry{
+			entry := CircuitStatusEntry{
 				ResourceID: slot.resourceID, Status: "TRIPPED", Reason: "VELOCITY_TRIPPED",
 				Calls: calls, SpendMicros: spend, TrippedAtMs: slot.trippedAt,
-			})
+			}
+			if slot.hasScope {
+				entry.Scope = hex.EncodeToString(slot.scope[:])
+			}
+			out = append(out, entry)
 		}
 		slot.mu.Unlock()
 	}
