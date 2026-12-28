@@ -65,7 +65,9 @@ rail selftest [--substrate unix|vsock|namespace|ebpf] [--require-i1] [--external
   compiled RAILPOL2 binaries. `policy test` exits `0` only when all cases
   match; `policy diff` exits `2` when any case changes.
 - `rail doctor --workspace D --json` is read-only and redacts secrets; checks
-  substrate, memory lock, boot/wall clock, keys, policy, and pending escrow.
+  substrate, Linux `user_namespaces` availability for `--sandbox` (`PASS` or
+  actionable `WARN` with the EPERM/AppArmor detail), memory lock, boot/wall
+  clock, keys, policy, and pending escrow.
 - `rail recover --workspace D [--dry-run] [--repair-tail] [--json]` inspects
   `.rail/cli.wal`, `.rail/receipts/serve.wal`, escrow tickets, and delegation
   state. Torn tails/checksum corruption exit `1` with structured diagnostics;
@@ -85,9 +87,14 @@ rail selftest [--substrate unix|vsock|namespace|ebpf] [--require-i1] [--external
   releases a pending CLI escrow exactly once.
 - `rail exec --sandbox` runs the child in a Linux user/mount/PID/net namespace
   plus seccomp filter. On non-Linux hosts it fails closed with exit `3`
-  (`UNSUPPORTED_SUBSTRATE`). `--require-i1` refuses unverified isolation with
-  exit `3`; `--external-isolation` is only a declaration and must not be used
-  as proof of isolation.
+  (`UNSUPPORTED_SUBSTRATE`). On Linux hosts that deny unprivileged user
+  namespaces (`CLONE_NEWUSER` `EPERM`, e.g. Ubuntu 24.04+
+  `kernel.apparmor_restrict_unprivileged_userns=1`) it fails closed with exit
+  `3` and an actionable diagnostic (`linux sandbox namespace probe failed
+  (EPERM: unprivileged user namespaces restricted by kernel/AppArmor)`); it
+  never falls back to unsandboxed execution. `--require-i1` refuses unverified
+  isolation with exit `3`; `--external-isolation` is only a declaration and
+  must not be used as proof of isolation.
 
 ### Autonomy controls
 

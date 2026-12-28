@@ -11,6 +11,16 @@ import (
 	"rail/core"
 )
 
+// SandboxDiagnose reports that the Linux kernel sandbox is unavailable on
+// non-Linux targets. Callers must fail closed.
+func SandboxDiagnose(context.Context) SandboxDiagnostic {
+	return SandboxDiagnostic{
+		Status: "unsupported",
+		Code:   core.ErrUnsupportedSubstrate,
+		Detail: "linux sandbox requires linux",
+	}
+}
+
 // SandboxSupported reports that the Linux kernel sandbox is unavailable on
 // non-Linux targets. Callers must fail closed.
 func SandboxSupported(context.Context) *core.Error {
@@ -19,5 +29,5 @@ func SandboxSupported(context.Context) *core.Error {
 
 // SandboxEvidence never claims kernel sandbox isolation on non-Linux targets.
 func SandboxEvidence(context.Context) (bool, string) {
-	return false, "linux sandbox requires linux"
+	return false, core.ErrUnsupportedSubstrate + ": linux sandbox requires linux"
 }

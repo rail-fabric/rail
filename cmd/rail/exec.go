@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"rail/core"
@@ -568,6 +569,10 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 	err := cmd.Run()
 	if err == nil {
 		return exitOK
+	}
+	if sandbox && (errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES)) {
+		fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": linux sandbox namespace probe failed (EPERM: unprivileged user namespaces restricted by kernel/AppArmor)")
+		return exitUnsupported
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {

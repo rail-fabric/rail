@@ -6,6 +6,7 @@
 package hostiso
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"os"
@@ -78,9 +79,13 @@ func probeNamespace(ctx context.Context) *core.Error {
 	if err != nil {
 		return errCode(core.ErrUnsupportedSubstrate, "unshare utility absent")
 	}
+	var stderr bytes.Buffer
 	cmd := exec.CommandContext(contextOrBackground(ctx), path, "--user", "--net", "true")
+	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return errCode(core.ErrUnsupportedSubstrate, "namespace unshare probe failed")
+		apparmor := readSysctlFlag(apparmorUsernsRestrictPath) == "1"
+		detail, _ := classifyUnshareFailure("namespace unshare probe failed", stderr.String(), err, apparmor)
+		return errCode(core.ErrUnsupportedSubstrate, detail)
 	}
 	return nil
 }

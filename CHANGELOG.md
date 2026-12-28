@@ -69,6 +69,20 @@ the gate work.
 - Rust live HTTPS receipt-pointer fetch remains `BLOCKED` (zero-dependency
   no-TLS design; caller-supplied resolved receipt is verified).
 
+### Linux sandbox diagnostics and CI user namespaces (`SPEC-031`, `GATE-0037`)
+
+- `rail exec --sandbox` / `--require-i1` keep failing closed with exit `3`
+  (`UNSUPPORTED_SUBSTRATE`) when `CLONE_NEWUSER` returns `EPERM`, now with the
+  actionable cause (`EPERM: unprivileged user namespaces restricted by
+  kernel/AppArmor`).
+- `rail doctor` adds a Linux `user_namespaces` check (`PASS` when permitted,
+  actionable `WARN` when restricted).
+- CI enables unprivileged user namespaces on the ephemeral `ubuntu-24.04`
+  runner before the blackbox replay; `gateway_seal.sh` verifies full child
+  isolation when available plus fail-closed exit `3` for blocked/simulated
+  namespaces, and on locked-down hosts verifies fail-closed and cleanly `SKIP`s
+  the child-execution assertion.
+
 ### Pre-push cleanup (`SPEC-030`, `GATE-0036`)
 
 - Active branch renamed to `release/v0.2.0`; `SECURITY.md` 0.2.x support row

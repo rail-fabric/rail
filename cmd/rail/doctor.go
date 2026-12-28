@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"rail/core"
+	"rail/core/hostiso"
 	"rail/core/localipc"
 )
 
@@ -107,6 +109,16 @@ func buildDoctorReport(workspace string) doctorReport {
 		peerAction = "run the custodian on Linux for SO_PEERCRED enforcement, or use a verifiable external isolation substrate"
 	}
 	add(doctorCheck{Name: "substrate", Status: peerStatus, Detail: runtime.GOOS + "/" + runtime.GOARCH + "; " + peerDetail, Action: peerAction})
+
+	// 1b. Linux user-namespace availability for rail exec --sandbox.
+	if runtime.GOOS == "linux" {
+		nsDiag := hostiso.SandboxDiagnose(context.Background())
+		if nsDiag.Supported {
+			add(doctorCheck{Name: "user_namespaces", Status: doctorPass, Detail: nsDiag.Detail})
+		} else {
+			add(doctorCheck{Name: "user_namespaces", Status: doctorWarn, Detail: nsDiag.Detail, Action: nsDiag.Action})
+		}
+	}
 
 	// 2. Memory locking.
 	selftest := core.RunSubstrateSelfTest(core.SelfTestConfig{})

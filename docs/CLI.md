@@ -128,7 +128,15 @@ blocking `ptrace`, `process_vm_readv`, `process_vm_writev`, and non-`AF_UNIX`
 or raw sockets. On Linux the sandbox is probed before launch and satisfies
 `--require-i1` as kernel sandbox isolation; on Windows and macOS the command
 fails closed with `UNSUPPORTED_SUBSTRATE` (exit `3`) before writing a receipt.
-The custodian IPC socket is bind-mounted at `/run/rail/<name>`.
+On Linux hosts that restrict unprivileged user namespaces (Ubuntu 24.04+
+defaults to `kernel.apparmor_restrict_unprivileged_userns=1`, so
+`CLONE_NEWUSER` returns `EPERM`), the command never falls back to unsandboxed
+execution: it exits `3` with an actionable diagnostic such as
+`UNSUPPORTED_SUBSTRATE: linux sandbox namespace probe failed (EPERM:
+unprivileged user namespaces restricted by kernel/AppArmor)`. Enable
+unprivileged user namespaces (`sudo sysctl -w
+kernel.apparmor_restrict_unprivileged_userns=0` on the host/CI runner) to run
+the sandbox. The custodian IPC socket is bind-mounted at `/run/rail/<name>`.
 
 ### `rail doctor`
 
@@ -139,6 +147,10 @@ material from its output. It checks:
 
 - OS substrate, architecture, and whether `SO_PEERCRED` peer-UID enforcement is
   available on this target;
+- Linux user-namespace availability for `rail exec --sandbox`
+  (`user_namespaces`: `PASS` when `CLONE_NEWUSER` is permitted; `WARN` with
+  the exact `EPERM` / AppArmor restriction detail and sysctl next action when
+  restricted; the check is only emitted on Linux);
 - memory locking support (`mlock`/`VirtualLock`) and the locked-secret
   self-test;
 - monotonic vs. wall clock sanity (no backwards jump, boot clock advancing);

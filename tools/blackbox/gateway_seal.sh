@@ -526,21 +526,75 @@ else
   FAILED=1
 fi
 
-# 11. Linux namespace + seccomp I1 sandbox probe (Linux CI only).
+# 11. Linux namespace + seccomp I1 sandbox probe (Linux only).
+# Ubuntu 24.04+ restricts unprivileged user namespaces by default
+# (kernel.apparmor_restrict_unprivileged_userns=1), so CLONE_NEWUSER returns
+# EPERM unless the host/CI runner enables unprivileged user namespaces. The
+# probe asks `rail doctor --json` for real availability first:
+#   - available: assert the full child isolation probe AND assert fail-closed
+#     exit 3 (UNSUPPORTED_SUBSTRATE) when unshare is unavailable/EPERM;
+#   - restricted/EPERM: verify real fail-closed exit 3 with actionable
+#     diagnostic and SKIP the child-execution assertion (never falsify PASS);
+#   - non-Linux: SKIP.
 if [ "$(uname -s)" = "Linux" ]; then
   "$RAIL" init --dir "$WORK/ws-sandbox" --json >/dev/null
   printf 'rail-sandbox-secret-sentinel-0123456789\n' > "$WORK/ws-sandbox/rail.secret"
   chmod 600 "$WORK/ws-sandbox/rail.secret"
+  SANDBOX_CHILD_MARKER="$WORK/sandbox-child.marker"
+  SANDBOX_CHILD_SCRIPT='set -eu; test ! -e /workspace/rail.secret; test ! -e /workspace/.rail; test ! -e rail.secret; test ! -e .rail; if grep -aq rail-sandbox-secret-sentinel /proc/*/environ 2>/dev/null; then exit 9; fi; grep -q "^Seccomp:[[:space:]]*2" /proc/self/status; echo SANDBOX_CHILD_OK'
+
+  "$RAIL" doctor --workspace "$WORK/ws-sandbox" --json >"$WORK/sandbox-doctor.json" 2>"$WORK/sandbox-doctor.err" || true
+  NS_STATUS="$(node -e 'const fs=require("fs");try{const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const c=(d.checks||[]).find((x)=>x.name==="user_namespaces");process.stdout.write(c?c.status:"MISSING");}catch(e){process.stdout.write("MISSING");}' "$WORK/sandbox-doctor.json")"
+  NS_DETAIL="$(node -e 'const fs=require("fs");try{const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const c=(d.checks||[]).find((x)=>x.name==="user_namespaces");process.stdout.write(c?c.detail:"missing");}catch(e){process.stdout.write("missing");}' "$WORK/sandbox-doctor.json")"
+  echo "PROBE linux_user_namespaces status=$NS_STATUS detail=$(printf '%s' "$NS_DETAIL" | tr '\n' ' ' | cut -c1-200)"
+
+  # Simulated blocked userns: a failing unshare shim earlier in PATH exercises
+  # the real probe failure path and must fail closed with exit 3.
+  mkdir -p "$WORK/no-userns-bin"
+  printf '#!/bin/sh\necho "unshare: unshare failed: Operation not permitted" >&2\nexit 1\n' > "$WORK/no-userns-bin/unshare"
+  chmod +x "$WORK/no-userns-bin/unshare"
+  rm -f "$SANDBOX_CHILD_MARKER"
   set +e
-  SANDBOX_OUT="$("$RAIL" exec --config "$WORK/ws-sandbox/rail.workspace.json" --sandbox --require-i1 -- /bin/sh -c 'set -eu; test ! -e /workspace/rail.secret; test ! -e /workspace/.rail; test ! -e rail.secret; test ! -e .rail; if grep -aq rail-sandbox-secret-sentinel /proc/*/environ 2>/dev/null; then exit 9; fi; grep -q "^Seccomp:[[:space:]]*2" /proc/self/status; echo SANDBOX_CHILD_OK' 2>"$WORK/sandbox.err")"
-  SANDBOX_CODE=$?
+  PATH="$WORK/no-userns-bin:$PATH" "$RAIL" exec --config "$WORK/ws-sandbox/rail.workspace.json" --sandbox --require-i1 -- /bin/sh -c "echo ran > '$SANDBOX_CHILD_MARKER'" >"$WORK/sandbox-sim.out" 2>"$WORK/sandbox-sim.err"
+  SIM_CODE=$?
   set -e
-  if [ "$SANDBOX_CODE" = "0" ] && [ "$SANDBOX_OUT" = "SANDBOX_CHILD_OK" ]; then
-    echo "PROBE linux_sandbox_isolation PASS expected=0/SANDBOX_CHILD_OK actual=$SANDBOX_CODE/$SANDBOX_OUT"
+  SIM_ERR="$(tr '\n' ' ' < "$WORK/sandbox-sim.err" | cut -c1-240)"
+  if [ "$SIM_CODE" = "3" ] && grep -q "UNSUPPORTED_SUBSTRATE" "$WORK/sandbox-sim.err" && grep -q "EPERM: unprivileged user namespaces restricted by kernel/AppArmor" "$WORK/sandbox-sim.err" && [ ! -e "$SANDBOX_CHILD_MARKER" ]; then
+    echo "PROBE linux_sandbox_fail_closed PASS expected=3/UNSUPPORTED_SUBSTRATE actual=$SIM_CODE/$SIM_ERR"
   else
-    echo "PROBE linux_sandbox_isolation FAIL expected=0/SANDBOX_CHILD_OK actual=$SANDBOX_CODE/$SANDBOX_OUT"
-    cat "$WORK/sandbox.err" >&2 || true
+    echo "PROBE linux_sandbox_fail_closed FAIL expected=3/UNSUPPORTED_SUBSTRATE actual=$SIM_CODE/$SIM_ERR"
     FAILED=1
+  fi
+
+  if [ "$NS_STATUS" = "PASS" ]; then
+    rm -f "$SANDBOX_CHILD_MARKER"
+    set +e
+    SANDBOX_OUT="$("$RAIL" exec --config "$WORK/ws-sandbox/rail.workspace.json" --sandbox --require-i1 -- /bin/sh -c "$SANDBOX_CHILD_SCRIPT" 2>"$WORK/sandbox.err")"
+    SANDBOX_CODE=$?
+    set -e
+    if [ "$SANDBOX_CODE" = "0" ] && [ "$SANDBOX_OUT" = "SANDBOX_CHILD_OK" ]; then
+      echo "PROBE linux_sandbox_isolation PASS expected=0/SANDBOX_CHILD_OK actual=$SANDBOX_CODE/$SANDBOX_OUT"
+    else
+      echo "PROBE linux_sandbox_isolation FAIL expected=0/SANDBOX_CHILD_OK actual=$SANDBOX_CODE/$SANDBOX_OUT"
+      cat "$WORK/sandbox.err" >&2 || true
+      FAILED=1
+    fi
+  else
+    # Locked-down host: verify the real probe fails closed and never runs the
+    # child, then SKIP the child-execution assertion with a clear diagnostic.
+    rm -f "$SANDBOX_CHILD_MARKER"
+    set +e
+    SANDBOX_OUT="$("$RAIL" exec --config "$WORK/ws-sandbox/rail.workspace.json" --sandbox --require-i1 -- /bin/sh -c "echo ran > '$SANDBOX_CHILD_MARKER'; echo SANDBOX_CHILD_OK" 2>"$WORK/sandbox.err")"
+    SANDBOX_CODE=$?
+    set -e
+    REAL_ERR="$(tr '\n' ' ' < "$WORK/sandbox.err" | cut -c1-240)"
+    if [ "$SANDBOX_CODE" = "3" ] && grep -q "UNSUPPORTED_SUBSTRATE" "$WORK/sandbox.err" && [ ! -e "$SANDBOX_CHILD_MARKER" ]; then
+      echo "PROBE linux_sandbox_fail_closed_real PASS expected=3/UNSUPPORTED_SUBSTRATE actual=$SANDBOX_CODE/$REAL_ERR"
+    else
+      echo "PROBE linux_sandbox_fail_closed_real FAIL expected=3/UNSUPPORTED_SUBSTRATE actual=$SANDBOX_CODE/$REAL_ERR"
+      FAILED=1
+    fi
+    echo "PROBE linux_sandbox_isolation SKIP locked-down host: user_namespaces=$NS_STATUS ($NS_DETAIL); child execution requires unprivileged user namespaces (enable kernel.apparmor_restrict_unprivileged_userns=0 on Ubuntu 24.04+)"
   fi
 else
   echo "PROBE linux_sandbox_isolation SKIP non-linux host"

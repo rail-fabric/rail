@@ -65,6 +65,26 @@ jobs:
           (cd cmd/rail && go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rail" .)
           "$RUNNER_TEMP/rail" selftest --json
           "$RUNNER_TEMP/rail" selftest --multi-node --json
+      - name: Enable unprivileged user namespaces (Linux CI)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          if command -v sysctl >/dev/null 2>&1; then
+            if sysctl kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+              if sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; then
+                echo "enabled unprivileged user namespaces: apparmor_restrict_unprivileged_userns=0"
+              else
+                echo "WARN: could not disable kernel.apparmor_restrict_unprivileged_userns; probe verifies fail-closed behavior"
+              fi
+            fi
+            if sysctl kernel.unprivileged_userns_clone >/dev/null 2>&1; then
+              if sudo -n sysctl -w kernel.unprivileged_userns_clone=1; then
+                echo "enabled unprivileged user namespaces: unprivileged_userns_clone=1"
+              else
+                echo "WARN: could not enable kernel.unprivileged_userns_clone; probe verifies fail-closed behavior"
+              fi
+            fi
+          fi
       - name: Black-box gateway seal replay
         run: |
           set -euo pipefail
