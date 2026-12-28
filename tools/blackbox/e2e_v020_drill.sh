@@ -278,7 +278,7 @@ start_serve() {
 # ---------------------------------------------------------------------------
 WS="$WORK/ws"
 VER="$("$RAIL" version)"
-[ "$VER" = "0.2.0" ] || fail "rail version=$VER want 0.2.0"
+[ "$VER" = "0.2.1" ] || fail "rail version=$VER want 0.2.1"
 "$RAIL" init --dir "$WS" --json > "$WORK/init.json"
 "$RAIL" doctor --workspace "$WS" --json > "$WORK/doctor.json"
 node - "$WORK/doctor.json" <<'NODE'
@@ -530,4 +530,4 @@ set -e
 [ "$TAMPER_CODE" -eq 2 ] || fail "tampered receipt exit=$TAMPER_CODE want 2"
 ok "11 recover_and_tamper"
 
-echo "E2E ENTERPRISE v0.2.0 DRILL PASS (11/11 stages)"
+echo "E2E ENTERPRISE v0.2.1 DRILL PASS (11/11 stages)"

@@ -3,6 +3,24 @@
 
 # Changelog
 
+## [0.2.1] — 2026-12-28 — GATE-0044
+
+`v0.2.1` patch release (`SPEC-038`) with atomic GitHub Immutable Release
+publishing and clean `0.2.1` version alignment. Includes the `GATE-0043`
+Node.js clearing spool temp-dir cleanup race fix.
+
+### Changed
+
+- `.github/workflows/release-publish.yml` now creates the GitHub Release in
+  `--draft` state, uploads all six OS/arch archives, `SHA256SUMS.txt`, and the
+  CycloneDX `bom.json` while the release is still a draft, and only after all
+  uploads and provenance attestations succeed publishes it with
+  `gh release edit "$GITHUB_REF_NAME" --draft=false` so assets are attached
+  before the release becomes immutable.
+- All version manifests, lockfiles, installer defaults, Helm/Kustomize
+  defaults, active docs, and workflow artifact names bumped from `0.2.0` to
+  `0.2.1`; `release-check workflows` enforces the draft-then-publish sequence.
+
 ## [0.2.0] — 2026-12-27 — GATE-0035
 
 `v0.2.0` final enterprise audit and release-readiness gate (`SPEC-029`,

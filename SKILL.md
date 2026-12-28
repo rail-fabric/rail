@@ -1,9 +1,9 @@
-# Rail Skill (`v0.2.0`)
+# Rail Skill (`v0.2.1`)
 
 Canonical agent/operator skill for the compiled `rail` CLI and `rail serve`
 gateway. Every command, flag, exit code, and fail-closed rule below matches
 `rail --help`, each subcommand `--help`, and [`docs/CLI.md`](docs/CLI.md) at
-`0.2.0` (`SPEC-029`).
+`0.2.1` (`SPEC-038`).
 
 ## Exit codes
 

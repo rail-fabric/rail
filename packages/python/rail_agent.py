@@ -29,7 +29,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, Iterator, Mapping, Optional
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 MCP_PROTOCOL_VERSION = "2026-07-28"
 MAX_RESPONSE_BYTES = 20 * 1024 * 1024
 

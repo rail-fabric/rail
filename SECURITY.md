@@ -4,7 +4,7 @@
 
 | Version | Status |
 |---------|--------|
-| `0.2.x` | **Supported** — active release line (v0.2.0 on release/v0.2.0, targeting main). |
+| `0.2.x` | **Supported** — active release line (v0.2.1 on release/v0.2.1, targeting main). |
 | `0.1.x` | **Unsupported** — upgrade to `0.2.x`; historical receipts remain verifiable under the frozen specs. |
 
 The frozen specifications under `specs/` define the security contracts
