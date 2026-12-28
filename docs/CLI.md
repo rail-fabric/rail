@@ -142,8 +142,13 @@ fork/exec ...: operation not permitted`) and is never relabeled as a probe
 failure. Child setup failures exit `3` with `UNSUPPORTED_SUBSTRATE: linux
 sandbox setup failed` plus the exact failing operation. Enable unprivileged
 user namespaces (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`
-on the host/CI runner) to run the sandbox. The custodian IPC socket is
-bind-mounted at `/run/rail/<name>`.
+on the host/CI runner) to run the sandbox. The sandbox child is started
+before the custodian hardens the parent process (`PR_SET_DUMPABLE=0`): a
+non-dumpable parent cannot write the child's `/proc/<pid>/setgroups` or
+`uid_map`/`gid_map` (Go reports `fork/exec ...: permission denied`), so the
+child starts first, blocks on a readiness pipe, and is released only after the
+isolation self-test and custodian IPC server are serving. The custodian IPC
+socket is bind-mounted at `/run/rail/<name>`.
 
 ### `rail doctor`
 

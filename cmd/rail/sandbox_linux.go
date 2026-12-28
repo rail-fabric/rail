@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -165,6 +166,21 @@ func runSandboxInit(args []string) int {
 		return exitUnsupported
 	}
 	childArgs := args[1:]
+	if fdStr := os.Getenv("RAIL_SANDBOX_READY_FD"); fdStr != "" {
+		fd, aerr := strconv.Atoi(fdStr)
+		if aerr != nil || fd < 3 {
+			fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": sandbox setup failed: invalid readiness fd")
+			return sandboxSetupExitCode
+		}
+		ready := os.NewFile(uintptr(fd), "rail-sandbox-ready")
+		var b [1]byte
+		n, rerr := ready.Read(b[:])
+		_ = ready.Close()
+		if rerr != nil || n != 1 {
+			fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": sandbox setup failed: parent readiness pipe closed")
+			return sandboxSetupExitCode
+		}
+	}
 	if err := setupSandboxAndExec(childArgs); err != nil {
 		fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": sandbox setup failed: "+sanitizeTerminal(err.Error()))
 		return sandboxSetupExitCode

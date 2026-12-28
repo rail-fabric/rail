@@ -69,6 +69,20 @@ the gate work.
 - Rust live HTTPS receipt-pointer fetch remains `BLOCKED` (zero-dependency
   no-TLS design; caller-supplied resolved receipt is verified).
 
+### Sandbox launch ordering vs. custodian hardening (`SPEC-034`, `GATE-0040`)
+
+- Fixed `fork/exec .../rail: permission denied` (`EACCES`) on Linux: the
+  custodian and isolation self-test harden the parent with
+  `PR_SET_DUMPABLE=0`, which makes the child's `/proc/<pid>/setgroups` and
+  `uid_map`/`gid_map` root-owned and unwritable by the unprivileged parent.
+  Sandbox launches now call `cmd.Start()` before the self-test/custodian and
+  hold the child on a readiness pipe (`RAIL_SANDBOX_READY_FD=3`) until the
+  custodian and IPC server are serving; non-sandbox launches keep the original
+  order.
+- Added `TestNewSandboxedCommandMatchesProbeCmdContract` (Linux) covering
+  `newSandboxedCommand` path/Dir/SysProcAttr and a real sandboxed `/bin/true`
+  start whenever `SandboxDiagnose` reports available.
+
 ### Sandbox launch diagnostics and shared SysProcAttr (`SPEC-033`, `GATE-0039`)
 
 - `hostiso.NewSandboxSysProcAttr` is now the single builder used by both the
