@@ -202,7 +202,10 @@ pub fn decode_clearing_statement(b: &[u8]) -> Result<ClearingStatement, SdkError
                 .text(64)
                 .map_err(|_| err("RECEIPT_MALFORMED", "clearing statement extension key"))?;
             if i > 0 && k <= prev_key {
-                return Err(err("RECEIPT_MALFORMED", "clearing statement extension order"));
+                return Err(err(
+                    "RECEIPT_MALFORMED",
+                    "clearing statement extension order",
+                ));
             }
             let v = d
                 .text(128)
@@ -212,20 +215,37 @@ pub fn decode_clearing_statement(b: &[u8]) -> Result<ClearingStatement, SdkError
                 "escrow_resolution" if v == "AUTO_RELEASED" || v == "VETOED" || v == "APPROVED" => {
                     ext_escrow_resolution = v
                 }
-                "parent_lease_id" if v.len() == 32 && v.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) => {
+                "parent_lease_id"
+                    if v.len() == 32
+                        && v.bytes()
+                            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) =>
+                {
                     ext_parent_lease_id = v
                 }
-                "lease_id" if v.len() == 32 && v.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) => {
+                "lease_id"
+                    if v.len() == 32
+                        && v.bytes()
+                            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) =>
+                {
                     ext_lease_id = v
                 }
-                "delegation_depth" if !v.is_empty() && v.len() <= 3 && v.bytes().all(|c| c.is_ascii_digit()) => {
-                    let parsed: u64 = v.parse().map_err(|_| err("RECEIPT_MALFORMED", "clearing delegation depth"))?;
+                "delegation_depth"
+                    if !v.is_empty() && v.len() <= 3 && v.bytes().all(|c| c.is_ascii_digit()) =>
+                {
+                    let parsed: u64 = v
+                        .parse()
+                        .map_err(|_| err("RECEIPT_MALFORMED", "clearing delegation depth"))?;
                     if parsed == 0 || parsed.to_string() != v {
                         return Err(err("RECEIPT_MALFORMED", "clearing delegation depth"));
                     }
                     ext_delegation_depth = parsed;
                 }
-                _ => return Err(err("RECEIPT_MALFORMED", "clearing statement extension field")),
+                _ => {
+                    return Err(err(
+                        "RECEIPT_MALFORMED",
+                        "clearing statement extension field",
+                    ));
+                }
             }
             prev_key = k;
         }

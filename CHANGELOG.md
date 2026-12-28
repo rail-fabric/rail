@@ -69,6 +69,12 @@ the gate work.
 - Rust live HTTPS receipt-pointer fetch remains `BLOCKED` (zero-dependency
   no-TLS design; caller-supplied resolved receipt is verified).
 
+### Rust formatting conformance (`SPEC-035`, `GATE-0041`)
+
+- Applied `cargo fmt --all` across `rail-wire`, `rail-verify`, and `rail-sdk`
+  (fixing `rail-verify/src/clearing.rs` and keeping vendored clearing copies
+  byte-identical) so `cargo fmt --all -- --check` passes in CI.
+
 ### Sandbox launch ordering vs. custodian hardening (`SPEC-034`, `GATE-0040`)
 
 - Fixed `fork/exec .../rail: permission denied` (`EACCES`) on Linux: the

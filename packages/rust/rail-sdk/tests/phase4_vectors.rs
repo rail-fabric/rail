@@ -75,7 +75,12 @@ fn arr<'a>(v: &'a JsonValue, key: &str) -> &'a [JsonValue] {
     }
 }
 
-fn check_guard(rule: &JsonValue, content_type: &str, body: &str, canaries: &[String]) -> Option<&'static str> {
+fn check_guard(
+    rule: &JsonValue,
+    content_type: &str,
+    body: &str,
+    canaries: &[String],
+) -> Option<&'static str> {
     if let Some(v) = get_opt(rule, "max_request_bytes") {
         let max = match v {
             JsonValue::UInt(x) => *x,
@@ -89,8 +94,16 @@ fn check_guard(rule: &JsonValue, content_type: &str, body: &str, canaries: &[Str
     if let Some(JsonValue::Str(list)) = get_opt(rule, "allowed_content_types")
         && !list.is_empty()
     {
-        let ct = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-        let allowed: Vec<String> = list.split(',').map(|x| x.trim().to_ascii_lowercase()).collect();
+        let ct = content_type
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let allowed: Vec<String> = list
+            .split(',')
+            .map(|x| x.trim().to_ascii_lowercase())
+            .collect();
         if ct.is_empty() || !allowed.contains(&ct) {
             return Some("allowed_content_types");
         }
@@ -135,7 +148,11 @@ fn phase4_egress_guard_and_scrub_golden_vectors() {
         let name = s(tc, "name");
         let rule = get(tc, "rule");
         let ct = get(tc, "content_type").clone();
-        let ct = if let JsonValue::Str(x) = ct { x } else { String::new() };
+        let ct = if let JsonValue::Str(x) = ct {
+            x
+        } else {
+            String::new()
+        };
         let body = s(tc, "body");
         let mut canaries = Vec::new();
         if let Some(JsonValue::Array(items)) = get_opt(tc, "canary_tokens") {
@@ -152,9 +169,7 @@ fn phase4_egress_guard_and_scrub_golden_vectors() {
             _ => panic!("blocked not bool"),
         };
         assert_eq!(got.is_some(), blocked, "{name}");
-        if blocked
-            && let Some(JsonValue::Str(detail)) = get_opt(expect, "detail")
-        {
+        if blocked && let Some(JsonValue::Str(detail)) = get_opt(expect, "detail") {
             assert_eq!(got.unwrap(), detail.as_str(), "{name}");
         }
     }

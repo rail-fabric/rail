@@ -51,11 +51,68 @@ fn phase3_webhook_golden_vectors() {
     let timestamp = s(w, "timestamp");
     let body = s(w, "body").as_bytes();
     assert!(verify_webhook_signature(&secret, None, timestamp, body, s(w, "header_v1")).is_ok());
-    assert!(verify_webhook_signature(&secret, Some(&pubkey), timestamp, body, s(w, "header_v1_ed25519")).is_ok());
-    assert!(verify_webhook_signature(&[], Some(&pubkey), timestamp, body, s(w, "header_v1_ed25519")).is_ok());
-    assert!(verify_webhook_signature(&secret, Some(&pubkey), timestamp, s(w, "tampered_body").as_bytes(), s(w, "header_v1_ed25519")).is_err());
-    assert!(verify_webhook_signature(&secret, Some(&pubkey), s(w, "tampered_timestamp"), body, s(w, "header_v1_ed25519")).is_err());
-    assert!(verify_webhook_signature(&secret, None, timestamp, body, s(w, "unknown_scheme_header")).is_err());
-    assert!(verify_webhook_signature(&secret, Some(&pubkey), timestamp, body, s(w, "header_v1")).is_err());
-    assert!(verify_webhook_signature(b"wrong-secret-0123456789abcdef", None, timestamp, body, s(w, "header_v1")).is_err());
+    assert!(
+        verify_webhook_signature(
+            &secret,
+            Some(&pubkey),
+            timestamp,
+            body,
+            s(w, "header_v1_ed25519")
+        )
+        .is_ok()
+    );
+    assert!(
+        verify_webhook_signature(
+            &[],
+            Some(&pubkey),
+            timestamp,
+            body,
+            s(w, "header_v1_ed25519")
+        )
+        .is_ok()
+    );
+    assert!(
+        verify_webhook_signature(
+            &secret,
+            Some(&pubkey),
+            timestamp,
+            s(w, "tampered_body").as_bytes(),
+            s(w, "header_v1_ed25519")
+        )
+        .is_err()
+    );
+    assert!(
+        verify_webhook_signature(
+            &secret,
+            Some(&pubkey),
+            s(w, "tampered_timestamp"),
+            body,
+            s(w, "header_v1_ed25519")
+        )
+        .is_err()
+    );
+    assert!(
+        verify_webhook_signature(
+            &secret,
+            None,
+            timestamp,
+            body,
+            s(w, "unknown_scheme_header")
+        )
+        .is_err()
+    );
+    assert!(
+        verify_webhook_signature(&secret, Some(&pubkey), timestamp, body, s(w, "header_v1"))
+            .is_err()
+    );
+    assert!(
+        verify_webhook_signature(
+            b"wrong-secret-0123456789abcdef",
+            None,
+            timestamp,
+            body,
+            s(w, "header_v1")
+        )
+        .is_err()
+    );
 }
