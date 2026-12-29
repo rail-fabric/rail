@@ -54,6 +54,158 @@ rail selftest [--substrate unix|vsock|namespace|ebpf] [--require-i1] [--external
               [--force-memory-lock-failure] [--multi-node] [--json]
 ```
 
+## Complete Self-Contained Workspace & Policy Schemas (`v0.2.1`)
+
+Everything below is grounded in `SPEC-006` (§3.1 workspace/policy) and
+`SPEC-025` (§3.1 escrow/velocity rules). `rail init --dir .` scaffolds all
+files; use these exact key names — unknown policy keys are rejected
+(`POLICY_UNKNOWN_KEY`), and unknown workspace JSON keys are silently ignored.
+
+### 1. `rail.workspace.json` — outbound host allowlist (`hosts`)
+
+Outbound host allowlisting lives ONLY in `rail.workspace.json` under
+`"hosts"` (plus per-tool `serve_tools[].host` for `rail serve`), NOT in
+`rail.toml`. There is no `allowed_hosts` key in v0.2.1; adding one has no
+effect and an empty/missing `hosts` fails closed (`config requires
+secret_file, header_name, hosts`). Exact version-1 shape:
+
+```json
+{
+  "version": 1,
+  "workload_id": "<32 lowercase hex from rail init>",
+  "policy": "rail.toml",
+  "secret_file": "rail.secret",
+  "header_name": "X-API-Key",
+  "prefix": "Bearer ",
+  "hosts": ["api.example.com"],
+  "tls_ca_file": "",
+  "socket_path": "",
+  "receipts_dir": ".rail/receipts",
+  "pending_dir": ".rail/pending",
+  "approver_key_file": ".rail/approver.key",
+  "approver_pub_file": ".rail/approver.pub",
+  "approver_id": "<32 lowercase hex from rail init>",
+  "resource_id": 1,
+  "amount_minor": 0
+}
+```
+
+Optional keys: `serve_tools`, `serve_addr`, `allow_private_hosts` (local
+development only; link-local/metadata remain denied), `sandbox`,
+`compact_receipt_pointers`, `scrub_response_secrets`, `canary_tokens`,
+`webhook_url`, `webhook_secret_file`, `webhook_signing_key_file`.
+
+### 2. `rail.toml` — policy rules, ops mask, escrow, and velocity
+
+Key names are exact: `resource_id`, `ops`, `max_amount_minor`,
+`spend_limit_minor`, `escrow_threshold_minor`, `require_escrow`. There is no
+`[[velocity]]` table and no `resource`/`max_amount`/`escrow_threshold`/
+`allowed_ops` aliases: velocity fields (`max_calls_per_window`,
+`max_spend_micros_per_window`, `window_ms`) live in the same `[[rules]]`
+table, and `auto_release_after_ms` requires an escrow rule. Allowed ops are
+`read`, `authorize_mutation`, `escrow_release`.
+
+**Fail-closed warning:** `default_allowed_ops` is a required global op mask
+ANDed with every rule's `ops`. `default_allowed_ops = []` denies every op
+(including reads/mutations) even when a `[[rules]]` entry lists them. There
+is no implicit allow.
+
+```toml
+policy_epoch = 1
+authority_epoch = 1
+min_policy_epoch = 1
+lease_ttl = 5000
+max_escrow_ticks = 900000
+# Required global op mask; must include every op you intend to allow.
+default_allowed_ops = ["read", "authorize_mutation", "escrow_release"]
+
+[[rules]]
+resource_id = 1
+ops = ["read", "authorize_mutation", "escrow_release"]
+max_amount_minor = 1000
+spend_limit_minor = 5000
+rate_limit = 100
+# amount >= escrow_threshold_minor is held for approval (rail approve).
+escrow_threshold_minor = 500
+require_escrow = false
+# Optional SPEC-025 fields (all in [[rules]]):
+auto_release_after_ms = 60000
+max_calls_per_window = 10
+max_spend_micros_per_window = 1000000
+window_ms = 1000
+label = "starter"
+```
+
+Validation bounds (SPEC-006/SPEC-025): `auto_release_after_ms` is `0` or
+`[100, 86400000]` and requires escrow; `max_calls_per_window`,
+`max_spend_micros_per_window`, and `window_ms` are either all `0` or both
+thresholds non-zero with `window_ms` in `[1, 86400000]`; at most 64 velocity
+rules per policy.
+
+### 3. `policy-cases.json` — `rail policy test --cases` schema
+
+```json
+{
+  "cases": [
+    {"name": "small mutation allowed", "resource": 1, "op": "authorize_mutation", "amount": 100, "expect": "ALLOW", "reason": "OK"},
+    {"name": "over max denied", "resource": 1, "op": "authorize_mutation", "amount": 2000, "expect": "DENY", "reason": "AMOUNT_INVALID"},
+    {"name": "escrow threshold", "resource": 1, "op": "authorize_mutation", "amount": 600, "expect": "ESCROW", "reason": "ESCROW_REQUIRED"},
+    {"name": "unknown resource denied", "resource": 9, "op": "authorize_mutation", "amount": 10, "expect": "DENY", "reason": "RESOURCE_NOT_ALLOWED"},
+    {"name": "read allowed", "resource": 1, "op": "read", "expect": "ALLOW"}
+  ]
+}
+```
+
+Fields: `name` (optional string), `resource` (non-zero integer resource id),
+`op` (`read` | `authorize_mutation` | `escrow_release`), `amount` (optional
+non-negative integer; omit for `read`), `expect` (`ALLOW` | `DENY` |
+`ESCROW`), `reason` (optional expected reason code such as `OK`,
+`AMOUNT_INVALID`, `ESCROW_REQUIRED`, `RESOURCE_NOT_ALLOWED`,
+`SPEND_LIMIT_EXCEEDED`, `RATE_LIMIT_EXCEEDED`). The file is strict JSON:
+unknown fields (including `host`), duplicate keys, BOM, trailing data, and
+depth > 8 are rejected; 1–10,000 cases, 1 MiB max. `host` is NOT a policy
+case field — host allowlisting is enforced at the workspace/transport level
+via `rail.workspace.json` `hosts`.
+
+```bash
+rail policy compile --file rail.toml --out .rail/policy.bin
+rail policy test --file .rail/policy.bin --cases policy-cases.json --json
+```
+
+### 4. End-to-end `rail exec` → verify → `rail approve` sequence
+
+```bash
+# 1. Initialize workspace (rail.toml, rail.workspace.json, rail.secret, .rail/ keys)
+rail init --dir .
+
+# 2. Validate policy and cases (exit 0 only when every case matches)
+rail policy compile --file rail.toml --out .rail/policy.bin
+rail policy test --file .rail/policy.bin --cases policy-cases.json --json
+
+# 3. Authorize and run a child command; signed receipt is written before launch
+rail exec --config rail.workspace.json --idempotency-key <32-hex> -- echo hello
+
+# 4. Verify the hybrid Ed25519 + ML-DSA-65 receipt offline
+rail verify receipt \
+  --receipt .rail/receipts/receipt.bin \
+  --entry .rail/receipts/entry.bin \
+  --pub "$(cat .rail/receipts/log.pub)" \
+  --mldsa-pub "$(cat .rail/receipts/mldsa.pub)" \
+  --alg both --pretty
+
+# 5. Escrow: an amount >= escrow_threshold_minor exits 2 with request_id
+#    (pending metadata in .rail/pending/<id>.env|json); approve releases once.
+rail exec --config rail.workspace.json --amount 600 --idempotency-key <new-32-hex> -- echo escrow-demo
+rail approve --workspace . --escrow-id <32-hex-request-id> --json
+```
+
+`rail verify receipt` flags: `--receipt F --entry F --pub HEX [--mldsa-pub HEX]
+[--alg 8|19|both] [--json|--pretty]` (`--alg both` is the default suite;
+`--json` and `--pretty` are mutually exclusive). `rail approve` accepts
+`--workspace D --escrow-id HEX32 [--no-exec] [--json]`; `--no-exec` writes the
+approval receipt without executing the held command. Serve-created autonomous
+escrow tickets use `rail escrow list|poll|approve|veto` instead.
+
 ## Workflows
 
 ### Workspace, policy, and diagnosis

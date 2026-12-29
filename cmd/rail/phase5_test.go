@@ -65,6 +65,26 @@ func TestVersionAlignmentV020(t *testing.T) {
 			t.Fatalf("SKILL.md missing %q", cmd)
 		}
 	}
+	// SKILL.md must stay self-sufficient for external agents: concrete
+	// workspace/policy/cases schemas and the exec/verify/approve sequence.
+	for _, want := range []string{
+		"Complete Self-Contained Workspace & Policy Schemas",
+		`"hosts": ["api.example.com"]`,
+		`default_allowed_ops = ["read", "authorize_mutation", "escrow_release"]`,
+		"resource_id = 1",
+		"max_amount_minor = 1000",
+		"escrow_threshold_minor = 500",
+		"max_calls_per_window = 10",
+		"max_spend_micros_per_window = 1000000",
+		"window_ms = 1000",
+		`"cases": [`,
+		"--alg both --pretty",
+		"rail approve --workspace . --escrow-id <32-hex-request-id> --json",
+	} {
+		if !strings.Contains(skill, want) {
+			t.Fatalf("SKILL.md missing self-sufficient schema %q", want)
+		}
+	}
 }
 
 // TestReleaseHygieneV020 guards the release/v0.2.0 pre-push cleanup: the
