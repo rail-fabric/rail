@@ -9,6 +9,19 @@ queries shipped for `v0.2.0` (`GATE-0035`). All manifests are examples that
 must be reviewed against your cluster's admission, network, and secret
 policies before production use.
 
+## 0. Installers and workspace resolution
+
+- Linux/macOS/Git Bash: `bash scripts/install.sh --version V` verifies
+  `SHA256SUMS.txt` strictly before installing into `~/.local/bin`.
+- Windows PowerShell: `powershell -ExecutionPolicy Bypass -File
+  scripts/install.ps1` downloads `rail_<ver>_windows_<arch>.zip` over TLS 1.2,
+  verifies SHA-256 against `SHA256SUMS.txt` (fail-closed, no skip switch), and
+  installs `rail.exe` into `%USERPROFILE%\.local\bin`.
+- Both installers print copy-pasteable `PATH` commands when the install
+  directory is missing from `PATH`.
+- `rail serve --workspace <dir> --listen 127.0.0.1:0 --json` resolves
+  `<dir>/rail.workspace.json` and reports the actual bound port.
+
 ## 1. Container hardening baseline
 
 The Deployment manifests in `deploy/helm/rail/` and `deploy/kustomize/base/`
@@ -40,7 +53,7 @@ kubectl -n rail create secret generic rail-secret \
   --from-file=rail.secret
 helm install rail ./deploy/helm/rail -n rail \
   --set image.repository=ghcr.io/rail-fabric/rail \
-  --set image.tag=0.2.1
+  --set image.tag=0.2.2
 ```
 
 Key values in `deploy/helm/rail/values.yaml`: `replicaCount`, `image.*`,

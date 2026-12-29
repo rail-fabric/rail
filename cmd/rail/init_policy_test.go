@@ -34,7 +34,9 @@ func TestInitCreatesStarterWorkspace(t *testing.T) {
 	hybridVerify := false
 	for _, n := range out.Next {
 		if strings.HasPrefix(n, "rail verify receipt ") &&
-			strings.Contains(n, "--mldsa-pub $(cat .rail/receipts/mldsa.pub)") {
+			strings.Contains(n, "--pub-file .rail/receipts/log.pub") &&
+			strings.Contains(n, "--mldsa-pub-file .rail/receipts/mldsa.pub") &&
+			!strings.Contains(n, "$(cat") {
 			hybridVerify = true
 		}
 	}

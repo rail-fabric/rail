@@ -26,7 +26,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: rail
-          image: ghcr.io/rail-fabric/rail:0.2.1
+          image: ghcr.io/rail-fabric/rail:0.2.2
           args:
             - serve
             - --config

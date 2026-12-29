@@ -19,16 +19,39 @@ proof export, and local checks. For the 20-second quickstart see
 Human-readable output passes through `sanitizeTerminal` so untrusted paths,
 labels, and diagnostics cannot inject ANSI or terminal control sequences.
 
+### Verified installers (`scripts/install.sh` / `scripts/install.ps1`)
+
+- Linux/macOS/Git Bash: `bash scripts/install.sh --version V [--install-dir D]`
+  downloads or copies the POSIX binary (Windows Git Bash extracts
+  `rail_<ver>_windows_<arch>.zip`), requires exactly one matching non-zero
+  entry in `SHA256SUMS.txt`, verifies SHA-256, and installs atomically.
+- Windows PowerShell: `powershell -ExecutionPolicy Bypass -File
+  scripts/install.ps1 [-Version 0.2.2] [-InstallDir "$env:USERPROFILE\.local\bin"]`
+  enforces TLS 1.2, downloads `rail_<ver>_windows_<arch>.zip` and
+  `SHA256SUMS.txt` into a cleaned-up temp directory, verifies SHA-256 strictly
+  (missing entry or mismatch exits non-zero; there is no `-SkipChecksum`
+  switch), extracts `rail.exe`, and runs `rail.exe version`.
+- Both installers print copy-pasteable `PATH` setup commands when the install
+  directory is not on `PATH` (`export PATH="$HOME/.local/bin:$PATH"` for POSIX
+  shells, `$env:Path` / `[Environment]::SetEnvironmentVariable` for Windows
+  PowerShell).
+
+`rail serve --workspace <dir> --listen 127.0.0.1:0 --json` resolves
+`<dir>/rail.workspace.json` and reports the actual OS-assigned
+`127.0.0.1:<port>` in `"listening"` (never `:0`). `rail exec --workspace <dir>`
+resolves `<dir>/rail.workspace.json` and `<dir>/.rail/policy.bin`; passing
+`--workspace` together with `--config` on `exec` or `serve` exits `1`.
+
 ## 2. CLI reference
 
 ```text
 rail version
-rail init               [--dir D] [--force] [--json]
+rail init               [--dir D | --workspace D] [--force] [--json]
 rail policy compile     --file F [--out F] [--json]
 rail policy check       --file F [--json]
 rail policy explain     --file F [--resource ID] [--op read|authorize_mutation|escrow_release]
                         [--amount N] [--json] [--pretty]
-rail exec               [--config F] [--workload-id HEX32] [--amount N] [--resource N]
+rail exec               [--workspace D] [--config F] [--workload-id HEX32] [--amount N] [--resource N]
                         [--idempotency-key HEX32] [--policy F] [--no-policy]
                         [--require-i1] [--external-isolation] [--namespace] [--sandbox] [--json]
                         -- <command...>
@@ -45,21 +68,24 @@ rail recover            --workspace D [--dry-run] [--repair-tail] [--json]
 rail audit query        [--since DURATION] [--decision ALLOW|DENY|ESCROW] [--reason CODE]
                         [--workspace D] [--json]
 rail platforms          [--json]
-rail serve              [--config F] [--listen ADDR] [--allow-private-hosts]
+rail serve              [--workspace D] [--config F] [--listen ADDR] [--allow-private-hosts]
                         [--webhook-url URL] [--webhook-secret-file F]
                         [--webhook-signing-key-file F] [--metrics-addr ADDR] [--json]
 rail proof export       --url URL --sequence N --out F [--json]
-rail verify receipt     --receipt F --entry F --pub HEX [--mldsa-pub HEX] [--alg 8|19|both]
+rail verify receipt     --receipt F --entry F (--pub HEX | --pub-file F)
+                        [--mldsa-pub HEX | --mldsa-pub-file F] [--alg 8|19|both]
                         [--json] [--pretty]
-rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX
-                        [--mldsa-pub HEX] [--alg 8|19|both] [--json] [--pretty]
+rail verify consistency --receipt F --old-root HEX --new-root HEX (--pub HEX | --pub-file F)
+                        [--mldsa-pub HEX | --mldsa-pub-file F] [--alg 8|19|both] [--json] [--pretty]
 rail verify checkpoint  --body F --bundle F --log-pub HEX --witness-pubs HEX,HEX[,HEX]
                         [--alg 8|19|both] [--json] [--pretty]
 rail verify entry       --entry F [--json] [--pretty]
                         (structural canonical-CBOR decode only; no signature check)
-rail verify bundle      --bundle F --pub HEX [--mldsa-pub HEX] [--require-hardware]
+rail verify bundle      --bundle F (--pub HEX | --pub-file F)
+                        [--mldsa-pub HEX | --mldsa-pub-file F] [--require-hardware]
                         [--allow-private-hosts] [--allow-embedded-keys] [--json] [--pretty]
-rail verify trust-bundle --bundle F --pub HEX [--mldsa-pub HEX]
+rail verify trust-bundle --bundle F (--pub HEX | --pub-file F)
+                        [--mldsa-pub HEX | --mldsa-pub-file F]
                         [--allow-embedded-keys] [--json]
 rail selftest           [--json] [--substrate unix|vsock|namespace|ebpf]
                         [--require-i1] [--external-isolation] [--multi-node]
@@ -68,7 +94,8 @@ rail selftest           [--json] [--substrate unix|vsock|namespace|ebpf]
 `rail verify bundle --require-hardware` fails closed with
 `ATTESTATION_REQUIRED` (exit `2`) when the bundle carries only software-level
 attestation. `rail verify bundle` and `rail verify trust-bundle` require
-`--pub` (and reject an unpinned invocation with `INVALID_ARGUMENT`) unless the
+`--pub` or `--pub-file` (and reject an unpinned invocation with
+`INVALID_ARGUMENT`) unless the
 development-only `--allow-embedded-keys` flag is explicitly passed. Proof
 bundles exported by `rail serve --allow-private-hosts` record
 `allow_private_hosts: true`; verifying their loopback statements requires
@@ -468,14 +495,14 @@ bound independently of cache retention.
 # targets a loopback upstream), export the proof bundle for sequence 1 and
 # verify it offline with the served trust keys. Exported development bundles
 # record "allow_private_hosts": true; verification requires the explicit
-# --allow-private-hosts opt-in. --pub is mandatory unless the development-only
-# --allow-embedded-keys flag is passed.
+# --allow-private-hosts opt-in. --pub/--pub-file is mandatory unless the
+# development-only --allow-embedded-keys flag is passed.
 curl -fsS http://127.0.0.1:8787/.well-known/rail-trust-bundle.json -o /tmp/rail-trust-bundle.json
-LOG_PUB=$(python -c "import json;print(json.load(open('/tmp/rail-trust-bundle.json'))['log_public_key'])")
-MLDSA_PUB=$(python -c "import json;print(json.load(open('/tmp/rail-trust-bundle.json'))['mldsa65_public_key'])")
-rail verify trust-bundle --bundle /tmp/rail-trust-bundle.json --pub "$LOG_PUB" --mldsa-pub "$MLDSA_PUB" --json
+python -c "import json;d=json.load(open('/tmp/rail-trust-bundle.json'));open('/tmp/log.pub','w').write(d['log_public_key']+'\n');open('/tmp/mldsa.pub','w').write(d['mldsa65_public_key']+'\n')"
+rail verify trust-bundle --bundle /tmp/rail-trust-bundle.json --pub-file /tmp/log.pub --mldsa-pub-file /tmp/mldsa.pub --json
+rail verify trust-bundle --bundle /tmp/rail-trust-bundle.json --allow-embedded-keys --json
 rail proof export --url http://127.0.0.1:8787 --sequence 1 --out /tmp/rail-proof-1.json --json
-rail verify bundle --bundle /tmp/rail-proof-1.json --pub "$LOG_PUB" --mldsa-pub "$MLDSA_PUB" --allow-private-hosts --pretty
+rail verify bundle --bundle /tmp/rail-proof-1.json --pub-file /tmp/log.pub --mldsa-pub-file /tmp/mldsa.pub --allow-private-hosts --pretty
 ```
 
 ## 6. Local checks

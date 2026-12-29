@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"rail/core"
@@ -686,6 +687,11 @@ func shellQuote(s string) string {
 	if safe {
 		return s
 	}
+	if runtime.GOOS == "windows" {
+		// Double quotes are honored by PowerShell and cmd.exe; single quotes
+		// are literal characters in cmd.exe.
+		return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
@@ -701,12 +707,13 @@ func shellDisplayPath(path string) string {
 	return filepath.ToSlash(path)
 }
 
-func verifyCommand(receiptFile, entryFile, pubHex, mldsaPubFile string) string {
-	cmd := fmt.Sprintf("rail verify receipt --receipt %s --entry %s --pub %s --pretty",
-		shellQuote(receiptFile), shellQuote(entryFile), shellQuote(pubHex))
+func verifyCommand(receiptFile, entryFile, pubFile, mldsaPubFile string) string {
+	cmd := fmt.Sprintf("rail verify receipt --receipt %s --entry %s --pub-file %s",
+		shellQuote(receiptFile), shellQuote(entryFile), shellQuote(pubFile))
 	if mldsaPubFile != "" {
-		cmd += " --mldsa-pub \"$(cat " + shellQuote(shellDisplayPath(mldsaPubFile)) + ")\""
+		cmd += " --mldsa-pub-file " + shellQuote(mldsaPubFile)
 	}
+	cmd += " --pretty"
 	return cmd
 }
 
@@ -751,19 +758,20 @@ func writeReceiptArtifacts(dir string, la *launchAuthority, seq uint64, meta map
 	pubHex := hex.EncodeToString(logPub)
 	receiptFile := filepath.Join(dir, "receipt.bin")
 	entryFile := filepath.Join(dir, "entry.bin")
+	logPubFile := filepath.Join(dir, "log.pub")
 	if err := writeFileAtomic(entryFile, entryRaw, 0o600); err != nil {
 		return out, errOf("IO_ERROR", "cannot write receipt entry")
 	}
 	if err := writeFileAtomic(receiptFile, receiptBytes, 0o600); err != nil {
 		return out, errOf("IO_ERROR", "cannot write receipt")
 	}
-	if err := writeFileAtomic(filepath.Join(dir, "log.pub"), []byte(pubHex+"\n"), 0o644); err != nil {
+	if err := writeFileAtomic(logPubFile, []byte(pubHex+"\n"), 0o644); err != nil {
 		return out, errOf("IO_ERROR", "cannot write log public key")
 	}
 	out = receiptArtifacts{
 		Dir: dir, ReceiptFile: receiptFile, EntryFile: entryFile, PubHex: pubHex,
 		MLDSAPubHex: mldsaPubHex, MLDSAPubFile: mldsaPubFile,
-		VerifyCommand: verifyCommand(receiptFile, entryFile, pubHex, mldsaPubFile),
+		VerifyCommand: verifyCommand(receiptFile, entryFile, logPubFile, mldsaPubFile),
 	}
 	if meta == nil {
 		meta = map[string]any{}

@@ -475,7 +475,10 @@ func TestExecVerifyHintUsesMldsaPubFile(t *testing.T) {
 	if code != exitOK || !strings.Contains(stdout, "HINT_CHILD") {
 		t.Fatalf("exec exit %d stdout=%q stderr=%q", code, stdout, stderr)
 	}
-	if !strings.Contains(stderr, `--mldsa-pub "$(cat `) || !strings.Contains(stderr, "mldsa.pub") {
-		t.Fatalf("verify hint does not use mldsa.pub substitution: %q", stderr)
+	if !strings.Contains(stderr, "--mldsa-pub-file ") || !strings.Contains(stderr, "mldsa.pub") || strings.Contains(stderr, "$(cat") {
+		t.Fatalf("verify hint does not use --mldsa-pub-file: %q", stderr)
+	}
+	if !strings.Contains(stderr, "--pub-file ") || !strings.Contains(stderr, "log.pub") {
+		t.Fatalf("verify hint does not use --pub-file: %q", stderr)
 	}
 }

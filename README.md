@@ -71,7 +71,7 @@ action.
 
   offline verification (no network, no secrets):
     rail verify receipt|bundle|trust-bundle|checkpoint
-    rail-verify 0.2.1 (Rust) · @rail-fabric/sdk 0.2.1 (Node) · rail-sdk 0.2.1
+    rail-verify 0.2.2 (Rust) · @rail-fabric/sdk 0.2.2 (Node) · rail-sdk 0.2.2
 ```
 
 Deep architecture, cross-OS matrix, attestation providers, and benchmark
@@ -83,29 +83,51 @@ reference: [`docs/CLI.md`](docs/CLI.md). Threat model and residual risks:
 
 ```bash
 # Verified binary install (checks SHA256SUMS.txt; no skip-verification flag).
-bash scripts/install.sh --version 0.2.1
+bash scripts/install.sh --version 0.2.2
 
 # Read-only 3 AM diagnostic with concrete next actions (redacts secrets).
 rail doctor --workspace .
 
 # Hardened container: distroless, non-root, read-only-rootfs compatible.
-docker build -t rail:0.2.1 .
+docker build -t rail:0.2.2 .
 docker run --rm --read-only --cap-drop=ALL --security-opt no-new-privileges \
   -v rail-state:/workspace -v "$PWD/rail.toml:/workspace/rail.toml:ro" \
-  rail:0.2.1 doctor --workspace /workspace
+  rail:0.2.2 doctor --workspace /workspace
+```
+
+```powershell
+# Native Windows PowerShell installer (downloads rail_<ver>_windows_<arch>.zip,
+# verifies SHA-256 against SHA256SUMS.txt; no -SkipChecksum switch).
+powershell -ExecutionPolicy Bypass -File scripts/install.ps1
+```
+
+Both installers verify `SHA256SUMS.txt` strictly and print copy-pasteable
+`PATH` setup commands when the install directory is not on `PATH`:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+```powershell
+$env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
+[Environment]::SetEnvironmentVariable("Path", "$env:USERPROFILE\.local\bin;" + [Environment]::GetEnvironmentVariable("Path","User"), "User")
 ```
 
 Release `v*` tags publish `rail` binaries for `linux/amd64`, `linux/arm64`,
-`darwin/amd64`, `darwin/arm64`, `windows/amd64`, and `windows/arm64` with
+`darwin/amd64`, and `darwin/arm64`, Windows `.zip` archives for
+`windows/amd64` and `windows/arm64` (each containing `rail.exe`), with
 `SHA256SUMS.txt`, a CycloneDX 1.7 JSON SBOM (`bom.json`), and GitHub build
-provenance. See [`docs/CLI.md`](docs/CLI.md) for `rail doctor` and
+provenance. `rail serve --workspace <dir> --listen 127.0.0.1:0 --json` and
+`rail exec --workspace <dir> -- ...` resolve the workspace config directly.
+See [`docs/CLI.md`](docs/CLI.md) for `rail doctor` and
 `rail policy test`/`diff`.
 
 ## 20-second quickstart
 
 All steps run offline from a fresh clone (Go 1.26.3, standard library only).
-Shell examples use POSIX `$(cat FILE)` substitution; `cmd.exe` users should
-substitute the file contents.
+Key files are read directly by `rail` (`--pub-file` / `--mldsa-pub-file`), so
+the printed verify commands copy-paste cleanly in PowerShell, `cmd.exe`, Bash
+and Zsh.
 
 ```bash
 # 1. Build the CLI outside the repository.
@@ -123,8 +145,8 @@ mkdir demo && cd demo
 /tmp/rail verify receipt \
   --receipt .rail/receipts/receipt.bin \
   --entry .rail/receipts/entry.bin \
-  --pub "$(cat .rail/receipts/log.pub)" \
-  --mldsa-pub "$(cat .rail/receipts/mldsa.pub)" --pretty
+  --pub-file .rail/receipts/log.pub \
+  --mldsa-pub-file .rail/receipts/mldsa.pub --pretty
 
 # 5. Escrow: amount 600 exceeds escrow_threshold 500 (exit 2), then approve once.
 /tmp/rail exec --amount 600 -- echo "released by approve"
@@ -166,14 +188,14 @@ Full benchmark and verification evidence: [`docs/ARCHITECTURE.md`](docs/ARCHITEC
 | [`docs/CLI.md`](docs/CLI.md) | Full CLI reference, exit codes, gateway and proxy endpoints, proxy amount/idempotency rules, SDK integration, offline proof export, local checks |
 | [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md) | Assets, attackers, trust boundaries, I1–I5 invariants, same-UID warning, attestation levels, residual risks |
 | [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Kubernetes/Helm chart, Kustomize base, Envoy ext_authz template, probes, metrics, crash recovery, and audit query |
-| [`CHANGELOG.md`](CHANGELOG.md) | Release notes for `v0.2.1` (`GATE-0044`), `v0.2.0` (`GATE-0035`), and the `v0.1.4` (`GATE-0026`) baseline |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release notes for `v0.2.2` (`GATE-0046`), `v0.2.1` (`GATE-0044`), `v0.2.0` (`GATE-0035`), and the `v0.1.4` (`GATE-0026`) baseline |
 | [`specs/SPEC-000.md`](specs/SPEC-000.md) | Frozen governing specification and threat model |
 | [`specs/`](specs/) | Frozen specifications `SPEC-000`–`SPEC-020` plus new post-MVP specs `SPEC-021+` and the hash-chained gate ledger |
 | [`LICENSING.md`](LICENSING.md) | Plain-English open-core boundary: `AGPL-3.0-only` core vs. permissive `Apache-2.0` |
 | [`ROADMAP.md`](ROADMAP.md) | Post-MVP roadmap and sequential spec-ID policy |
 | [`SECURITY.md`](SECURITY.md) | Vulnerability reporting process, supported `0.2.x` versions, cryptographic disclosure expectations |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | DCO `Signed-off-by`, SPDX header rules, Apache-2.0 vs AGPL-3.0-only boundary, conformance tests, gate trailers |
-| [`SKILL.md`](SKILL.md) | Canonical agent skill: exact `v0.2.1` CLI commands, flags, exit codes, and fail-closed rules |
+| [`SKILL.md`](SKILL.md) | Canonical agent skill: exact `v0.2.2` CLI commands, flags, exit codes, and fail-closed rules |
 
 ## License in one line
 

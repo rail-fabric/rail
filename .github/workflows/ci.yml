@@ -77,7 +77,7 @@ jobs:
         run: |
           set -euo pipefail
           bash tools/blackbox/gateway_seal.sh
-      - name: Enterprise v0.2.1 lifecycle drill
+      - name: Enterprise v0.2.2 lifecycle drill
         run: |
           set -euo pipefail
           bash tools/blackbox/e2e_v020_drill.sh
@@ -106,3 +106,31 @@ jobs:
           case "$BASE_SHA" in ''|*[!0-9a-f]*) echo "invalid base sha"; exit 1;; esac
           case "$HEAD_SHA" in ''|*[!0-9a-f]*) echo "invalid head sha"; exit 1;; esac
           "$RUNNER_TEMP/rail-release-check" dco --repo "$GITHUB_WORKSPACE" --base "$BASE_SHA" --head "$HEAD_SHA"
+
+  dx-smoke-cross-os:
+    name: dx-smoke-cross-os
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - name: DX smoke (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash scripts/dx_smoke_cross_os.sh
+      - name: DX smoke (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/dx_smoke_cross_os.ps1

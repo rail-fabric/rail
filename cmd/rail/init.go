@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 
 	"rail/core"
 	"rail/core/policyfile"
@@ -64,10 +66,27 @@ func runInit(args []string) int {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	dir := fs.String("dir", ".", "workspace directory")
+	workspace := fs.String("workspace", "", "workspace directory (alias for --dir)")
 	force := fs.Bool("force", false, "overwrite starter files (keys are preserved)")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	if ok, code := parse(fs, args); !ok {
 		return code
+	}
+	if ok, code := rejectPositionalArgs(fs); !ok {
+		return code
+	}
+	dirSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "dir" {
+			dirSet = true
+		}
+	})
+	if dirSet && strings.TrimSpace(*workspace) != "" {
+		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": --dir and --workspace are mutually exclusive")
+		return exitUsage
+	}
+	if strings.TrimSpace(*workspace) != "" {
+		*dir = *workspace
 	}
 	base := *dir
 	if base == "" {
@@ -215,12 +234,18 @@ func runInit(args []string) int {
 	if len(compiled.Diagnostics) == 0 {
 		policyHash = hex.EncodeToString(compiled.PolicyHash[:])
 	}
+	execHint := "rail exec -- echo hello"
+	escrowHint := "rail exec --amount 600 -- echo escrow-demo"
+	if runtime.GOOS == "windows" {
+		execHint = "rail exec -- cmd /c echo hello"
+		escrowHint = "rail exec --amount 600 -- cmd /c echo escrow-demo"
+	}
 	next := []string{
 		"rail policy check --file rail.toml",
 		"rail serve --config rail.workspace.json --json",
-		"rail exec -- echo hello",
-		"rail verify receipt --receipt .rail/receipts/receipt.bin --entry .rail/receipts/entry.bin --pub $(cat .rail/receipts/log.pub) --mldsa-pub $(cat .rail/receipts/mldsa.pub) --pretty",
-		"rail exec --amount 600 -- echo escrow-demo",
+		execHint,
+		"rail verify receipt --receipt .rail/receipts/receipt.bin --entry .rail/receipts/entry.bin --pub-file .rail/receipts/log.pub --mldsa-pub-file .rail/receipts/mldsa.pub --pretty",
+		escrowHint,
 	}
 	out := initOutput{
 		Initialized: true, Dir: filepath.ToSlash(base), Files: files, PolicyHash: policyHash,

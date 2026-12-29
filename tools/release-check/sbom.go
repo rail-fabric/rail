@@ -126,6 +126,8 @@ func artifactComponents(dir, version string) ([]cdxComponent, error) {
 		}
 		sum := sha256.Sum256(data)
 		base := strings.TrimSuffix(name, ".exe")
+		base = strings.TrimSuffix(base, ".zip")
+		base = strings.TrimSuffix(base, ".tar.gz")
 		parts := strings.Split(base, "_")
 		props := []cdxProperty{}
 		if len(parts) >= 4 {
