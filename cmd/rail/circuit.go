@@ -61,6 +61,9 @@ func runCircuitStatus(args []string) int {
 	if ok, code := parse(fs, args); !ok {
 		return code
 	}
+	if ok, code := rejectPositionalArgs(fs); !ok {
+		return code
+	}
 	entries, err := core.ReadAuthorityCircuitStatus(circuitStatePath(*workspace))
 	if err == nil && entries == nil {
 		entries = []core.CircuitStatusEntry{}
@@ -96,6 +99,9 @@ func runCircuitReset(args []string) int {
 	lease := fs.String("lease", "", "lease/workload scope id (32 hex) or all")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	if ok, code := parse(fs, args); !ok {
+		return code
+	}
+	if ok, code := rejectPositionalArgs(fs); !ok {
 		return code
 	}
 	scope := *lease

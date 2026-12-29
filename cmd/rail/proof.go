@@ -35,11 +35,24 @@ func verifyTrustBundle(args []string) int {
 	fs.SetOutput(os.Stderr)
 	bundlePath := fs.String("bundle", "", "trust bundle JSON file")
 	pubHex := fs.String("pub", "", "pinned Ed25519 log public key hex")
+	pubFile := fs.String("pub-file", "", "file containing pinned Ed25519 log public key hex")
 	mldsaPubHex := fs.String("mldsa-pub", "", "pinned ML-DSA-65 public key hex (optional)")
+	mldsaPubFile := fs.String("mldsa-pub-file", "", "file containing pinned ML-DSA-65 public key hex (optional)")
 	allowEmbedded := fs.Bool("allow-embedded-keys", false, "development only: trust keys embedded in the bundle")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	if ok, code := parse(fs, args); !ok {
 		return code
+	}
+	if ok, code := rejectPositionalArgs(fs); !ok {
+		return code
+	}
+	pubVal, keyErr, keyCode := resolveKeyFlag("pub", "pub-file", *pubHex, *pubFile)
+	if keyCode != exitOK {
+		return failUsageKey(keyErr)
+	}
+	mlVal, mlErr, mlCode := resolveKeyFlag("mldsa-pub", "mldsa-pub-file", *mldsaPubHex, *mldsaPubFile)
+	if mlCode != exitOK {
+		return failUsageKey(mlErr)
 	}
 	fail := func(code, detail string) int {
 		if *jsonOut {
@@ -52,20 +65,20 @@ func verifyTrustBundle(args []string) int {
 	if *bundlePath == "" {
 		return fail(core.ErrInvalidArgument, "missing bundle")
 	}
-	if strings.TrimSpace(*pubHex) == "" && !*allowEmbedded {
-		return fail(core.ErrInvalidArgument, "missing --pub (or explicit --allow-embedded-keys)")
+	if pubVal == "" && !*allowEmbedded {
+		return fail(core.ErrInvalidArgument, "missing --pub/--pub-file (or explicit --allow-embedded-keys)")
 	}
 	var pubRaw []byte
-	if strings.TrimSpace(*pubHex) != "" {
+	if pubVal != "" {
 		var perr *core.Error
-		pubRaw, perr = parseHex(*pubHex, ed25519.PublicKeySize)
+		pubRaw, perr = parseHex(pubVal, ed25519.PublicKeySize)
 		if perr != nil {
 			return fail(perr.Code, perr.Detail)
 		}
 	}
 	var mlPub []byte
-	if strings.TrimSpace(*mldsaPubHex) != "" {
-		raw, merr := parseHex(*mldsaPubHex, 1952)
+	if mlVal != "" {
+		raw, merr := parseHex(mlVal, 1952)
 		if merr != nil {
 			return fail(merr.Code, merr.Detail)
 		}
@@ -98,7 +111,9 @@ func verifyBundle(args []string) int {
 	fs.SetOutput(os.Stderr)
 	bundlePath := fs.String("bundle", "", "clearing proof bundle JSON file")
 	pubHex := fs.String("pub", "", "pinned Ed25519 log public key hex (required unless --allow-embedded-keys)")
+	pubFile := fs.String("pub-file", "", "file containing pinned Ed25519 log public key hex")
 	mldsaPubHex := fs.String("mldsa-pub", "", "pinned ML-DSA-65 public key hex (optional)")
+	mldsaPubFile := fs.String("mldsa-pub-file", "", "file containing pinned ML-DSA-65 public key hex (optional)")
 	requireHardware := fs.Bool("require-hardware", false, "require hardware-rooted attestation")
 	allowEmbedded := fs.Bool("allow-embedded-keys", false, "development only: trust keys embedded in the bundle")
 	allowPrivate := fs.Bool("allow-private-hosts", false, "allow loopback/private hosts recorded in a development bundle")
@@ -107,9 +122,20 @@ func verifyBundle(args []string) int {
 	if ok, code := parse(fs, args); !ok {
 		return code
 	}
+	if ok, code := rejectPositionalArgs(fs); !ok {
+		return code
+	}
 	if *jsonOut && *pretty {
 		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": --json and --pretty are mutually exclusive")
 		return exitUsage
+	}
+	pubVal, keyErr, keyCode := resolveKeyFlag("pub", "pub-file", *pubHex, *pubFile)
+	if keyCode != exitOK {
+		return failUsageKey(keyErr)
+	}
+	mlVal, mlErr, mlCode := resolveKeyFlag("mldsa-pub", "mldsa-pub-file", *mldsaPubHex, *mldsaPubFile)
+	if mlCode != exitOK {
+		return failUsageKey(mlErr)
 	}
 	fail := func(code, detail string) int {
 		if *jsonOut {
@@ -123,19 +149,19 @@ func verifyBundle(args []string) int {
 	if *bundlePath == "" {
 		return fail(core.ErrInvalidArgument, "missing bundle")
 	}
-	if strings.TrimSpace(*pubHex) == "" && !*allowEmbedded {
-		return fail(core.ErrInvalidArgument, "missing --pub (or explicit --allow-embedded-keys)")
+	if pubVal == "" && !*allowEmbedded {
+		return fail(core.ErrInvalidArgument, "missing --pub/--pub-file (or explicit --allow-embedded-keys)")
 	}
 	opts := core.ProofBundleVerifyOptions{RequireHardware: *requireHardware, AllowPrivateHosts: *allowPrivate}
-	if strings.TrimSpace(*pubHex) != "" {
-		raw, perr := parseHex(*pubHex, ed25519.PublicKeySize)
+	if pubVal != "" {
+		raw, perr := parseHex(pubVal, ed25519.PublicKeySize)
 		if perr != nil {
 			return fail(perr.Code, perr.Detail)
 		}
 		opts.PinnedLogPub = ed25519.PublicKey(raw)
 	}
-	if strings.TrimSpace(*mldsaPubHex) != "" {
-		raw, merr := parseHex(*mldsaPubHex, 1952)
+	if mlVal != "" {
+		raw, merr := parseHex(mlVal, 1952)
 		if merr != nil {
 			return fail(merr.Code, merr.Detail)
 		}

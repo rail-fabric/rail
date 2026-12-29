@@ -1252,6 +1252,7 @@ func serve(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	cfgPath := fs.String("config", "", "serve config JSON (default rail.workspace.json when present)")
+	workspaceFlag := fs.String("workspace", "", "workspace directory (resolves rail.workspace.json)")
 	listenFlag := fs.String("listen", "", "listen address (overrides serve_addr)")
 	allowPrivate := fs.Bool("allow-private-hosts", false, "allow loopback and private upstream hosts for local development")
 	webhookURL := fs.String("webhook-url", "", "signed outbound webhook URL (SPEC-026)")
@@ -1263,17 +1264,25 @@ func serve(ctx context.Context, args []string) int {
 		return code
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "USAGE: serve [--config F] [--listen ADDR] [--allow-private-hosts] [--webhook-url URL] [--webhook-secret-file F] [--webhook-signing-key-file F] [--metrics-addr ADDR] [--json]")
+		fmt.Fprintln(os.Stderr, "USAGE: serve [--workspace D] [--config F] [--listen ADDR] [--allow-private-hosts] [--webhook-url URL] [--webhook-secret-file F] [--webhook-signing-key-file F] [--metrics-addr ADDR] [--json]")
 		return exitUsage
 	}
-	configPath := *cfgPath
+	workspaceDir := strings.TrimSpace(*workspaceFlag)
+	if workspaceDir != "" && strings.TrimSpace(*cfgPath) != "" {
+		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": --workspace and --config are mutually exclusive")
+		return exitUsage
+	}
+	configPath := strings.TrimSpace(*cfgPath)
+	if configPath == "" && workspaceDir != "" {
+		configPath = filepath.Join(workspaceDir, "rail.workspace.json")
+	}
 	if configPath == "" {
 		if _, err := os.Stat("rail.workspace.json"); err == nil {
 			configPath = "rail.workspace.json"
 		}
 	}
 	if configPath == "" {
-		fmt.Fprintln(os.Stderr, "USAGE: serve [--config F] [--listen ADDR] [--allow-private-hosts] [--webhook-url URL] [--webhook-secret-file F] [--webhook-signing-key-file F] [--metrics-addr ADDR] [--json]")
+		fmt.Fprintln(os.Stderr, "USAGE: serve [--workspace D] [--config F] [--listen ADDR] [--allow-private-hosts] [--webhook-url URL] [--webhook-secret-file F] [--webhook-signing-key-file F] [--metrics-addr ADDR] [--json]")
 		return exitUsage
 	}
 	cfg, cerr := loadWorkspaceConfig(configPath)

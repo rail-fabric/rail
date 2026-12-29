@@ -50,7 +50,7 @@ var skipDirs = map[string]bool{
 
 var headerExtensions = map[string]bool{
 	".go": true, ".py": true, ".rs": true, ".js": true, ".mjs": true,
-	".cjs": true, ".ts": true, ".sh": true, ".yml": true, ".yaml": true,
+	".cjs": true, ".ts": true, ".sh": true, ".ps1": true, ".yml": true, ".yaml": true,
 }
 
 func normPath(p string) string {
@@ -90,7 +90,7 @@ func expectedLicense(rel string) string {
 
 func expectedComment(rel string) string {
 	switch filepath.Ext(rel) {
-	case ".py", ".sh", ".yml", ".yaml":
+	case ".py", ".sh", ".ps1", ".yml", ".yaml":
 		return "#"
 	default:
 		return "//"

@@ -1,9 +1,9 @@
-# Rail Skill (`v0.2.1`)
+# Rail Skill (`v0.2.2`)
 
 Canonical agent/operator skill for the compiled `rail` CLI and `rail serve`
 gateway. Every command, flag, exit code, and fail-closed rule below matches
 `rail --help`, each subcommand `--help`, and [`docs/CLI.md`](docs/CLI.md) at
-`0.2.1` (`SPEC-038`).
+`0.2.2` (`SPEC-040`).
 
 ## Exit codes
 
@@ -18,7 +18,7 @@ gateway. Every command, flag, exit code, and fail-closed rule below matches
 
 ```text
 rail version
-rail init [--dir D] [--force] [--json]
+rail init [--dir D | --workspace D] [--force] [--json]
 rail policy compile --file F [--out F] [--json]
 rail policy check --file F [--json]
 rail policy explain --file F [--resource ID] [--op OP] [--amount N] [--json|--pretty]
@@ -27,7 +27,7 @@ rail policy diff --old F --new F --cases F [--json]
 rail doctor [--workspace D] [--json]
 rail recover --workspace D [--dry-run] [--repair-tail] [--json]
 rail audit query [--since DURATION] [--decision ALLOW|DENY|ESCROW] [--reason CODE] [--workspace D] [--json]
-rail exec [--config F] [--workload-id HEX32] [--amount N] [--resource N]
+rail exec [--workspace D] [--config F] [--workload-id HEX32] [--amount N] [--resource N]
           [--idempotency-key HEX32] [--policy F] [--no-policy]
           [--require-i1] [--external-isolation] [--namespace] [--sandbox] [--json] -- CMD [ARGS...]
 rail approve [--workspace D] [--escrow-id HEX32] [--no-exec] [--json]
@@ -36,17 +36,17 @@ rail circuit status|reset --lease <id> [--workspace D] [--json]
 rail lease delegate|issue --parent <lease-id|root> --spend-limit MICROS --ttl DURATION
                           [--scope PATTERN]... [--method METHOD]... [--workspace D] [--json]
 rail lease list|revoke <id> [--reason TEXT] [--workspace D] [--json]
-rail verify receipt --receipt F --entry F --pub HEX [--mldsa-pub HEX] [--alg 8|19|both] [--json|--pretty]
-rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX
-                        [--mldsa-pub HEX] [--alg 8|19|both] [--json|--pretty]
+rail verify receipt --receipt F --entry F (--pub HEX | --pub-file F) [--mldsa-pub HEX | --mldsa-pub-file F] [--alg 8|19|both] [--json|--pretty]
+rail verify consistency --receipt F --old-root HEX --new-root HEX (--pub HEX | --pub-file F)
+                        [--mldsa-pub HEX | --mldsa-pub-file F] [--alg 8|19|both] [--json|--pretty]
 rail verify checkpoint --body F --bundle F --log-pub HEX --witness-pubs HEX[,HEX]
                        [--alg 8|19|both] [--json|--pretty]
 rail verify entry --entry F [--json|--pretty]
-rail verify bundle --bundle F --pub HEX [--mldsa-pub HEX] [--require-hardware]
+rail verify bundle --bundle F (--pub HEX | --pub-file F) [--mldsa-pub HEX | --mldsa-pub-file F] [--require-hardware]
                    [--allow-private-hosts] [--allow-embedded-keys] [--json|--pretty]
-rail verify trust-bundle --bundle F --pub HEX [--mldsa-pub HEX] [--allow-embedded-keys] [--json]
+rail verify trust-bundle --bundle F (--pub HEX | --pub-file F) [--mldsa-pub HEX | --mldsa-pub-file F] [--allow-embedded-keys] [--json]
 rail platforms [--json]
-rail serve [--config F] [--listen ADDR] [--allow-private-hosts]
+rail serve [--workspace D] [--config F] [--listen ADDR] [--allow-private-hosts]
            [--webhook-url URL] [--webhook-secret-file F] [--webhook-signing-key-file F]
            [--metrics-addr ADDR] [--json]
 rail proof export --url URL --sequence N --out F [--json]
@@ -54,7 +54,36 @@ rail selftest [--substrate unix|vsock|namespace|ebpf] [--require-i1] [--external
               [--force-memory-lock-failure] [--multi-node] [--json]
 ```
 
-## Complete Self-Contained Workspace & Policy Schemas (`v0.2.1`)
+## Install (verified, cross-OS)
+
+Checksums are mandatory; neither installer has a skip-verification switch.
+Both read `SHA256SUMS.txt`, fail closed on a missing/malformed/mismatched
+entry, and install into `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows).
+
+```bash
+# Linux / macOS / Git Bash (POSIX shells)
+bash scripts/install.sh --version 0.2.2
+```
+
+```powershell
+# Windows PowerShell (downloads rail_<ver>_windows_<arch>.zip, verifies SHA-256)
+powershell -ExecutionPolicy Bypass -File scripts/install.ps1
+# optional: -Version 0.2.2 -InstallDir "$env:USERPROFILE\.local\bin"
+```
+
+If the install directory is not on `PATH`, the installers print copy-pasteable
+setup commands:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+```powershell
+$env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
+[Environment]::SetEnvironmentVariable("Path", "$env:USERPROFILE\.local\bin;" + [Environment]::GetEnvironmentVariable("Path","User"), "User")
+```
+
+## Complete Self-Contained Workspace & Policy Schemas (`v0.2.2`)
 
 Everything below is grounded in `SPEC-006` (§3.1 workspace/policy) and
 `SPEC-025` (§3.1 escrow/velocity rules). `rail init --dir .` scaffolds all
@@ -65,14 +94,14 @@ files; use these exact key names — unknown policy keys are rejected
 
 Outbound host allowlisting lives ONLY in `rail.workspace.json` under
 `"hosts"` (plus per-tool `serve_tools[].host` for `rail serve`), NOT in
-`rail.toml`. There is no `allowed_hosts` key in v0.2.1; adding one has no
+`rail.toml`. There is no `allowed_hosts` key in v0.2.2; adding one has no
 effect and an empty/missing `hosts` fails closed (`config requires
 secret_file, header_name, hosts`). Exact version-1 shape:
 
 ```json
 {
   "version": 1,
-  "workload_id": "<32 lowercase hex from rail init>",
+  "workload_id": "<workload_id from rail init>",
   "policy": "rail.toml",
   "secret_file": "rail.secret",
   "header_name": "X-API-Key",
@@ -80,20 +109,38 @@ secret_file, header_name, hosts`). Exact version-1 shape:
   "hosts": ["api.example.com"],
   "tls_ca_file": "",
   "socket_path": "",
+  "verifier_pub_hex": "<verifier_pub_hex from rail init>",
+  "reference_measurement_hex": "<reference_measurement_hex from rail init>",
+  "attest_key_file": ".rail/attest.key",
   "receipts_dir": ".rail/receipts",
   "pending_dir": ".rail/pending",
   "approver_key_file": ".rail/approver.key",
   "approver_pub_file": ".rail/approver.pub",
-  "approver_id": "<32 lowercase hex from rail init>",
+  "approver_id": "<approver_id from rail init>",
   "resource_id": 1,
-  "amount_minor": 0
+  "amount_minor": 0,
+  "serve_addr": "127.0.0.1:8787",
+  "serve_tools": [
+    {
+      "name": "echo",
+      "resource_id": 1,
+      "host": "api.example.com",
+      "port": 443,
+      "method": "POST",
+      "path": "/v1/echo",
+      "amount": 0
+    }
+  ]
 }
 ```
 
-Optional keys: `serve_tools`, `serve_addr`, `allow_private_hosts` (local
-development only; link-local/metadata remain denied), `sandbox`,
-`compact_receipt_pointers`, `scrub_response_secrets`, `canary_tokens`,
-`webhook_url`, `webhook_secret_file`, `webhook_signing_key_file`.
+Replace each `<... from rail init>` placeholder with the matching value from
+the `rail.workspace.json` written by `rail init`; `rail init` also creates the
+referenced `rail.secret` and `.rail/*` keys. Optional keys: `serve_tools`,
+`serve_addr`, `allow_private_hosts` (local development only;
+link-local/metadata remain denied), `sandbox`, `compact_receipt_pointers`,
+`scrub_response_secrets`, `canary_tokens`, `webhook_url`,
+`webhook_secret_file`, `webhook_signing_key_file`.
 
 ### 2. `rail.toml` — policy rules, ops mask, escrow, and velocity
 
@@ -189,8 +236,8 @@ rail exec --config rail.workspace.json --idempotency-key <32-hex> -- echo hello
 rail verify receipt \
   --receipt .rail/receipts/receipt.bin \
   --entry .rail/receipts/entry.bin \
-  --pub "$(cat .rail/receipts/log.pub)" \
-  --mldsa-pub "$(cat .rail/receipts/mldsa.pub)" \
+  --pub-file .rail/receipts/log.pub \
+  --mldsa-pub-file .rail/receipts/mldsa.pub \
   --alg both --pretty
 
 # 5. Escrow: an amount >= escrow_threshold_minor exits 2 with request_id
@@ -199,8 +246,9 @@ rail exec --config rail.workspace.json --amount 600 --idempotency-key <new-32-he
 rail approve --workspace . --escrow-id <32-hex-request-id> --json
 ```
 
-`rail verify receipt` flags: `--receipt F --entry F --pub HEX [--mldsa-pub HEX]
-[--alg 8|19|both] [--json|--pretty]` (`--alg both` is the default suite;
+`rail verify receipt` flags: `--receipt F --entry F (--pub HEX | --pub-file F)
+[--mldsa-pub HEX | --mldsa-pub-file F] [--alg 8|19|both] [--json|--pretty]`
+(`--alg both` is the default suite;
 `--json` and `--pretty` are mutually exclusive). `rail approve` accepts
 `--workspace D --escrow-id HEX32 [--no-exec] [--json]`; `--no-exec` writes the
 approval receipt without executing the held command. Serve-created autonomous
@@ -230,7 +278,10 @@ escrow tickets use `rail escrow list|poll|approve|veto` instead.
 
 ### Execution, escrow, and sandbox
 
-- `rail exec --config F -- CMD [ARGS...]` authorizes the launch, writes a
+- `rail exec --workspace D` resolves `D/rail.workspace.json` (and
+  `D/.rail/policy.bin` when `--policy` is omitted); `--workspace` and
+  `--config` are mutually exclusive (exit `1`). `rail exec --config F -- CMD
+  [ARGS...]` authorizes the launch, writes a
   signed COSE/hybrid receipt before the child starts, and runs the child with
   a sanitized environment. Use a fresh `--idempotency-key HEX32` for each new
   launch with the same workload/resource/amount. Escrow-triggered launches
@@ -267,9 +318,14 @@ escrow tickets use `rail escrow list|poll|approve|veto` instead.
 
 ### Gateway and proxy (`rail serve`)
 
-- `rail serve --config F --listen ADDR [--allow-private-hosts] [--json]` starts
-  the stateless MCP `2026-07-28` gateway (`/mcp`), HTTP/CONNECT proxy,
-  discovery, trust bundle, proof export, and compact receipt endpoints.
+- `rail serve --workspace <dir> --listen 127.0.0.1:0 --json` starts the stateless
+  MCP `2026-07-28` gateway (`/mcp`), HTTP/CONNECT proxy, discovery, trust
+  bundle, proof export, and compact receipt endpoints. `--listen 127.0.0.1:0`
+  binds an OS-assigned ephemeral port; the `"listening"` field in JSON output
+  and the printed URLs always contain the actual bound `127.0.0.1:<port>`
+  (never `:0`). `SIGINT`/`SIGTERM` trigger a clean drain and exit `0`.
+  `--workspace D` resolves `D/rail.workspace.json` when `--config` is omitted
+  (passing both is a usage error, exit `1`).
 - `--webhook-url URL [--webhook-secret-file F] [--webhook-signing-key-file F]`
   enables signed outbound webhooks (`ESCROW_REQUIRED`,
   `ESCROW_AUTO_RELEASED`, `ESCROW_VETOED`, `VELOCITY_TRIPPED`,
@@ -303,10 +359,29 @@ escrow tickets use `rail escrow list|poll|approve|veto` instead.
 
 - `rail verify receipt|consistency|checkpoint|bundle|trust-bundle` verifies
   COSE/hybrid receipts, Merkle proofs, checkpoints, and trust bundles offline.
-  Pass `--mldsa-pub` for hybrid receipts and use `--require-hardware` to reject
-  software-only attestation. `--pub` is mandatory unless the development-only
+  Pass `--pub-file` / `--mldsa-pub-file` (or inline `--pub` / `--mldsa-pub`)
+  for pinned keys; file forms are read directly by `rail` and work unchanged
+  in PowerShell, `cmd.exe`, Bash, and Zsh. Passing both inline and file forms
+  exits `1`. Use `--require-hardware` to reject software-only attestation.
+  `--pub`/`--pub-file` is mandatory unless the development-only
   `--allow-embedded-keys` flag is given. `rail verify entry` is a structural
   CBOR check only and is never authorization evidence.
+
+```bash
+# Offline proof bundle verification with file-based pinned keys
+rail verify bundle --bundle proof.json \
+  --pub-file .rail/receipts/log.pub \
+  --mldsa-pub-file .rail/receipts/mldsa.pub --json
+
+# Development-only trust bundle verification (embedded keys)
+rail verify trust-bundle --bundle ... --allow-embedded-keys --json
+rail verify trust-bundle --bundle trust-bundle.json --allow-embedded-keys --json
+
+# Pinned trust bundle verification with file-based keys
+rail verify trust-bundle --bundle trust-bundle.json \
+  --pub-file .rail/receipts/log.pub \
+  --mldsa-pub-file .rail/receipts/mldsa.pub --json
+```
 - `rail proof export --url URL --sequence N --out F` fetches a self-contained
   proof bundle from a running serve instance for offline `rail verify bundle`.
 

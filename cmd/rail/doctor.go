@@ -50,6 +50,9 @@ func runDoctor(args []string) int {
 	if ok, code := parse(fs, args); !ok {
 		return code
 	}
+	if ok, code := rejectPositionalArgs(fs); !ok {
+		return code
+	}
 	report := buildDoctorReport(*workspace)
 	if *jsonOut {
 		emitJSON(report)

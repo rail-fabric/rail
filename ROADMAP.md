@@ -33,7 +33,9 @@ identifiers starting at `SPEC-021`:
 | `SPEC-036` | Circuit reset window baseline, reset epoch, and daemon/file sync (`GATE-0042`). |
 | `SPEC-037` | Node.js clearing middleware spool temp-dir cleanup race (`GATE-0043`). |
 | `SPEC-038` | Atomic GitHub Immutable Release publishing and `0.2.1` version alignment (`GATE-0044`). |
-| `SPEC-039+` | Next free identifiers for the transport, custody, and scale tracks below; each MUST be frozen in a new gate before implementation. |
+| `SPEC-039` | Self-sufficient `SKILL.md` workspace, policy, cases, and verification schemas (`GATE-0045`). |
+| `SPEC-040` | Cross-OS DX hardening, native Windows installer, zero-shot `SKILL.md`, and `0.2.2` alignment (`GATE-0046`). |
+| `SPEC-041+` | Next free identifiers for the transport, custody, and scale tracks below; each MUST be frozen in a new gate before implementation. |
 
 ## 0A. Phase status (`GATE-0027`–`GATE-0034`)
 
@@ -55,6 +57,8 @@ identifiers starting at `SPEC-021`:
 - [x] `GATE-0042` — Circuit reset window baseline, reset epoch, and daemon/file sync (`SPEC-036`).
 - [x] `GATE-0043` — Node.js clearing middleware spool temp-dir cleanup race (`SPEC-037`).
 - [x] `GATE-0044` — Atomic GitHub Immutable Release publishing and `0.2.1` version alignment (`SPEC-038`).
+- [x] `GATE-0045` — Self-sufficient `SKILL.md` schemas and zero-shot verification (`SPEC-039`).
+- [x] `GATE-0046` — Cross-OS DX hardening, native Windows installer, and `0.2.2` alignment (`SPEC-040`).
 - [ ] `v0.2.0` release cut — requires explicit human approval, push/tag, hosted CI (including Linux sandbox probe), and registry publication; `main` stays at `89021f0` (`0.1.4`).
 
 ## 1. Autonomy Track (`SPEC-023+`)

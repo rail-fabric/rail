@@ -3,6 +3,43 @@
 
 # Changelog
 
+## [0.2.2] — 2026-12-29 — GATE-0046
+
+`v0.2.2` developer-experience and cross-OS hardening release (`SPEC-040`).
+Version manifests and active docs align to `0.2.2`; frozen `SPEC-000`–`SPEC-039`
+and prior ledger history remain unchanged.
+
+### Added
+
+- `rail verify` key-file flags `--pub-file` and `--mldsa-pub-file` for
+  `receipt`, `consistency`, `bundle`, and `trust-bundle`; key files are read
+  directly in Go and trimmed, with exit `1` on conflicting inline/file flags or
+  empty/unreadable files.
+- Universal `--workspace <dir>` support across `rail exec`, `rail serve`,
+  `rail init` (alias for `--dir`), `rail doctor`, `rail approve`, `rail circuit`,
+  and `rail lease`; `exec` resolves `<dir>/.rail/policy.bin` when `--policy`
+  is omitted and conflicting `--workspace` + `--config` exits `1`.
+- Native hardened `scripts/install.ps1` (TLS 1.2, strict SHA-256 verification,
+  zip extraction, temp cleanup, `PATH` guidance) alongside `scripts/install.sh`.
+- `dx-smoke-cross-os` CI matrix on `ubuntu-24.04`, `macos-latest`, and
+  `windows-latest` covering installers, paths with spaces, ephemeral-port
+  `rail serve`, and blind `SKILL.md`-only cold-start verification.
+
+### Changed
+
+- `rail init` and `rail exec` emit copy-pasteable `--pub-file` /
+  `--mldsa-pub-file` verify hints with no `$(cat ...)` shell substitution, and
+  OS-aware `cmd /c echo` hints on Windows.
+- `rail serve --listen 127.0.0.1:0 --json` reports the actual bound
+  `127.0.0.1:<port>` and drains cleanly on `SIGINT`/`SIGTERM`.
+- `rail exec --json` keeps stdout a single JSON document by routing child
+  stdout to stderr; stray positional arguments are rejected with exit `1`.
+- Windows release artifacts are published as `rail_<ver>_windows_<arch>.zip`
+  archives containing `rail.exe`; SBOM artifact target properties recognize
+  archive names.
+- Active version manifests, lockfiles, Helm/Kustomize defaults, installer
+  defaults, workflow artifact names, and docs aligned from `0.2.1` to `0.2.2`.
+
 ## [0.2.1] — 2026-12-28 — GATE-0044
 
 `v0.2.1` patch release (`SPEC-038`) with atomic GitHub Immutable Release

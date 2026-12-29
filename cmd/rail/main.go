@@ -94,9 +94,9 @@ func runVersion(args []string) int {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `rail — deterministic clearing fabric CLI (v0.2.1)
+	fmt.Fprintln(os.Stderr, `rail — deterministic clearing fabric CLI (v0.2.2)
   rail version
-  rail init [--dir D] [--force] [--json]
+  rail init [--dir D | --workspace D] [--force] [--json]
   rail policy compile --file F [--out F] [--json]
   rail policy check --file F [--json]
   rail policy explain --file F [--resource ID] [--op OP] [--amount N] [--json|--pretty]
@@ -105,7 +105,7 @@ func usage() {
   rail doctor [--workspace D] [--json]
   rail recover --workspace D [--dry-run] [--repair-tail] [--json]
   rail audit query [--since DURATION] [--decision ALLOW|DENY|ESCROW] [--reason CODE] [--workspace D] [--json]
-  rail exec [--config F] [--workload-id HEX32] [--amount N] [--resource N]
+  rail exec [--workspace D] [--config F] [--workload-id HEX32] [--amount N] [--resource N]
             [--idempotency-key HEX32] [--policy F] [--no-policy]
             [--require-i1] [--external-isolation] [--namespace] [--sandbox] [--json] -- CMD [ARGS...]
   rail approve [--workspace D] [--escrow-id HEX32] [--no-exec] [--json]
@@ -114,16 +114,16 @@ func usage() {
   rail lease delegate|issue --parent <lease-id|root> --spend-limit MICROS --ttl DURATION
                             [--scope PATTERN]... [--method METHOD]... [--workspace D] [--json]
   rail lease list|revoke <id> [--reason TEXT] [--workspace D] [--json]
-  rail verify receipt --receipt F --entry F --pub HEX [--mldsa-pub HEX] [--alg 8|19|both] [--json|--pretty]
-  rail verify consistency --receipt F --old-root HEX --new-root HEX --pub HEX
-                          [--mldsa-pub HEX] [--alg 8|19|both] [--json|--pretty]
+  rail verify receipt --receipt F --entry F (--pub HEX | --pub-file F) [--mldsa-pub HEX | --mldsa-pub-file F] [--alg 8|19|both] [--json|--pretty]
+  rail verify consistency --receipt F --old-root HEX --new-root HEX (--pub HEX | --pub-file F)
+                          [--mldsa-pub HEX | --mldsa-pub-file F] [--alg 8|19|both] [--json|--pretty]
   rail verify checkpoint --body F --bundle F --log-pub HEX --witness-pubs HEX[,HEX] [--alg 8|19|both] [--json|--pretty]
   rail verify entry --entry F [--json|--pretty]   (structural canonical-CBOR decode only; no signature check)
-  rail verify bundle --bundle F --pub HEX [--mldsa-pub HEX] [--require-hardware]
+  rail verify bundle --bundle F (--pub HEX | --pub-file F) [--mldsa-pub HEX | --mldsa-pub-file F] [--require-hardware]
                      [--allow-private-hosts] [--allow-embedded-keys] [--json|--pretty]
-  rail verify trust-bundle --bundle F --pub HEX [--mldsa-pub HEX] [--allow-embedded-keys] [--json]
+  rail verify trust-bundle --bundle F (--pub HEX | --pub-file F) [--mldsa-pub HEX | --mldsa-pub-file F] [--allow-embedded-keys] [--json]
   rail platforms [--json]
-  rail serve [--config F] [--listen ADDR] [--allow-private-hosts]
+  rail serve [--workspace D] [--config F] [--listen ADDR] [--allow-private-hosts]
              [--webhook-url URL] [--webhook-secret-file F] [--webhook-signing-key-file F]
              [--metrics-addr ADDR] [--json]
   rail proof export --url URL --sequence N --out F [--json]
@@ -172,7 +172,7 @@ func runVerify(args []string) int {
 	case "trust-bundle":
 		return verifyTrustBundle(args[1:])
 	default:
-		fmt.Fprintln(os.Stderr, "USAGE: verify receipt|consistency|checkpoint|entry")
+		fmt.Fprintln(os.Stderr, "USAGE: verify receipt|consistency|checkpoint|entry|bundle|trust-bundle")
 		return exitUsage
 	}
 }
@@ -219,31 +219,44 @@ func verifyReceipt(args []string) int {
 	receiptPath := fs.String("receipt", "", "receipt file")
 	entryPath := fs.String("entry", "", "entry CBOR file")
 	pubHex := fs.String("pub", "", "Ed25519 public key hex")
+	pubFile := fs.String("pub-file", "", "file containing Ed25519 public key hex")
 	mldsaPubHex := fs.String("mldsa-pub", "", "ML-DSA-65 public key hex for hybrid receipts")
+	mldsaPubFile := fs.String("mldsa-pub-file", "", "file containing ML-DSA-65 public key hex")
 	alg := fs.String("alg", "", "allowed alg: 8, 19, or both")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	pretty := fs.Bool("pretty", false, "human-friendly output")
 	if ok, code := parse(fs, args); !ok {
 		return code
 	}
+	if ok, code := rejectPositionalArgs(fs); !ok {
+		return code
+	}
 	out, ocode := outputFlags(jsonOut, pretty, *receiptPath)
 	if ocode != exitOK {
 		return ocode
 	}
-	if *receiptPath == "" || *entryPath == "" || *pubHex == "" {
+	pubVal, keyErr, keyCode := resolveKeyFlag("pub", "pub-file", *pubHex, *pubFile)
+	if keyCode != exitOK {
+		return failUsageKey(keyErr)
+	}
+	mlVal, mlErr, mlCode := resolveKeyFlag("mldsa-pub", "mldsa-pub-file", *mldsaPubHex, *mldsaPubFile)
+	if mlCode != exitOK {
+		return failUsageKey(mlErr)
+	}
+	if *receiptPath == "" || *entryPath == "" || pubVal == "" {
 		return out.fail(core.ErrInvalidArgument, "missing receipt, entry, or pub")
 	}
 	policy, perr := policyFromAlg(*alg)
 	if perr != nil {
 		return out.fail(perr.Code, perr.Detail)
 	}
-	pub, kerr := parseHex(*pubHex, ed25519.PublicKeySize)
+	pub, kerr := parseHex(pubVal, ed25519.PublicKeySize)
 	if kerr != nil {
 		return out.fail(kerr.Code, kerr.Detail)
 	}
 	var mlPub *mldsa65.PublicKey
-	if strings.TrimSpace(*mldsaPubHex) != "" {
-		mlBytes, merr := parseHex(*mldsaPubHex, 1952)
+	if mlVal != "" {
+		mlBytes, merr := parseHex(mlVal, 1952)
 		if merr != nil {
 			return out.fail(merr.Code, merr.Detail)
 		}
@@ -295,31 +308,44 @@ func verifyConsistency(args []string) int {
 	oldRootHex := fs.String("old-root", "", "old root hex")
 	newRootHex := fs.String("new-root", "", "new root hex")
 	pubHex := fs.String("pub", "", "Ed25519 public key hex")
+	pubFile := fs.String("pub-file", "", "file containing Ed25519 public key hex")
 	mldsaPubHex := fs.String("mldsa-pub", "", "ML-DSA-65 public key hex for hybrid receipts")
+	mldsaPubFile := fs.String("mldsa-pub-file", "", "file containing ML-DSA-65 public key hex")
 	alg := fs.String("alg", "", "allowed alg: 8, 19, or both")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	pretty := fs.Bool("pretty", false, "human-friendly output")
 	if ok, code := parse(fs, args); !ok {
 		return code
 	}
+	if ok, code := rejectPositionalArgs(fs); !ok {
+		return code
+	}
 	out, ocode := outputFlags(jsonOut, pretty, *receiptPath)
 	if ocode != exitOK {
 		return ocode
 	}
-	if *receiptPath == "" || *oldRootHex == "" || *newRootHex == "" || *pubHex == "" {
+	pubVal, keyErr, keyCode := resolveKeyFlag("pub", "pub-file", *pubHex, *pubFile)
+	if keyCode != exitOK {
+		return failUsageKey(keyErr)
+	}
+	mlVal, mlErr, mlCode := resolveKeyFlag("mldsa-pub", "mldsa-pub-file", *mldsaPubHex, *mldsaPubFile)
+	if mlCode != exitOK {
+		return failUsageKey(mlErr)
+	}
+	if *receiptPath == "" || *oldRootHex == "" || *newRootHex == "" || pubVal == "" {
 		return out.fail(core.ErrInvalidArgument, "missing receipt, roots, or pub")
 	}
 	policy, perr := policyFromAlg(*alg)
 	if perr != nil {
 		return out.fail(perr.Code, perr.Detail)
 	}
-	pub, kerr := parseHex(*pubHex, ed25519.PublicKeySize)
+	pub, kerr := parseHex(pubVal, ed25519.PublicKeySize)
 	if kerr != nil {
 		return out.fail(kerr.Code, kerr.Detail)
 	}
 	var mlPub *mldsa65.PublicKey
-	if strings.TrimSpace(*mldsaPubHex) != "" {
-		mlBytes, merr := parseHex(*mldsaPubHex, 1952)
+	if mlVal != "" {
+		mlBytes, merr := parseHex(mlVal, 1952)
 		if merr != nil {
 			return out.fail(merr.Code, merr.Detail)
 		}
@@ -378,6 +404,9 @@ func verifyCheckpoint(args []string) int {
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	pretty := fs.Bool("pretty", false, "human-friendly output")
 	if ok, code := parse(fs, args); !ok {
+		return code
+	}
+	if ok, code := rejectPositionalArgs(fs); !ok {
 		return code
 	}
 	out, ocode := outputFlags(jsonOut, pretty, *bundlePath)
@@ -454,6 +483,9 @@ func verifyEntry(args []string) int {
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	pretty := fs.Bool("pretty", false, "human-friendly output")
 	if ok, code := parse(fs, args); !ok {
+		return code
+	}
+	if ok, code := rejectPositionalArgs(fs); !ok {
 		return code
 	}
 	out, ocode := outputFlags(jsonOut, pretty, *entryPath)
@@ -606,4 +638,52 @@ func parse(fs *flag.FlagSet, args []string) (bool, int) {
 		return false, exitUsage
 	}
 	return true, exitOK
+}
+
+// rejectPositionalArgs fails closed when a subcommand that takes no
+// positional arguments receives trailing tokens. Go's flag package stops
+// parsing at the first non-flag token, so silently ignoring extras can drop
+// flags the user intended to pass.
+func rejectPositionalArgs(fs *flag.FlagSet) (bool, int) {
+	if fs.NArg() == 0 {
+		return true, exitOK
+	}
+	fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": unexpected argument "+sanitizeTerminal(fs.Arg(0)))
+	return false, exitUsage
+}
+
+// resolveKeyFlag resolves a public-key flag that may be supplied inline
+// (hex) or via a file. Passing both forms is rejected with exit 1. Files are
+// read directly in Go and whitespace/newlines trimmed so commands work in
+// PowerShell, cmd.exe, Bash and Zsh without $(cat ...) substitution.
+func resolveKeyFlag(flagName, fileFlag, inline, filePath string) (string, string, int) {
+	inline = strings.TrimSpace(inline)
+	filePath = strings.TrimSpace(filePath)
+	if inline != "" && filePath != "" {
+		return "", core.ErrInvalidArgument + ": --" + flagName + " and --" + fileFlag + " are mutually exclusive", exitUsage
+	}
+	if filePath != "" {
+		fi, err := os.Stat(filePath)
+		if err != nil || fi.IsDir() {
+			return "", core.ErrInvalidArgument + ": cannot read --" + fileFlag + " file", exitUsage
+		}
+		if fi.Size() > 4096 {
+			return "", core.ErrInvalidArgument + ": --" + fileFlag + " file is too large", exitUsage
+		}
+		data, rerr := os.ReadFile(filePath)
+		if rerr != nil {
+			return "", core.ErrInvalidArgument + ": cannot read --" + fileFlag + " file", exitUsage
+		}
+		val := strings.TrimSpace(string(data))
+		if val == "" {
+			return "", core.ErrInvalidArgument + ": --" + fileFlag + " file is empty", exitUsage
+		}
+		return val, "", exitOK
+	}
+	return inline, "", exitOK
+}
+
+func failUsageKey(errMsg string) int {
+	fmt.Fprintln(os.Stderr, sanitizeTerminal(errMsg))
+	return exitUsage
 }

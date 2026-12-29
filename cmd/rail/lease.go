@@ -61,6 +61,9 @@ func runLeaseDelegate(args []string, rootIssue bool) int {
 	if ok, code := parse(fs, args); !ok {
 		return code
 	}
+	if ok, code := rejectPositionalArgs(fs); !ok {
+		return code
+	}
 	if rootIssue && *parent == "" {
 		*parent = "root"
 	}
@@ -91,6 +94,9 @@ func runLeaseList(args []string) int {
 	if ok, code := parse(fs, args); !ok {
 		return code
 	}
+	if ok, code := rejectPositionalArgs(fs); !ok {
+		return code
+	}
 	leases, err := core.ListDelegationLeases(delegationStorePath(*workspace))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Code+": "+sanitizeTerminal(err.Detail))
@@ -119,6 +125,9 @@ func runLeaseRevoke(args []string) int {
 	reason := fs.String("reason", "revoked", "revocation reason")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	if ok, code := parse(fs, args[1:]); !ok {
+		return code
+	}
+	if ok, code := rejectPositionalArgs(fs); !ok {
 		return code
 	}
 	n, err := core.RevokeDelegationLease(delegationStorePath(*workspace), id, *reason, uint64(time.Now().UnixMilli()))

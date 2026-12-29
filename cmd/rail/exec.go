@@ -80,6 +80,7 @@ func runExec(args []string) int {
 	fs := flag.NewFlagSet("exec", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	cfgPath := fs.String("config", "", "exec config JSON (default rail.workspace.json when present)")
+	workspaceFlag := fs.String("workspace", "", "workspace directory (resolves rail.workspace.json and .rail/policy.bin)")
 	workloadHex := fs.String("workload-id", "", "16-byte workload id hex (default from config)")
 	amountFlag := fs.Int64("amount", -1, "override amount_minor for launch authorization")
 	resourceFlag := fs.Uint64("resource", 0, "override resource_id for launch authorization")
@@ -95,14 +96,22 @@ func runExec(args []string) int {
 		return code
 	}
 	childArgs := fs.Args()
-	configPath := *cfgPath
+	workspaceDir := strings.TrimSpace(*workspaceFlag)
+	if workspaceDir != "" && strings.TrimSpace(*cfgPath) != "" {
+		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": --workspace and --config are mutually exclusive")
+		return exitUsage
+	}
+	configPath := strings.TrimSpace(*cfgPath)
+	if configPath == "" && workspaceDir != "" {
+		configPath = filepath.Join(workspaceDir, "rail.workspace.json")
+	}
 	if configPath == "" {
 		if _, err := os.Stat("rail.workspace.json"); err == nil {
 			configPath = "rail.workspace.json"
 		}
 	}
 	if configPath == "" || len(childArgs) == 0 {
-		fmt.Fprintln(os.Stderr, "USAGE: exec [--config F] -- CMD [ARGS...]")
+		fmt.Fprintln(os.Stderr, "USAGE: exec [--workspace D] [--config F] -- CMD [ARGS...]")
 		return exitUsage
 	}
 	cfg, cerr := loadWorkspaceConfig(configPath)
@@ -164,9 +173,15 @@ func runExec(args []string) int {
 	// child starts so a durable receipt always precedes the launched effect.
 	var artifacts *receiptArtifacts
 	policyPath := ""
-	if *policyFlag != "" {
+	if strings.TrimSpace(*policyFlag) != "" {
 		policyPath = *policyFlag
-	} else if cfg.Policy != "" {
+	} else if workspaceDir != "" {
+		candidate := filepath.Join(workspaceDir, ".rail", "policy.bin")
+		if fi, serr := os.Stat(candidate); serr == nil && !fi.IsDir() {
+			policyPath = candidate
+		}
+	}
+	if policyPath == "" && cfg.Policy != "" {
 		policyPath = resolvePath(baseDir, cfg.Policy)
 	}
 	if !*noPolicy && policyPath != "" {
@@ -327,7 +342,12 @@ func runExec(args []string) int {
 		}
 		emitJSON(m)
 	}
-	return runChildWorkload(baseDir, cfg, wlHex, childArgs, *external, *requireI1, *namespace, effectiveSandbox, "", os.Stdout, beforeRun)
+	childStdout := os.Stdout
+	if *jsonOut {
+		// Keep stdout a single JSON document; child output goes to stderr.
+		childStdout = os.Stderr
+	}
+	return runChildWorkload(baseDir, cfg, wlHex, childArgs, *external, *requireI1, *namespace, effectiveSandbox, "", childStdout, beforeRun)
 }
 
 func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPolicy, idem [16]byte, env []byte, wlHex string, resourceID uint64, amount int64, fencing uint64, childArgs []string, namespace, sandbox bool) *core.Error {
