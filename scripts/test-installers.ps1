@@ -9,6 +9,21 @@ $work = Join-Path ([System.IO.Path]::GetTempPath()) ('rail-installer-test-' + [G
 $server = $null
 $failed = $false
 
+function Get-Sha256Hex {
+    param([string]$Path)
+    $stream = $null
+    $hasher = $null
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        $hasher = [System.Security.Cryptography.SHA256]::Create()
+        $bytes = $hasher.ComputeHash($stream)
+        return ([BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant())
+    } finally {
+        if ($hasher) { $hasher.Dispose() }
+        if ($stream) { $stream.Dispose() }
+    }
+}
+
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
 }
@@ -30,7 +45,7 @@ try {
     $assetName = 'rail_0.2.2_windows_amd64.zip'
     $zipPath = Join-Path $work $assetName
     [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipPath)
-    $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $hash = Get-Sha256Hex -Path $zipPath
 
     $assets = Join-Path $work 'assets'
     New-Item -ItemType Directory -Path $assets -Force | Out-Null

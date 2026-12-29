@@ -49,6 +49,21 @@ function Get-ExpectedHash {
     return $expected
 }
 
+function Get-Sha256Hex {
+    param([string]$Path)
+    $stream = $null
+    $hasher = $null
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        $hasher = [System.Security.Cryptography.SHA256]::Create()
+        $bytes = $hasher.ComputeHash($stream)
+        return ([BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant())
+    } finally {
+        if ($hasher) { $hasher.Dispose() }
+        if ($stream) { $stream.Dispose() }
+    }
+}
+
 function Save-RemoteFile {
     param(
         [string]$Url,
@@ -166,7 +181,7 @@ try {
     }
 
     $expected = Get-ExpectedHash -SumsPath $sumsPath -AssetName $asset
-    $actual = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actual = Get-Sha256Hex -Path $zipPath
     if ($actual -ne $expected) {
         throw "checksum mismatch for $asset (expected $expected, got $actual)"
     }

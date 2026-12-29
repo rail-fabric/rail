@@ -50,6 +50,21 @@ function Invoke-Rail {
     return @{ Code = $code; Out = $stdout; Err = $stderr }
 }
 
+function Get-Sha256Hex {
+    param([string]$Path)
+    $stream = $null
+    $hasher = $null
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        $hasher = [System.Security.Cryptography.SHA256]::Create()
+        $bytes = $hasher.ComputeHash($stream)
+        return ([BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant())
+    } finally {
+        if ($hasher) { $hasher.Dispose() }
+        if ($stream) { $stream.Dispose() }
+    }
+}
+
 function Get-SkillBlock {
     param([string]$Path, [string]$Marker, [string]$Lang)
     $lines = @(Get-Content -LiteralPath $Path)
@@ -163,7 +178,7 @@ func main() {
     $asset = "rail_0.2.2_windows_${arch}.zip"
     $zipPath = Join-Path $Assets $asset
     [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipPath)
-    $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $hash = Get-Sha256Hex -Path $zipPath
     Write-Utf8NoBom (Join-Path $Assets 'SHA256SUMS.txt') ("$hash  $asset`n")
 
     $installScript = Join-Path $Repo 'scripts\install.ps1'

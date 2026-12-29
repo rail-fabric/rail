@@ -38,6 +38,10 @@
      child stdout to stderr; subcommands that accept no positional arguments
      MUST reject stray positional tokens with exit `1`; Windows path quoting
      MUST use double quotes so hints work in `cmd.exe` and PowerShell.
+   - `cmd/rail` tests MUST be OS-portable: assert platform-appropriate shell
+     quoting (`'` on POSIX, `"` on Windows) and OS-aware `init`/`exec` hints
+     (`cmd /c echo` on Windows, `echo` on POSIX), and MUST compile and pass
+     identically on Windows, Linux, and macOS.
 2. **Installers (`scripts/install.sh`, `scripts/install.ps1`):**
    - Both installers MUST verify SHA-256 strictly against `SHA256SUMS.txt`
      (exactly one well-formed non-zero entry for the asset; fail closed on
@@ -47,7 +51,12 @@
      `-Version` default `0.2.2`, `-InstallDir` default
      `$env:USERPROFILE\.local\bin`, TLS 1.2 enforcement, temp-directory cleanup
      in `finally`, `rail_<ver>_windows_<arch>.zip` download/extraction of
-     `rail.exe`, and `rail.exe version` verification.
+     `rail.exe`, and `rail.exe version` verification. It MUST compute SHA-256
+     with pure .NET (`[System.Security.Cryptography.SHA256]::Create()` over
+     `[System.IO.File]::OpenRead`, lowercase hex via `[BitConverter]`, stream
+     and hasher disposed in `finally`) with no `Get-FileHash` or PowerShell
+     module dependency; all PowerShell smoke/test scripts MUST use the same
+     helper so `pwsh -NoProfile` works on minimal runners.
    - Both installers MUST check whether the install directory is on `PATH` and
      print copy-pasteable setup commands for POSIX shells
      (`export PATH="$HOME/.local/bin:$PATH"`) and Windows PowerShell
@@ -125,6 +134,15 @@ tag, hosted CI trigger, merge to `main`, or package publication.
 - `scripts/install.ps1` MUST have no `-SkipChecksum` parameter; checksum
   mismatch and missing SHA256SUMS entry MUST exit non-zero without installing
   `rail.exe`.
+- `scripts/install.ps1`, `scripts/dx_smoke_cross_os.ps1`, and
+  `scripts/test-installers.ps1` MUST NOT call `Get-FileHash`; SHA-256 MUST be
+  computed through `[System.Security.Cryptography.SHA256]::Create()` reading
+  `[System.IO.File]::OpenRead` with deterministic lowercase hex output and
+  disposal in `finally`.
+- `cmd/rail` tests MUST NOT hardcode Windows quoting or Windows-only command
+  syntax; `TestCheckpoint1InitAndExecNextHints` MUST expect single quotes on
+  POSIX and double quotes on Windows and MUST pass `GOOS=linux go test
+  -vet=off -c` compilation plus runtime execution on Linux/macOS.
 - `scripts/install.sh` MUST NOT contain any checksum-skip flag and MUST fail
   closed on missing/malformed/duplicate/zero/mismatched checksum entries.
 - `release-check license` MUST enforce SPDX headers on `.ps1` files; SBOM
@@ -153,6 +171,13 @@ tag, hosted CI trigger, merge to `main`, or package publication.
   only `SKILL.md` fenced blocks (workspace, `rail.toml`, `policy-cases.json`),
   resolves init placeholders, and proves compile/test/exec/verify/escrow/
   approve/serve all succeed without reading `specs/` or `docs/`.
+- **A6 — Module-less PowerShell or Linux-only test failure.** Stopping
+  property: installer and smoke PowerShell scripts use pure .NET SHA-256 with
+  explicit stream/hasher disposal (no `Get-FileHash`), and `cmd/rail` tests
+  branch on `runtime.GOOS` for shell quoting and child command syntax; the
+  Linux test binary compiles under `GOOS=linux go test -vet=off -c` and the
+  real-metal `dx-smoke-cross-os` matrix exercises `ubuntu-24.04`,
+  `macos-latest`, and `windows-latest`.
 - **A5 — Version drift or frozen history rewrite.** Stopping property:
   `TestVersionAlignmentV020` asserts `0.2.2` across Go/Rust/Node/Python/
   Helm/Kustomize/installer; historical changelog/spec/ledger entries remain

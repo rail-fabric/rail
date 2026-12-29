@@ -344,8 +344,12 @@ func TestCheckpoint1InitAndExecNextHints(t *testing.T) {
 	if !strings.Contains(execOut.VerifyCommand, "hint dir") {
 		t.Fatalf("exec verify hint lost workspace path: %q", execOut.VerifyCommand)
 	}
-	if !strings.Contains(execOut.VerifyCommand, `"`) {
-		t.Fatalf("exec verify hint did not quote path with spaces: %q", execOut.VerifyCommand)
+	wantQuote := `"`
+	if runtime.GOOS != "windows" {
+		wantQuote = `'`
+	}
+	if !strings.Contains(execOut.VerifyCommand, wantQuote) {
+		t.Fatalf("exec verify hint did not quote path with spaces for %s: %q", runtime.GOOS, execOut.VerifyCommand)
 	}
 
 	// Child stdout is redirected to stderr in --json mode so JSON stays parseable.

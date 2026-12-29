@@ -40,6 +40,16 @@ and prior ledger history remain unchanged.
 - Active version manifests, lockfiles, Helm/Kustomize defaults, installer
   defaults, workflow artifact names, and docs aligned from `0.2.1` to `0.2.2`.
 
+### Fixed
+
+- `scripts/install.ps1` (and PowerShell smoke/test scripts) compute SHA-256
+  with pure .NET `SHA256.Create()` over `File.OpenRead` instead of
+  `Get-FileHash`, so `pwsh -NoProfile` on minimal Windows runners works without
+  module dependencies.
+- `cmd/rail` tests assert platform-appropriate verify-hint quoting (single
+  quotes on POSIX, double quotes on Windows), fixing Linux CI execution while
+  preserving Windows coverage.
+
 ## [0.2.1] — 2026-12-28 — GATE-0044
 
 `v0.2.1` patch release (`SPEC-038`) with atomic GitHub Immutable Release
