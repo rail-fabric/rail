@@ -175,7 +175,7 @@ func main() {
     $stage = Join-Path $Root 'zip stage'
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $Bin 'rail.exe') -Destination (Join-Path $stage 'rail.exe') -Force
-    $asset = "rail_0.2.2_windows_${arch}.zip"
+    $asset = "rail_0.2.3_windows_${arch}.zip"
     $zipPath = Join-Path $Assets $asset
     [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipPath)
     $hash = Get-Sha256Hex -Path $zipPath
@@ -186,7 +186,7 @@ func main() {
     $installErr = Join-Path $Root 'install.err'
     $installProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $installScript + '"'),
-        '-Version', '0.2.2', '-InstallDir', ('"' + $InstallDir + '"'), '-BaseUrl', ('"http://' + $mockAddr + '"')
+        '-Version', '0.2.3', '-InstallDir', ('"' + $InstallDir + '"'), '-BaseUrl', ('"http://' + $mockAddr + '"')
     ) -Wait -PassThru -RedirectStandardOutput $installOut -RedirectStandardError $installErr
     $installText = ''
     if (Test-Path -LiteralPath $installOut) { $installText += [string](Get-Content -LiteralPath $installOut -Raw -ErrorAction SilentlyContinue) }
@@ -248,8 +248,9 @@ func main() {
 
     $r = Invoke-Rail @('exec', '--workspace', $Ws, '--idempotency-key', '22222222222222222222222222222222', '--json', '--', 'cmd', '/c', 'echo', 'CHILD_STDOUT_SENTINEL')
     if ($r.Code -ne 0) { Fail "exec --json failed ($($r.Code)): $($r.Out) $($r.Err)" }
-    try { $null = $r.Out | ConvertFrom-Json } catch { Fail "exec --json stdout is not valid JSON: $($r.Out)" }
-    if ($r.Out.Contains('CHILD_STDOUT_SENTINEL')) { Fail 'child stdout leaked into exec --json stdout' }
+    try { $execJson = $r.Out | ConvertFrom-Json } catch { Fail "exec --json stdout is not valid JSON: $($r.Out)" }
+    if (-not $execJson.child_stdout -or -not ([string]$execJson.child_stdout).Contains('CHILD_STDOUT_SENTINEL')) { Fail "exec --json child_stdout missing sentinel: $($r.Out)" }
+    if ($null -eq $execJson.PSObject.Properties['child_stderr']) { Fail "exec --json missing child_stderr: $($r.Out)" }
     if (-not $r.Err.Contains('CHILD_STDOUT_SENTINEL')) { Fail 'child output missing from stderr' }
 
     $receipts = Join-Path $Ws '.rail\receipts'
@@ -316,6 +317,31 @@ func main() {
     if ($r.Out -notmatch '"verified":true') { Fail "trust-bundle output not verified: $($r.Out)" }
     try { $tb = $r.Out | ConvertFrom-Json } catch { Fail "trust-bundle JSON invalid: $($r.Out)" }
     if (-not $tb.verified) { Fail "trust-bundle not verified: $($r.Out)" }
+
+    # Standard MCP JSON-RPC 2.0 discovery (initialize + tools/list, no Mcp-Method header).
+    $initBody = '{"jsonrpc":"2.0","id":"smoke-init","method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"dx-smoke","version":"1"}}}'
+    $initResp = Invoke-WebRequest -Uri "http://$listen/mcp" -Method Post -ContentType 'application/json' -Body $initBody -UseBasicParsing -ErrorAction Stop
+    if ($initResp.StatusCode -ne 200) { Fail "POST /mcp initialize status $($initResp.StatusCode)" }
+    try { $initJson = $initResp.Content | ConvertFrom-Json } catch { Fail "initialize response not JSON: $($initResp.Content)" }
+    if ($initJson.result.protocolVersion -ne '2026-07-28' -or $initJson.result.serverInfo.name -ne 'rail-mcp-gateway' -or $initJson.result.serverInfo.version -ne '0.2.3' -or $null -eq $initJson.result.capabilities.tools) {
+        Fail "unexpected initialize result: $($initResp.Content)"
+    }
+    $listBody = '{"jsonrpc":"2.0","id":"smoke-list","method":"tools/list"}'
+    $listResp = Invoke-WebRequest -Uri "http://$listen/mcp" -Method Post -ContentType 'application/json' -Body $listBody -UseBasicParsing -ErrorAction Stop
+    if ($listResp.StatusCode -ne 200) { Fail "POST /mcp tools/list status $($listResp.StatusCode)" }
+    try { $listJson = $listResp.Content | ConvertFrom-Json } catch { Fail "tools/list response not JSON: $($listResp.Content)" }
+    $toolNames = @($listJson.result.tools | ForEach-Object { $_.name })
+    if ($toolNames -notcontains 'echo') { Fail "tools/list missing echo: $($listResp.Content)" }
+    # Fail-closed tools/call validation: missing tool name and malformed JSON-RPC.
+    $badBody = '{"jsonrpc":"2.0","id":"smoke-bad","method":"tools/call","params":{"arguments":{}}}'
+    $badResp = Invoke-WebRequest -Uri "http://$listen/mcp" -Method Post -ContentType 'application/json' -Body $badBody -UseBasicParsing -ErrorAction Stop
+    if ($badResp.StatusCode -ne 200) { Fail "fail-closed tools/call status $($badResp.StatusCode)" }
+    try { $badJson = $badResp.Content | ConvertFrom-Json } catch { Fail "tools/call error not JSON: $($badResp.Content)" }
+    if ($badJson.error.code -ne -32602 -and $badJson.error.code -ne -32600) { Fail "missing tool name not rejected fail-closed: $($badResp.Content)" }
+    $malBody = '{"jsonrpc":'
+    $malResp = Invoke-WebRequest -Uri "http://$listen/mcp" -Method Post -ContentType 'application/json' -Body $malBody -UseBasicParsing -ErrorAction Stop
+    try { $malJson = $malResp.Content | ConvertFrom-Json } catch { Fail "malformed response not JSON: $($malResp.Content)" }
+    if ($malJson.error.code -ne -32600 -and $malJson.error.code -ne -32602) { Fail "malformed JSON-RPC not rejected fail-closed: $($malResp.Content)" }
 
     if ($serveProc -and -not $serveProc.HasExited) {
         try { $serveProc.Kill() } catch {

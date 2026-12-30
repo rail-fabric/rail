@@ -26,7 +26,7 @@ labels, and diagnostics cannot inject ANSI or terminal control sequences.
   `rail_<ver>_windows_<arch>.zip`), requires exactly one matching non-zero
   entry in `SHA256SUMS.txt`, verifies SHA-256, and installs atomically.
 - Windows PowerShell: `powershell -ExecutionPolicy Bypass -File
-  scripts/install.ps1 [-Version 0.2.2] [-InstallDir "$env:USERPROFILE\.local\bin"]`
+  scripts/install.ps1 [-Version 0.2.3] [-InstallDir "$env:USERPROFILE\.local\bin"]`
   enforces TLS 1.2, downloads `rail_<ver>_windows_<arch>.zip` and
   `SHA256SUMS.txt` into a cleaned-up temp directory, verifies SHA-256 strictly
   (missing entry or mismatch exits non-zero; there is no `-SkipChecksum`
@@ -198,7 +198,9 @@ material from its output. It checks:
 - monotonic vs. wall clock sanity (no backwards jump, boot clock advancing);
 - key file permissions (`0600`) for `rail.secret`, `.rail/approver.key`,
   `.rail/attest.key`, and `.rail/mldsa.key` (Windows reports NTFS ACL advisory
-  warnings because POSIX bits are not enforced there);
+  warnings because POSIX bits are not enforced there, with copy-pasteable
+  `icacls rail.secret /inheritance:r /grant:r "%USERNAME%:(R,W)"` remediation
+  for `rail.secret` and the `.rail` key files alongside POSIX `chmod 600`);
 - TLS/CA and corporate proxy environment variables (`HTTPS_PROXY`,
   `HTTP_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, and workspace
   `tls_ca_file`); proxy credentials are redacted;
@@ -224,7 +226,10 @@ Expected highlights:
 - `rail exec` prints `rail: launch receipt written: ...` and the exact verify
   command (including `--mldsa-pub`) on stderr; the child sees no
   `RAIL_SECRET`, `*_KEY`, `*_TOKEN`, or `*_PASSWORD` variables from the parent
-  environment.
+  environment. `rail exec --json` emits one JSON document on stdout including
+  bounded, secret-redacted, UTF-8-safe `child_stdout` and `child_stderr`
+  fields (64 KiB per stream, `[truncated]` when clipped) while still streaming
+  child output to stderr.
 - `rail verify receipt --pretty` prints `RAIL RECEIPT VERIFIED` with root,
   sequence, and source and exits `0`. A tampered receipt or entry prints
   `RAIL VERIFY FAILED` and exits `2`; omitting `--mldsa-pub` on a hybrid
@@ -332,7 +337,7 @@ enables the flag.
 
 | Endpoint | Method | Purpose |
 |----------|--------|---------|
-| `/mcp` | `POST` | Stateless MCP `2026-07-28` `tools/call` endpoint. Requires `Mcp-Method: tools/call`, `Mcp-Name: <tool>`, and `MCP-Protocol-Version: 2026-07-28`; optional `Idempotency-Key`. Sessions are rejected. JSON-RPC error responses echo the request `id` when the body is a strict JSON object. |
+| `/mcp` | `POST` | Stateless MCP `2026-07-28` JSON-RPC 2.0 endpoint. Standard `initialize` and `tools/list` work with or without `Mcp-Method` headers (read-only, no clearing receipt); `tools/call` accepts the JSON-RPC method and/or `Mcp-Method: tools/call` plus `Mcp-Name` or `params.name` and enforces policy/spend/rate/idempotency/escrow clearing with `Rail-Clearing-Receipt` + `Content-Digest`. `MCP-Protocol-Version: 2026-07-28` is required when present; sessions are rejected; malformed requests fail closed with JSON-RPC `-32600`/`-32602` and error responses echo the request `id` when the body is a strict JSON object. |
 | `http://127.0.0.1:8787` | `HTTP` proxy / `CONNECT` | Forward proxy for `HTTP_PROXY`/`HTTPS_PROXY` clients. Disallowed hosts return `403`; redirects are refused. |
 | `/healthz` | `GET` | Authority liveness: `200 {"status":"ok"}` only while the authority lease can authorize; `503` with the authority error code otherwise. |
 | `/.well-known/rail-trust-bundle.json` | `GET`, `HEAD` | Signed canonical-JSON trust bundle (Ed25519 + optional ML-DSA-65) with log key, policy hash, witness epochs, attestation policy, and escrow approvers. Cacheable (`ETag`, `304`, `Cache-Control: public, max-age=30`). |

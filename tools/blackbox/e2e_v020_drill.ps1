@@ -26,5 +26,5 @@ if (-not $bash) {
 }
 & $bash (Join-Path $PSScriptRoot "e2e_v020_drill.sh")
 if ($LASTEXITCODE -ne 0) {
-    throw "enterprise v0.2.2 drill failed (exit $LASTEXITCODE)"
+    throw "enterprise v0.2.3 drill failed (exit $LASTEXITCODE)"
 }

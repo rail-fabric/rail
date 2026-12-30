@@ -322,6 +322,18 @@ func runExec(args []string) int {
 		}
 	}
 
+	var childCap *childOutputCapture
+	childStdout := io.Writer(os.Stdout)
+	childStderr := io.Writer(os.Stderr)
+	if *jsonOut {
+		// Keep stdout a single JSON document; child output streams to stderr
+		// and is captured (bounded, redacted) for the final JSON fields.
+		childCap = newChildOutputCapture(maxChildOutputBytes)
+		childStdout = childCap.StdoutWriter()
+		childStderr = childCap.StderrWriter()
+	}
+	var resultMeta map[string]any
+	started := false
 	beforeRun := func(sockPath string) {
 		if !*jsonOut {
 			return
@@ -340,14 +352,16 @@ func runExec(args []string) int {
 			m["receipt"] = artifacts
 			m["verify_command"] = artifacts.VerifyCommand
 		}
-		emitJSON(m)
+		resultMeta = m
+		started = true
 	}
-	childStdout := os.Stdout
-	if *jsonOut {
-		// Keep stdout a single JSON document; child output goes to stderr.
-		childStdout = os.Stderr
+	code := runChildWorkload(baseDir, cfg, wlHex, childArgs, *external, *requireI1, *namespace, effectiveSandbox, "", childStdout, childStderr, childCap, beforeRun)
+	if *jsonOut && started && resultMeta != nil {
+		resultMeta["child_stdout"] = childCap.Stdout()
+		resultMeta["child_stderr"] = childCap.Stderr()
+		emitJSON(resultMeta)
 	}
-	return runChildWorkload(baseDir, cfg, wlHex, childArgs, *external, *requireI1, *namespace, effectiveSandbox, "", childStdout, beforeRun)
+	return code
 }
 
 func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPolicy, idem [16]byte, env []byte, wlHex string, resourceID uint64, amount int64, fencing uint64, childArgs []string, namespace, sandbox bool) *core.Error {
@@ -381,7 +395,7 @@ func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPo
 	return nil
 }
 
-func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childArgs []string, external, requireI1, namespace, sandbox bool, workingDir string, stdout io.Writer, beforeRun func(sockPath string)) int {
+func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childArgs []string, external, requireI1, namespace, sandbox bool, workingDir string, stdout, stderr io.Writer, capture *childOutputCapture, beforeRun func(sockPath string)) int {
 	secretPath := resolvePath(baseDir, cfg.SecretFile)
 	secretBuf, secretLen, serr := core.ReadLockedFile(secretPath, core.MaxSecretBytes)
 	if serr != nil {
@@ -400,6 +414,9 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 	if len(secret) == 0 {
 		fmt.Fprintln(os.Stderr, core.ErrCustodianDenied+": empty secret")
 		return exitUsage
+	}
+	if capture != nil {
+		capture.SetSecret(secret)
 	}
 
 	ctx := context.Background()
@@ -601,8 +618,11 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 	if stdout == nil {
 		stdout = os.Stdout
 	}
+	if stderr == nil {
+		stderr = os.Stderr
+	}
 	cmd.Stdout = stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = stderr
 	cmd.ExtraFiles = nil
 	if namespace && !sandbox {
 		if err := applyIsolation(cmd); err != nil {

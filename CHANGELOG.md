@@ -3,6 +3,38 @@
 
 # Changelog
 
+## [0.2.3] — 2026-12-30 — GATE-0048
+
+`v0.2.3` cross-OS DX and MCP polish release (`SPEC-041`). Version manifests and
+active docs align to `0.2.3`; frozen `SPEC-000`–`SPEC-040` and prior ledger
+history remain unchanged.
+
+### Added
+
+- Standard MCP JSON-RPC 2.0 discovery on `POST /mcp`: `initialize`
+  (`protocolVersion: "2026-07-28"`, `serverInfo: {"name":"rail-mcp-gateway",
+  "version":"0.2.3"}`, `capabilities.tools`) and deterministic `tools/list`
+  descriptors are accepted with or without `Mcp-Method`/`Mcp-Name` headers and
+  emit no mutation receipt. `tools/call` accepts the JSON-RPC method and/or
+  `Mcp-Method` header while preserving fail-closed tool-name, policy, spend,
+  rate, idempotency, escrow, and clearing enforcement.
+- `rail doctor` Windows `key_permissions` remediation now includes concrete
+  `icacls` commands (`icacls rail.secret /inheritance:r /grant:r
+  "%USERNAME%:(R,W)"`, plus `.rail` key files) alongside the POSIX `chmod 600`
+  guidance.
+- `rail exec --json` now includes bounded (64 KiB), secret-redacted,
+  UTF-8-safe `child_stdout` and `child_stderr` fields in its single JSON
+  document while continuing to stream child output to stderr.
+- Cross-OS smoke scripts verify standard JSON-RPC `initialize` + `tools/list`
+  and fail-closed `tools/call` validation; the `dx-smoke-cross-os` macOS matrix
+  entry moved to `macos-15` (Apple Silicon `darwin/arm64`).
+
+### Changed
+
+- All version manifests, lockfiles, installer defaults, Helm/Kustomize
+  defaults, workflow artifact names, CI labels, and active docs aligned from
+  `0.2.2` to `0.2.3`.
+
 ## [0.2.2] — 2026-12-29 — GATE-0046
 
 `v0.2.2` developer-experience and cross-OS hardening release (`SPEC-040`).

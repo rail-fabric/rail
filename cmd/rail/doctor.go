@@ -80,6 +80,22 @@ func runDoctor(args []string) int {
 	return exitVerify
 }
 
+// keyPermissionsRemediation returns copy-pasteable key-file permission
+// remediation for the target OS. Windows includes concrete NTFS icacls
+// commands alongside the POSIX chmod 600 guidance.
+func keyPermissionsRemediation(goos string) string {
+	const posix = "chmod 600 rail.secret .rail/approver.key .rail/attest.key .rail/mldsa.key"
+	if goos != "windows" {
+		return posix
+	}
+	return `on Windows restrict key files with NTFS ACLs: ` +
+		`icacls rail.secret /inheritance:r /grant:r "%USERNAME%:(R,W)" && ` +
+		`icacls .rail\approver.key /inheritance:r /grant:r "%USERNAME%:(R,W)" && ` +
+		`icacls .rail\attest.key /inheritance:r /grant:r "%USERNAME%:(R,W)" && ` +
+		`icacls .rail\mldsa.key /inheritance:r /grant:r "%USERNAME%:(R,W)"; ` +
+		`on POSIX run: ` + posix
+}
+
 func buildDoctorReport(workspace string) doctorReport {
 	baseDir := workspace
 	configPath := filepath.Join(baseDir, "rail.workspace.json")
@@ -223,11 +239,11 @@ func buildDoctorReport(workspace string) doctorReport {
 			Action: "initialize the workspace first: rail init --dir " + shellQuote(baseDir)})
 	case len(keyFailures) > 0:
 		add(doctorCheck{Name: "key_permissions", Status: doctorFail, Detail: strings.Join(keyFailures, "; "),
-			Action: "restore missing keys or run: chmod 600 rail.secret .rail/approver.key .rail/attest.key .rail/mldsa.key"})
+			Action: "restore missing keys or run: " + keyPermissionsRemediation(runtime.GOOS)})
 	case len(keyWarnings) > 0:
 		add(doctorCheck{Name: "key_permissions", Status: doctorWarn,
 			Detail: fmt.Sprintf("%d key files checked; %s", keyChecked, strings.Join(keyWarnings, "; ")),
-			Action: "on Windows restrict key files with NTFS ACLs to the service account; on POSIX enforce 0600"})
+			Action: keyPermissionsRemediation(runtime.GOOS)})
 	default:
 		add(doctorCheck{Name: "key_permissions", Status: doctorPass,
 			Detail: fmt.Sprintf("%d key files have mode 0600", keyChecked)})

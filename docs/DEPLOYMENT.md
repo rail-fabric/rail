@@ -53,7 +53,7 @@ kubectl -n rail create secret generic rail-secret \
   --from-file=rail.secret
 helm install rail ./deploy/helm/rail -n rail \
   --set image.repository=ghcr.io/rail-fabric/rail \
-  --set image.tag=0.2.2
+  --set image.tag=0.2.3
 ```
 
 Key values in `deploy/helm/rail/values.yaml`: `replicaCount`, `image.*`,

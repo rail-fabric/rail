@@ -352,21 +352,25 @@ func TestCheckpoint1InitAndExecNextHints(t *testing.T) {
 		t.Fatalf("exec verify hint did not quote path with spaces for %s: %q", runtime.GOOS, execOut.VerifyCommand)
 	}
 
-	// Child stdout is redirected to stderr in --json mode so JSON stays parseable.
+	// Child output is captured into bounded JSON fields while still streaming
+	// to stderr so stdout stays a single parseable JSON document.
 	code, stdout, stderr = captureRun(t, "exec", "--workspace", dir, "--json", "--",
 		os.Args[0], "-test.run=^TestExecChildPrinter$")
 	if code != exitOK {
 		t.Fatalf("exec --json child exit %d: %s %s", code, stdout, stderr)
 	}
-	if strings.Contains(stdout, "CHILD_STDOUT_MARKER") {
-		t.Fatalf("child stdout corrupted JSON output: %q", stdout)
-	}
 	if !strings.Contains(stderr, "CHILD_STDOUT_MARKER") {
 		t.Fatalf("child stdout missing from stderr: %q", stderr)
 	}
-	var single map[string]any
+	var single struct {
+		ChildStdout string `json:"child_stdout"`
+		ChildStderr string `json:"child_stderr"`
+	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &single); err != nil {
 		t.Fatalf("exec --json stdout with child output: %v (%q)", err, stdout)
+	}
+	if !strings.Contains(single.ChildStdout, "CHILD_STDOUT_MARKER") {
+		t.Fatalf("exec --json child_stdout missing marker: %q", single.ChildStdout)
 	}
 }
 

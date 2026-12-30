@@ -71,7 +71,7 @@ action.
 
   offline verification (no network, no secrets):
     rail verify receipt|bundle|trust-bundle|checkpoint
-    rail-verify 0.2.2 (Rust) · @rail-fabric/sdk 0.2.2 (Node) · rail-sdk 0.2.2
+    rail-verify 0.2.3 (Rust) · @rail-fabric/sdk 0.2.3 (Node) · rail-sdk 0.2.3
 ```
 
 Deep architecture, cross-OS matrix, attestation providers, and benchmark
@@ -83,16 +83,16 @@ reference: [`docs/CLI.md`](docs/CLI.md). Threat model and residual risks:
 
 ```bash
 # Verified binary install (checks SHA256SUMS.txt; no skip-verification flag).
-bash scripts/install.sh --version 0.2.2
+bash scripts/install.sh --version 0.2.3
 
 # Read-only 3 AM diagnostic with concrete next actions (redacts secrets).
 rail doctor --workspace .
 
 # Hardened container: distroless, non-root, read-only-rootfs compatible.
-docker build -t rail:0.2.2 .
+docker build -t rail:0.2.3 .
 docker run --rm --read-only --cap-drop=ALL --security-opt no-new-privileges \
   -v rail-state:/workspace -v "$PWD/rail.toml:/workspace/rail.toml:ro" \
-  rail:0.2.2 doctor --workspace /workspace
+  rail:0.2.3 doctor --workspace /workspace
 ```
 
 ```powershell
@@ -188,14 +188,14 @@ Full benchmark and verification evidence: [`docs/ARCHITECTURE.md`](docs/ARCHITEC
 | [`docs/CLI.md`](docs/CLI.md) | Full CLI reference, exit codes, gateway and proxy endpoints, proxy amount/idempotency rules, SDK integration, offline proof export, local checks |
 | [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md) | Assets, attackers, trust boundaries, I1–I5 invariants, same-UID warning, attestation levels, residual risks |
 | [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Kubernetes/Helm chart, Kustomize base, Envoy ext_authz template, probes, metrics, crash recovery, and audit query |
-| [`CHANGELOG.md`](CHANGELOG.md) | Release notes for `v0.2.2` (`GATE-0046`), `v0.2.1` (`GATE-0044`), `v0.2.0` (`GATE-0035`), and the `v0.1.4` (`GATE-0026`) baseline |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release notes for `v0.2.3` (`GATE-0048`), `v0.2.2` (`GATE-0046`), `v0.2.1` (`GATE-0044`), `v0.2.0` (`GATE-0035`), and the `v0.1.4` (`GATE-0026`) baseline |
 | [`specs/SPEC-000.md`](specs/SPEC-000.md) | Frozen governing specification and threat model |
 | [`specs/`](specs/) | Frozen specifications `SPEC-000`–`SPEC-020` plus new post-MVP specs `SPEC-021+` and the hash-chained gate ledger |
 | [`LICENSING.md`](LICENSING.md) | Plain-English open-core boundary: `AGPL-3.0-only` core vs. permissive `Apache-2.0` |
 | [`ROADMAP.md`](ROADMAP.md) | Post-MVP roadmap and sequential spec-ID policy |
 | [`SECURITY.md`](SECURITY.md) | Vulnerability reporting process, supported `0.2.x` versions, cryptographic disclosure expectations |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | DCO `Signed-off-by`, SPDX header rules, Apache-2.0 vs AGPL-3.0-only boundary, conformance tests, gate trailers |
-| [`SKILL.md`](SKILL.md) | Canonical agent skill: exact `v0.2.2` CLI commands, flags, exit codes, and fail-closed rules |
+| [`SKILL.md`](SKILL.md) | Canonical agent skill: exact `v0.2.3` CLI commands, flags, exit codes, and fail-closed rules |
 
 ## License in one line
 
