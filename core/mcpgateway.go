@@ -798,8 +798,22 @@ func extractMCPRequestID(body []byte) json.RawMessage {
 	}
 }
 
+type mcpRPCError struct {
+	code    int
+	message string
+}
+
+type mcpToolDescriptor struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	InputSchema json.RawMessage `json:"inputSchema"`
+}
+
 // ServeHTTP implements the stateless Streamable HTTP endpoint. All requests
 // are POST /mcp (any path is accepted for compatibility with mount points).
+// Standard JSON-RPC 2.0 initialize and tools/list are read-only and accepted
+// with or without the Mcp-Method header; tools/call preserves fail-closed
+// Rail policy, clearing, and idempotency enforcement.
 func (g *MCPGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method != http.MethodPost {
@@ -822,46 +836,106 @@ func (g *MCPGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.writeError(w, reqID, -32600, "unsupported MCP protocol version")
 		return
 	}
-	req, perr := g.ParseRequest(r.Header, body)
-	if perr != nil {
-		g.writeError(w, reqID, -32600, perr.Detail)
+	req, rpcErr := g.parseRequestRPC(r.Header, body)
+	if rpcErr != nil {
+		g.writeError(w, reqID, rpcErr.code, rpcErr.message)
+		return
+	}
+	switch req.Method {
+	case "initialize":
+		g.writeJSON(w, MCPResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"protocolVersion": MCPProtocolVersion,
+				"serverInfo": map[string]any{
+					"name":    "rail-mcp-gateway",
+					"version": Version,
+				},
+				"capabilities": map[string]any{"tools": map[string]any{}},
+			},
+		})
+		return
+	case "tools/list":
+		g.writeJSON(w, MCPResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{"tools": g.toolDescriptors()},
+		})
 		return
 	}
 	resp := g.ExecuteRequest(req, g.cfg.Agent.Tick.NowTick())
 	g.writeJSON(w, resp)
 }
 
+// toolDescriptors returns deterministic MCP tools/list descriptors sorted by
+// tool name. Configured argument schemas are exposed verbatim; otherwise a
+// permissive object schema is advertised.
+func (g *MCPGateway) toolDescriptors() []mcpToolDescriptor {
+	names := make([]string, 0, len(g.tools))
+	for name := range g.tools {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]mcpToolDescriptor, 0, len(names))
+	for _, name := range names {
+		t := g.tools[name]
+		schema := json.RawMessage(`{"type":"object"}`)
+		if t.ArgumentsSchema != nil && len(t.ArgumentsSchema.raw) > 0 {
+			schema = append(json.RawMessage(nil), t.ArgumentsSchema.raw...)
+		}
+		out = append(out, mcpToolDescriptor{
+			Name:        t.Name,
+			Description: "Rail-mediated tool bound to resource " + strconv.FormatUint(t.ResourceID, 10),
+			InputSchema: schema,
+		})
+	}
+	return out
+}
+
 // ParseRequest validates the MCP headers and JSON-RPC body.
 func (g *MCPGateway) ParseRequest(h http.Header, body []byte) (*MCPRequest, *Error) {
+	req, rpcErr := g.parseRequestRPC(h, body)
+	if rpcErr != nil {
+		return nil, errCode(ErrMalformed, rpcErr.message)
+	}
+	return req, nil
+}
+
+// parseRequestRPC validates headers/body and preserves JSON-RPC error codes:
+// malformed requests or header/method mismatches are -32600; missing tool
+// names and unknown tools are -32602.
+func (g *MCPGateway) parseRequestRPC(h http.Header, body []byte) (*MCPRequest, *mcpRPCError) {
 	if len(body) == 0 || len(body) > g.cfg.MaxRequest {
-		return nil, errCode(ErrMalformed, "mcp request length")
-	}
-	methodHeader := strings.TrimSpace(h.Get("Mcp-Method"))
-	nameHeader := strings.TrimSpace(h.Get("Mcp-Name"))
-	if methodHeader != "tools/call" {
-		return nil, errCode(ErrMalformed, "Mcp-Method header must be tools/call")
-	}
-	if nameHeader == "" || len(nameHeader) > 128 {
-		return nil, errCode(ErrMalformed, "Mcp-Name header required")
+		return nil, &mcpRPCError{code: -32600, message: "mcp request length"}
 	}
 	val, jerr := parseStrictJSON(body)
 	if jerr != nil {
-		return nil, errCode(ErrMalformed, "mcp request is not strict json")
+		return nil, &mcpRPCError{code: -32600, message: "mcp request is not strict json"}
 	}
 	obj, ok := val.(map[string]any)
 	if !ok {
-		return nil, errCode(ErrMalformed, "mcp request must be an object")
+		return nil, &mcpRPCError{code: -32600, message: "mcp request must be an object"}
 	}
 	if jv, ok := obj["jsonrpc"].(string); !ok || jv != "2.0" {
-		return nil, errCode(ErrMalformed, "mcp jsonrpc version")
+		return nil, &mcpRPCError{code: -32600, message: "mcp jsonrpc version"}
 	}
 	mv, ok := obj["method"].(string)
-	if !ok || mv != "tools/call" || mv != methodHeader {
-		return nil, errCode(ErrMalformed, "mcp method mismatch")
+	if !ok || mv == "" {
+		return nil, &mcpRPCError{code: -32600, message: "mcp method required"}
+	}
+	switch mv {
+	case "initialize", "tools/list", "tools/call":
+	default:
+		return nil, &mcpRPCError{code: -32600, message: "unsupported mcp method"}
+	}
+	methodHeader := strings.TrimSpace(h.Get("Mcp-Method"))
+	if methodHeader != "" && methodHeader != mv {
+		return nil, &mcpRPCError{code: -32600, message: "Mcp-Method header mismatch"}
 	}
 	idRaw, hasID := obj["id"]
 	if !hasID {
-		return nil, errCode(ErrMalformed, "mcp request id required")
+		return nil, &mcpRPCError{code: -32600, message: "mcp request id required"}
 	}
 	var id json.RawMessage
 	switch idRaw.(type) {
@@ -869,25 +943,50 @@ func (g *MCPGateway) ParseRequest(h http.Header, body []byte) (*MCPRequest, *Err
 		b, _ := json.Marshal(idRaw)
 		id = json.RawMessage(b)
 	default:
-		return nil, errCode(ErrMalformed, "mcp request id type")
+		return nil, &mcpRPCError{code: -32600, message: "mcp request id type"}
 	}
-	params, ok := obj["params"].(map[string]any)
-	if !ok {
-		return nil, errCode(ErrMalformed, "mcp params must be an object")
+	paramsVal, hasParams := obj["params"]
+	var params map[string]any
+	if hasParams && paramsVal != nil {
+		p, pok := paramsVal.(map[string]any)
+		if !pok {
+			return nil, &mcpRPCError{code: -32600, message: "mcp params must be an object"}
+		}
+		params = p
 	}
-	name, ok := params["name"].(string)
-	if !ok || name == "" || name != nameHeader {
-		return nil, errCode(ErrMalformed, "Mcp-Name header mismatch")
+	if mv == "initialize" || mv == "tools/list" {
+		return &MCPRequest{ID: id, Method: mv}, nil
+	}
+	if params == nil {
+		return nil, &mcpRPCError{code: -32600, message: "mcp params must be an object"}
+	}
+	nameHeader := strings.TrimSpace(h.Get("Mcp-Name"))
+	if len(nameHeader) > 128 || strings.ContainsAny(nameHeader, " \t\r\n") {
+		return nil, &mcpRPCError{code: -32600, message: "Mcp-Name header invalid"}
+	}
+	paramsName, _ := params["name"].(string)
+	if paramsName != "" && (len(paramsName) > 128 || strings.ContainsAny(paramsName, " \t\r\n")) {
+		return nil, &mcpRPCError{code: -32600, message: "mcp tool name invalid"}
+	}
+	if nameHeader == "" && paramsName == "" {
+		return nil, &mcpRPCError{code: -32602, message: "mcp tool name required"}
+	}
+	if nameHeader != "" && paramsName != "" && nameHeader != paramsName {
+		return nil, &mcpRPCError{code: -32600, message: "Mcp-Name header mismatch"}
+	}
+	name := nameHeader
+	if name == "" {
+		name = paramsName
 	}
 	if _, ok := g.tools[name]; !ok {
-		return nil, errCode(ErrMalformed, "unknown mcp tool")
+		return nil, &mcpRPCError{code: -32602, message: "unknown mcp tool"}
 	}
 	argsVal, hasArgs := params["arguments"]
 	if !hasArgs || argsVal == nil {
 		argsVal = map[string]any{}
 	}
 	if _, ok := argsVal.(map[string]any); !ok {
-		return nil, errCode(ErrMalformed, "mcp arguments must be an object")
+		return nil, &mcpRPCError{code: -32600, message: "mcp arguments must be an object"}
 	}
 	out := &MCPRequest{ID: id, Method: mv, Tool: name, Args: canonicalJSON(argsVal)}
 	if k, ok := decodeIdempotencyHeader(h.Get("Idempotency-Key")); ok {
@@ -897,7 +996,7 @@ func (g *MCPGateway) ParseRequest(h http.Header, body []byte) (*MCPRequest, *Err
 	if ap := strings.TrimSpace(h.Get(ClearingHeaderApproval)); ap != "" {
 		raw, aerr := HexKey(ap, ApprovalSize)
 		if aerr != nil {
-			return nil, errCode(ErrApprovalInvalid, "approval header")
+			return nil, &mcpRPCError{code: -32600, message: "approval header"}
 		}
 		out.Approval = raw
 	}

@@ -4,8 +4,8 @@ apiVersion: v2
 name: rail
 description: Rail deterministic clearing gateway (non-root, read-only root filesystem, deny-by-default network policy)
 type: application
-version: 0.2.2
-appVersion: "0.2.2"
+version: 0.2.3
+appVersion: "0.2.3"
 license: Apache-2.0
 home: https://github.com/rail-fabric/rail
 sources:

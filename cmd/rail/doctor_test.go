@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -172,6 +173,56 @@ func TestDoctorPartialFailuresAndNextActions(t *testing.T) {
 			t.Fatalf("freeze marker not reported: %s", stdout)
 		}
 	})
+}
+
+func TestDoctorKeyPermissionsWindowsACLRemediation(t *testing.T) {
+	win := keyPermissionsRemediation("windows")
+	for _, want := range []string{
+		`icacls rail.secret /inheritance:r /grant:r "%USERNAME%:(R,W)"`,
+		`icacls .rail\approver.key /inheritance:r /grant:r "%USERNAME%:(R,W)"`,
+		`icacls .rail\attest.key /inheritance:r /grant:r "%USERNAME%:(R,W)"`,
+		`icacls .rail\mldsa.key /inheritance:r /grant:r "%USERNAME%:(R,W)"`,
+		"chmod 600 rail.secret .rail/approver.key .rail/attest.key .rail/mldsa.key",
+	} {
+		if !strings.Contains(win, want) {
+			t.Fatalf("windows key remediation missing %q: %q", want, win)
+		}
+	}
+	posix := keyPermissionsRemediation("linux")
+	if strings.Contains(posix, "icacls") {
+		t.Fatalf("POSIX remediation unexpectedly contains icacls: %q", posix)
+	}
+	if !strings.Contains(posix, "chmod 600 rail.secret .rail/approver.key .rail/attest.key .rail/mldsa.key") {
+		t.Fatalf("POSIX remediation missing chmod 600: %q", posix)
+	}
+	if runtime.GOOS != "windows" {
+		return
+	}
+	// Integration: the real Windows doctor report must carry the icacls hint
+	// when it warns about key permissions.
+	dir := initDoctorWorkspace(t)
+	code, stdout, stderr := captureRun(t, "doctor", "--workspace", dir, "--json")
+	if code != exitOK && code != exitVerify {
+		t.Fatalf("doctor exit %d: %s %s", code, stdout, stderr)
+	}
+	rep := parseDoctorJSON(t, stdout)
+	found := false
+	for _, c := range rep.Checks {
+		if c.Name != "key_permissions" {
+			continue
+		}
+		if c.Status != doctorWarn && c.Status != doctorFail {
+			t.Fatalf("windows key_permissions status=%s, want WARN/FAIL: %+v", c.Status, c)
+		}
+		if !strings.Contains(c.Action, `icacls rail.secret /inheritance:r /grant:r "%USERNAME%:(R,W)"`) ||
+			!strings.Contains(c.Action, "chmod 600 rail.secret") {
+			t.Fatalf("windows doctor action missing icacls/chmod remediation: %q", c.Action)
+		}
+		found = true
+	}
+	if !found {
+		t.Fatalf("doctor report missing key_permissions check: %s", stdout)
+	}
 }
 
 func TestDoctorIsReadOnly(t *testing.T) {

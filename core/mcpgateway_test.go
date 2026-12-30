@@ -259,6 +259,121 @@ func TestMCPGatewayStatelessToolCall(t *testing.T) {
 	}
 }
 
+func TestMCPGatewayStandardJSONRPCDiscovery(t *testing.T) {
+	env := newAgentTestEnv(t, nil)
+	schema := mustCompileSchema(t, testToolSchema)
+	g, err := NewMCPGateway(MCPGatewayConfig{
+		Agent: env.cfg,
+		Tools: []MCPToolBinding{
+			{
+				Name: "search", ResourceID: 42, Host: "api.example.test", Port: 443,
+				Method: EgressMethodPOST, Path: "/v1/search", SecretID: env.pipe.secretID,
+				ArgumentsSchema: schema,
+			},
+			{
+				Name: "alpha", ResourceID: 7, Host: "api.example.test", Port: 443,
+				Method: EgressMethodGET, Path: "/v1/alpha", SecretID: env.pipe.secretID,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Standard JSON-RPC initialize works without Mcp-Method/Mcp-Name headers.
+	rec, resp := postMCP(t, g, http.Header{}, `{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}`)
+	if rec.Code != http.StatusOK || resp.Error != nil {
+		t.Fatalf("initialize without headers: %d %+v body=%s", rec.Code, resp.Error, rec.Body.String())
+	}
+	if resp.JSONRPC != "2.0" || string(resp.ID) != `"init-1"` {
+		t.Fatalf("initialize envelope: %+v", resp)
+	}
+	initResult, ok := resp.Result.(map[string]any)
+	if !ok {
+		t.Fatalf("initialize result type %T", resp.Result)
+	}
+	if initResult["protocolVersion"] != MCPProtocolVersion {
+		t.Fatalf("protocolVersion=%v", initResult["protocolVersion"])
+	}
+	serverInfo, _ := initResult["serverInfo"].(map[string]any)
+	if serverInfo["name"] != "rail-mcp-gateway" || serverInfo["version"] != Version {
+		t.Fatalf("serverInfo=%+v want version %s", serverInfo, Version)
+	}
+	capabilities, _ := initResult["capabilities"].(map[string]any)
+	if _, ok := capabilities["tools"].(map[string]any); !ok {
+		t.Fatalf("capabilities=%+v", capabilities)
+	}
+	// Matching Mcp-Method header is also accepted.
+	hInit := http.Header{}
+	hInit.Set("Mcp-Method", "initialize")
+	rec, resp = postMCP(t, g, hInit, `{"jsonrpc":"2.0","id":2,"method":"initialize"}`)
+	if rec.Code != http.StatusOK || resp.Error != nil {
+		t.Fatalf("initialize with matching header: %d %+v", rec.Code, resp.Error)
+	}
+	// tools/list works without headers and returns deterministic sorted tools.
+	rec, resp = postMCP(t, g, http.Header{}, `{"jsonrpc":"2.0","id":"list-1","method":"tools/list"}`)
+	if rec.Code != http.StatusOK || resp.Error != nil {
+		t.Fatalf("tools/list without headers: %d %+v body=%s", rec.Code, resp.Error, rec.Body.String())
+	}
+	listResult, ok := resp.Result.(map[string]any)
+	if !ok {
+		t.Fatalf("tools/list result type %T", resp.Result)
+	}
+	tools, ok := listResult["tools"].([]any)
+	if !ok || len(tools) != 2 {
+		t.Fatalf("tools=%#v", listResult["tools"])
+	}
+	first, _ := tools[0].(map[string]any)
+	second, _ := tools[1].(map[string]any)
+	if first["name"] != "alpha" || second["name"] != "search" {
+		t.Fatalf("tools order/names: %#v", tools)
+	}
+	schemaObj, ok := second["inputSchema"].(map[string]any)
+	if !ok || schemaObj["type"] != "object" || schemaObj["required"] == nil {
+		t.Fatalf("search inputSchema=%#v", second["inputSchema"])
+	}
+	if alphaSchema, _ := first["inputSchema"].(map[string]any); alphaSchema["type"] != "object" {
+		t.Fatalf("alpha inputSchema=%#v", first["inputSchema"])
+	}
+	// Matching header and header/body mismatch behavior.
+	hList := http.Header{}
+	hList.Set("Mcp-Method", "tools/list")
+	if _, r := postMCP(t, g, hList, `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`); r.Error != nil {
+		t.Fatalf("tools/list matching header: %+v", r.Error)
+	}
+	if _, r := postMCP(t, g, hList, `{"jsonrpc":"2.0","id":4,"method":"initialize"}`); r.Error == nil || r.Error.Code != -32600 {
+		t.Fatalf("header/body mismatch: %+v", r.Error)
+	}
+	// Discovery is read-only: zero upstream calls, zero leases, no receipts.
+	if env.pipe.sender.Calls() != 0 || env.pipe.cust.LeaseCount() != 0 {
+		t.Fatalf("discovery reached upstream/lease: calls=%d leases=%d", env.pipe.sender.Calls(), env.pipe.cust.LeaseCount())
+	}
+	// Standard JSON-RPC tools/call without Mcp-Method/Mcp-Name headers works
+	// and still runs full policy/clearing enforcement.
+	rec, resp = postMCP(t, g, http.Header{}, mcpCallBody("5", "search", `{"query":"hello"}`))
+	if rec.Code != http.StatusOK || resp.Error != nil {
+		t.Fatalf("standard tools/call: %d %+v body=%s", rec.Code, resp.Error, rec.Body.String())
+	}
+	if env.pipe.sender.Calls() != 1 {
+		t.Fatalf("standard tools/call upstream calls=%d", env.pipe.sender.Calls())
+	}
+	// Mcp-Name header alone (params.name absent) is accepted and must match.
+	hName := http.Header{}
+	hName.Set("Mcp-Method", "tools/call")
+	hName.Set("Mcp-Name", "search")
+	if _, r := postMCP(t, g, hName, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"arguments":{"query":"header-name"}}}`); r.Error != nil {
+		t.Fatalf("header-only tool name: %+v", r.Error)
+	}
+	// Missing tool name fails closed with -32602 and no additional effect.
+	before := env.pipe.sender.Calls()
+	_, resp = postMCP(t, g, http.Header{}, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"arguments":{}}}`)
+	if resp.Error == nil || resp.Error.Code != -32602 {
+		t.Fatalf("missing tool name: %+v", resp.Error)
+	}
+	if env.pipe.sender.Calls() != before {
+		t.Fatalf("missing tool name reached upstream")
+	}
+}
+
 func TestMCPGatewayHeaderAndBodyRejections(t *testing.T) {
 	env := newAgentTestEnv(t, nil)
 	g, err := NewMCPGateway(MCPGatewayConfig{
@@ -274,49 +389,46 @@ func TestMCPGatewayHeaderAndBodyRejections(t *testing.T) {
 	}
 	validBody := mcpCallBody("1", "search", `{"query":"ok"}`)
 	type tc struct {
-		name    string
-		method  string
-		headers func() http.Header
-		body    string
-		status  int
+		name     string
+		method   string
+		headers  func() http.Header
+		body     string
+		status   int
+		wantCode int
 	}
 	cases := []tc{
-		{"method_not_allowed", http.MethodGet, func() http.Header { return mcpHeaders("search") }, validBody, http.StatusMethodNotAllowed},
+		{"method_not_allowed", http.MethodGet, func() http.Header { return mcpHeaders("search") }, validBody, http.StatusMethodNotAllowed, 0},
 		{"session_header", http.MethodPost, func() http.Header {
 			h := mcpHeaders("search")
 			h.Set("Mcp-Session-Id", "abc")
 			return h
-		}, validBody, http.StatusOK},
+		}, validBody, http.StatusOK, -32600},
 		{"protocol_version", http.MethodPost, func() http.Header {
 			h := mcpHeaders("search")
 			h.Set("MCP-Protocol-Version", "2024-11-05")
 			return h
-		}, validBody, http.StatusOK},
-		{"missing_method_header", http.MethodPost, func() http.Header {
-			h := mcpHeaders("search")
-			h.Del("Mcp-Method")
-			return h
-		}, validBody, http.StatusOK},
+		}, validBody, http.StatusOK, -32600},
 		{"wrong_method_header", http.MethodPost, func() http.Header {
 			h := mcpHeaders("search")
 			h.Set("Mcp-Method", "tools/list")
 			return h
-		}, validBody, http.StatusOK},
-		{"missing_name_header", http.MethodPost, func() http.Header { return mcpHeaders("") }, validBody, http.StatusOK},
-		{"name_header_mismatch", http.MethodPost, func() http.Header { return mcpHeaders("other") }, validBody, http.StatusOK},
-		{"unknown_tool", http.MethodPost, func() http.Header { return mcpHeaders("nope") }, mcpCallBody("1", "nope", `{}`), http.StatusOK},
-		{"malformed_json", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `{"jsonrpc":`, http.StatusOK},
-		{"duplicate_key", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `{"jsonrpc":"2.0","id":1,"method":"tools/call","method":"tools/call","params":{"name":"search","arguments":{}}}`, http.StatusOK},
-		{"json_array", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `[]`, http.StatusOK},
-		{"json_string", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `"x"`, http.StatusOK},
-		{"wrong_jsonrpc", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `{"jsonrpc":"1.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{}}}`, http.StatusOK},
-		{"body_method_mismatch", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"name":"search","arguments":{}}}`, http.StatusOK},
-		{"missing_id", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"search","arguments":{}}}`, http.StatusOK},
-		{"id_object", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `{"jsonrpc":"2.0","id":{},"method":"tools/call","params":{"name":"search","arguments":{}}}`, http.StatusOK},
-		{"params_array", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":[]}`, http.StatusOK},
-		{"arguments_array", http.MethodPost, func() http.Header { return mcpHeaders("search") }, mcpCallBody("1", "search", `[]`), http.StatusOK},
-		{"body_too_large", http.MethodPost, func() http.Header { return mcpHeaders("search") }, mcpCallBody("1", "search", `{"query":"`+strings.Repeat("a", 5000)+`"}`), http.StatusOK},
-		{"empty_body", http.MethodPost, func() http.Header { return mcpHeaders("search") }, ``, http.StatusOK},
+		}, validBody, http.StatusOK, -32600},
+		{"missing_tool_name", http.MethodPost, func() http.Header { return mcpHeaders("") },
+			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{}}}`, http.StatusOK, -32602},
+		{"name_header_mismatch", http.MethodPost, func() http.Header { return mcpHeaders("other") }, validBody, http.StatusOK, -32600},
+		{"unknown_tool", http.MethodPost, func() http.Header { return mcpHeaders("nope") }, mcpCallBody("1", "nope", `{}`), http.StatusOK, -32602},
+		{"malformed_json", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `{"jsonrpc":`, http.StatusOK, -32600},
+		{"duplicate_key", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `{"jsonrpc":"2.0","id":1,"method":"tools/call","method":"tools/call","params":{"name":"search","arguments":{}}}`, http.StatusOK, -32600},
+		{"json_array", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `[]`, http.StatusOK, -32600},
+		{"json_string", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `"x"`, http.StatusOK, -32600},
+		{"wrong_jsonrpc", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `{"jsonrpc":"1.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{}}}`, http.StatusOK, -32600},
+		{"body_method_mismatch", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"name":"search","arguments":{}}}`, http.StatusOK, -32600},
+		{"missing_id", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"search","arguments":{}}}`, http.StatusOK, -32600},
+		{"id_object", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `{"jsonrpc":"2.0","id":{},"method":"tools/call","params":{"name":"search","arguments":{}}}`, http.StatusOK, -32600},
+		{"params_array", http.MethodPost, func() http.Header { return mcpHeaders("search") }, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":[]}`, http.StatusOK, -32600},
+		{"arguments_array", http.MethodPost, func() http.Header { return mcpHeaders("search") }, mcpCallBody("1", "search", `[]`), http.StatusOK, -32600},
+		{"body_too_large", http.MethodPost, func() http.Header { return mcpHeaders("search") }, mcpCallBody("1", "search", `{"query":"`+strings.Repeat("a", 5000)+`"}`), http.StatusOK, -32600},
+		{"empty_body", http.MethodPost, func() http.Header { return mcpHeaders("search") }, ``, http.StatusOK, -32600},
 	}
 	for _, c := range cases {
 		req := httptest.NewRequest(c.method, "/mcp", strings.NewReader(c.body))
@@ -340,16 +452,16 @@ func TestMCPGatewayHeaderAndBodyRejections(t *testing.T) {
 		if derr := json.Unmarshal(rec.Body.Bytes(), &resp); derr != nil {
 			t.Fatalf("%s: decode %q: %v", c.name, rec.Body.String(), derr)
 		}
-		if resp.Error == nil || resp.Error.Code != -32600 {
-			t.Fatalf("%s: want -32600, got %+v", c.name, resp.Error)
+		if resp.Error == nil || resp.Error.Code != c.wantCode {
+			t.Fatalf("%s: want %d, got %+v", c.name, c.wantCode, resp.Error)
 		}
 		if resp.Result != nil {
 			t.Fatalf("%s: unexpected result", c.name)
 		}
 		wantID := "null"
 		switch c.name {
-		case "session_header", "protocol_version", "missing_method_header", "wrong_method_header",
-			"missing_name_header", "name_header_mismatch", "unknown_tool", "wrong_jsonrpc",
+		case "session_header", "protocol_version", "wrong_method_header",
+			"missing_tool_name", "name_header_mismatch", "unknown_tool", "wrong_jsonrpc",
 			"body_method_mismatch", "params_array", "arguments_array":
 			wantID = "1"
 		}

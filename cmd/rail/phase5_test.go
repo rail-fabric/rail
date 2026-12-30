@@ -15,8 +15,8 @@ import (
 )
 
 func TestVersionAlignmentV020(t *testing.T) {
-	if core.Version != "0.2.2" {
-		t.Fatalf("core.Version=%q want 0.2.2", core.Version)
+	if core.Version != "0.2.3" {
+		t.Fatalf("core.Version=%q want 0.2.3", core.Version)
 	}
 	root := filepath.Join("..", "..")
 	read := func(rel string) string {
@@ -30,7 +30,7 @@ func TestVersionAlignmentV020(t *testing.T) {
 		var pkg struct {
 			Version string `json:"version"`
 		}
-		if err := json.Unmarshal([]byte(read(rel)), &pkg); err != nil || pkg.Version != "0.2.2" {
+		if err := json.Unmarshal([]byte(read(rel)), &pkg); err != nil || pkg.Version != "0.2.3" {
 			t.Fatalf("%s version=%q err=%v", rel, pkg.Version, err)
 		}
 	}
@@ -39,13 +39,13 @@ func TestVersionAlignmentV020(t *testing.T) {
 		"packages/python/pyproject.toml", "deploy/helm/rail/Chart.yaml", "scripts/install.sh",
 	} {
 		text := read(rel)
-		if !strings.Contains(text, "0.2.2") {
-			t.Fatalf("%s missing 0.2.2", rel)
+		if !strings.Contains(text, "0.2.3") {
+			t.Fatalf("%s missing 0.2.3", rel)
 		}
 	}
 	for _, rel := range []string{"packages/rust/rail-wire/Cargo.lock", "packages/rust/rail-verify/Cargo.lock", "packages/rust/rail-sdk/Cargo.lock"} {
-		if !strings.Contains(read(rel), "version = \"0.2.2\"") {
-			t.Fatalf("%s lock version not 0.2.2", rel)
+		if !strings.Contains(read(rel), "version = \"0.2.3\"") {
+			t.Fatalf("%s lock version not 0.2.3", rel)
 		}
 	}
 	// Governance docs and skill must exist and be linked from README.
@@ -99,7 +99,7 @@ func TestReleaseHygieneV020(t *testing.T) {
 		}
 		return string(raw)
 	}
-	wantRow := "| `0.2.x` | **Supported** — active release line (v0.2.2 on release/v0.2.2, targeting main). |"
+	wantRow := "| `0.2.x` | **Supported** — active release line (v0.2.3 on release/v0.2.3, targeting main). |"
 	if !strings.Contains(read("SECURITY.md"), wantRow) {
 		t.Fatal("SECURITY.md missing exact 0.2.x supported row")
 	}

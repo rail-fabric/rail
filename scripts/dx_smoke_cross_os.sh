@@ -102,7 +102,7 @@ case "$arch" in
   aarch64|arm64) arch="arm64" ;;
   *) fail "unsupported architecture: $arch" ;;
 esac
-ASSET="rail_0.2.2_${os}_${arch}"
+ASSET="rail_0.2.3_${os}_${arch}"
 cp "$BIN/rail" "$ASSETS/$ASSET"
 chmod 0755 "$ASSETS/$ASSET"
 if command -v sha256sum >/dev/null 2>&1; then
@@ -113,7 +113,7 @@ fi
 printf '%s  %s\n' "$HASH" "$ASSET" > "$ASSETS/SHA256SUMS.txt"
 
 set +e
-bash "$REPO/scripts/install.sh" --version 0.2.2 --install-dir "$INSTALL_DIR" --base-url "http://$MOCK_ADDR" > "$ROOT/install.out" 2> "$ROOT/install.err"
+bash "$REPO/scripts/install.sh" --version 0.2.3 --install-dir "$INSTALL_DIR" --base-url "http://$MOCK_ADDR" > "$ROOT/install.out" 2> "$ROOT/install.err"
 INSTALL_CODE=$?
 set -e
 INSTALL_OUT="$(cat "$ROOT/install.out")$(cat "$ROOT/install.err")"
@@ -205,9 +205,8 @@ printf '%s' "$RAIL_STDOUT" | grep -q 'ok' || fail "exec child output missing: $R
 run_rail exec --workspace "$WS" --idempotency-key 22222222222222222222222222222222 --json -- echo CHILD_STDOUT_SENTINEL
 [ "$RAIL_CODE" -eq 0 ] || fail "exec --json exit $RAIL_CODE: $RAIL_STDERR"
 json_ok "$RAIL_STDOUT" || fail "exec --json stdout is not valid JSON: $RAIL_STDOUT"
-if printf '%s' "$RAIL_STDOUT" | grep -q 'CHILD_STDOUT_SENTINEL'; then
-  fail "child stdout leaked into exec --json stdout"
-fi
+"$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); assert "CHILD_STDOUT_SENTINEL" in d.get("child_stdout","")' "$RAIL_OUT" || fail "exec --json child_stdout missing sentinel: $RAIL_STDOUT"
+"$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); assert "child_stderr" in d' "$RAIL_OUT" || fail "exec --json missing child_stderr: $RAIL_STDOUT"
 printf '%s' "$RAIL_STDERR" | grep -q 'CHILD_STDOUT_SENTINEL' || fail "child output missing from stderr"
 
 run_rail verify receipt \
@@ -266,6 +265,20 @@ run_rail verify trust-bundle --bundle "$WS/trust-bundle.json" --allow-embedded-k
 [ "$RAIL_CODE" -eq 0 ] || fail "verify trust-bundle exit $RAIL_CODE: $RAIL_STDOUT $RAIL_STDERR"
 json_ok "$RAIL_STDOUT" || fail "trust-bundle JSON invalid: $RAIL_STDOUT"
 printf '%s' "$RAIL_STDOUT" | grep -q '"verified":true' || fail "trust-bundle not verified: $RAIL_STDOUT"
+
+# Standard MCP JSON-RPC 2.0 discovery (initialize + tools/list, no Mcp-Method header).
+curl -fsS -X POST "http://$LISTEN/mcp" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":"smoke-init","method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"dx-smoke","version":"1"}}}' > "$ROOT/mcp-init.json" || fail "POST /mcp initialize failed"
+"$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d["result"]; assert r["protocolVersion"]=="2026-07-28" and r["serverInfo"]["name"]=="rail-mcp-gateway" and r["serverInfo"]["version"]=="0.2.3" and "tools" in r["capabilities"]' "$ROOT/mcp-init.json" || fail "unexpected initialize result: $(cat "$ROOT/mcp-init.json")"
+curl -fsS -X POST "http://$LISTEN/mcp" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":"smoke-list","method":"tools/list"}' > "$ROOT/mcp-list.json" || fail "POST /mcp tools/list failed"
+"$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); names=[t["name"] for t in d["result"]["tools"]]; assert "echo" in names' "$ROOT/mcp-list.json" || fail "tools/list missing echo: $(cat "$ROOT/mcp-list.json")"
+# Fail-closed tools/call validation: missing tool name and malformed JSON-RPC.
+curl -sS -X POST "http://$LISTEN/mcp" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":"smoke-bad","method":"tools/call","params":{"arguments":{}}}' > "$ROOT/mcp-bad.json" || fail "POST /mcp fail-closed tools/call request failed"
+"$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["error"]["code"] in (-32600,-32602)' "$ROOT/mcp-bad.json" || fail "missing tool name was not rejected fail-closed: $(cat "$ROOT/mcp-bad.json")"
+curl -sS -X POST "http://$LISTEN/mcp" -H 'Content-Type: application/json' -d '{"jsonrpc":' > "$ROOT/mcp-malformed.json" || fail "POST /mcp malformed request failed"
+"$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["error"]["code"] in (-32600,-32602)' "$ROOT/mcp-malformed.json" || fail "malformed JSON-RPC not rejected fail-closed: $(cat "$ROOT/mcp-malformed.json")"
 
 kill -TERM "$SERVE_PID"
 for _ in $(seq 1 100); do
