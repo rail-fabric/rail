@@ -1,15 +1,16 @@
 <!-- SPDX-FileCopyrightText: 2026 Rail Contributors -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-# SPEC-041 — Standard JSON-RPC MCP Discovery, Windows ACL Remediation, `rail exec --json` Child Output, and Apple Silicon CI
+# SPEC-041 — Standard JSON-RPC MCP Discovery, Windows ACL Remediation, `rail exec --json` Child Output, and macOS 26 Intel CI
 
 - **Spec ID:** SPEC-041
 - **Status:** FROZEN
-- **Version:** 1.0.0
+- **Version:** 1.1.0
 - **Date:** 2026-12-30
+- **Amended:** 2026-12-30 (`GATE-0049`) — `dx-smoke-cross-os` macOS runner label updated to `macos-26-intel`
 - **Governing parent:** `specs/SPEC-000.md` — `sha256:cbf9cb3c9526fd6bad4ea4d395325c404faf45a9ad029ac1bee798925b929a28`, FROZEN (v2.1.0)
 - **Implementation dependencies:** `specs/SPEC-001.md` — `sha256:c513e5894a4ea9b573a8630dcf106a9b546cd18b5975b30e38ddd499c1691773`, FROZEN (v1.0.0); `specs/SPEC-007.md` — `sha256:73f331475fd23ab4c950813bdc799122736c7d59483e87d350f06f5603a63aaa`, FROZEN; `specs/SPEC-040.md` — `sha256:cb1b14661f272082a2cb9ae59aeab59b5eea6fc26756dc6bd6ea42b7f9a8b915`, FROZEN (v1.0.0)
-- **Freeze rule:** Frozen on 2026-12-30 in `GATE-0048`. Any change requires a new gate, an explicit amendment, and a new frozen hash.
+- **Freeze rule:** Frozen on 2026-12-30 in `GATE-0048`; amended in `GATE-0049` (macOS runner label updated to `macos-26-intel`). Any change requires a new gate, an explicit amendment, and a new frozen hash.
 - **Normative language:** MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119/8174.
 - **Claim labels:** `PROVEN`, `MEASURED`, `PUBLISHED`, `UNVERIFIED` as defined in `SPEC-000`.
 
@@ -64,16 +65,16 @@
      diagnostics and stdout remains a single JSON document.
    - Stripped environment secrets MUST never appear in JSON fields or streamed
      child output.
-4. **R4 — Cross-OS smoke and Apple Silicon CI coverage:**
+4. **R4 — Cross-OS smoke and macOS 26 Intel CI coverage:**
    - `scripts/dx_smoke_cross_os.sh` and `scripts/dx_smoke_cross_os.ps1` MUST
      verify `POST /mcp` standard JSON-RPC 2.0 `initialize` + `tools/list`
      without `Mcp-Method` headers and fail-closed `tools/call` validation
      (missing tool name / malformed request), in addition to the existing
      cold-start, exec `--json`, verify, escrow, serve, and trust-bundle checks.
    - `.github/workflows/ci.yml` `dx-smoke-cross-os` matrix MUST use
-     `os: [ubuntu-24.04, macos-15, windows-latest]` so Apple Silicon
-     `darwin/arm64` macOS coverage runs on `macos-15` rather than
-     `macos-latest`.
+     `os: [ubuntu-24.04, macos-26-intel, windows-latest]` so macOS coverage
+     runs modern macOS 26 (Tahoe) on GitHub's separate 4-CPU / 14 GB Intel
+     pool (`macos-26-intel`) instead of the congested standard M1 pool.
 5. **Version alignment (`0.2.3`):** Go `core.Version` and CLI banner, Rust
    `Cargo.toml` + `Cargo.lock` (rail crates only; dependency versions such as
    `crypto-common` MUST NOT change), Node `package.json` (2), Python
@@ -105,7 +106,7 @@ trigger, merge to `main`, or package publication; `main` MUST remain
 | Deterministic sorted `tools/list` descriptors with schema when configured | Empty tool list; echo raw config | Lets standard clients discover configured workspace tools while keeping output deterministic and free of secrets. |
 | Capture bounded child output in the final JSON document and keep stderr streaming | Keep child output only on stderr; capture unbounded; write JSON before child exits | Gives `--json` callers stdout/stderr in one document without a second command while keeping stdout single-JSON and live stderr compatibility. |
 | Redact workspace secret and sanitize/truncate at 64 KiB per stream | Raw capture; no bound; redact only on display | Prevents secret leakage and unbounded memory/JSON bloat; deterministic truncation marker. |
-| Use `macos-15` matrix entry | Keep `macos-latest`; drop macOS; pin `macos-14` | `macos-15` targets the Apple Silicon `darwin/arm64` pool and avoids `macos-latest`/`macos-26` capacity stalls. |
+| Use `macos-26-intel` matrix entry | Keep `macos-latest`; keep `macos-14`; drop macOS | Runs modern macOS 26 (Tahoe) on GitHub's separate 4-CPU / 14 GB Intel pool instead of the congested standard Apple Silicon M1 pool. |
 | Keep historical 0.2.2/0.2.1/0.2.0/0.1.4 text | Rewrite history | Frozen specs, ledger, and release notes are immutable audit evidence. |
 
 ## 3. Requirements
@@ -159,7 +160,7 @@ trigger, merge to `main`, or package publication; `main` MUST remain
   stderr; tests cover secret echo, invalid UTF-8, and >64 KiB output.
 - **A5 — Cross-OS smoke / CI regression or version drift.** Stopping property:
   POSIX and PowerShell smoke scripts exercise standard JSON-RPC discovery and
-  fail-closed tools/call; `ci.yml` matrix is `macos-15` with 40-char action
+  fail-closed tools/call; `ci.yml` matrix is `macos-26-intel` with 40-char action
   pins and `contents: read`; `TestVersionAlignmentV020`/hygiene tests and all
   manifests align to `0.2.3`; frozen `SPEC-000`–`SPEC-040` and prior ledger
   entries are byte-identical.
@@ -176,4 +177,4 @@ trigger, merge to `main`, or package publication; `main` MUST remain
   `scripts/test-installers.ps1` and `scripts/dx_smoke_cross_os.ps1`,
   `rail-gate verify-staged`/`verify`/`verify-range`, and `release-check dco`.
 - Human-approved next step (not executed here): push `release/v0.2.3` and
-  confirm `macos-15`, `ubuntu-24.04`, and `windows-latest` dx-smoke legs.
+  confirm `macos-26-intel`, `ubuntu-24.04`, and `windows-latest` dx-smoke legs.
