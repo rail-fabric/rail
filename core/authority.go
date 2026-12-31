@@ -5,6 +5,7 @@ package core
 
 import (
 	"crypto/ed25519"
+	"encoding/hex"
 	"math"
 	"sync"
 	"sync/atomic"
@@ -42,6 +43,14 @@ type AuthorityConfig struct {
 	// OnCircuitTripped, when set, is invoked after a velocity circuit trip
 	// (SPEC-025). It must not call back into the authority.
 	OnCircuitTripped func(scope [16]byte, resourceID uint64, calls, spend uint64)
+	// WorkspaceID and OperatorApprovalPubkey enable mandatory detached Ed25519
+	// operator approval verification for escrow releases (SPEC-042 R2). When
+	// OperatorApprovalPubkey is empty, legacy v0.2.x behavior is preserved.
+	WorkspaceID            string
+	OperatorApprovalPubkey ed25519.PublicKey
+	// NowUnix supplies wall-clock seconds for operator approval freshness
+	// checks. Defaults to time.Now().Unix().
+	NowUnix func() int64
 }
 
 type IdemState uint8
@@ -737,6 +746,38 @@ func (a *MutationAuthority) finalizeCommitLocked(rec *idemRecord, seq uint64, no
 func (a *MutationAuthority) Approve(approvalBytes []byte) *Error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.approveLocked(approvalBytes)
+}
+
+// ApproveWithOperator verifies a detached Ed25519 operator approval
+// (SPEC-042 R2) inside the custodian before binding the approver signature.
+// Workspaces without an operator_approval_pubkey keep legacy behavior and
+// must call Approve.
+func (a *MutationAuthority) ApproveWithOperator(op *OperatorApproval, approvalBytes []byte) *Error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.persistErr != nil {
+		return a.persistErr
+	}
+	if len(a.cfg.OperatorApprovalPubkey) != ed25519.PublicKeySize {
+		return errCode(ErrApprovalInvalid, "operator approval key not configured")
+	}
+	appr, perr := ParseApproval(approvalBytes)
+	if perr != nil {
+		return errCode(ErrApprovalInvalid, "approval malformed")
+	}
+	nowUnix := int64(0)
+	if a.cfg.NowUnix != nil {
+		nowUnix = a.cfg.NowUnix()
+	}
+	if verr := VerifyOperatorApproval(a.cfg.OperatorApprovalPubkey, op, a.cfg.WorkspaceID,
+		hex.EncodeToString(appr.IdempotencyKey[:]), appr.RequestDigest, nowUnix); verr != nil {
+		return verr
+	}
+	return a.approveLocked(approvalBytes)
+}
+
+func (a *MutationAuthority) approveLocked(approvalBytes []byte) *Error {
 	if a.persistErr != nil {
 		return a.persistErr
 	}

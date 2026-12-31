@@ -45,12 +45,13 @@ label = "starter"
 `
 
 type initOutput struct {
-	Initialized bool     `json:"initialized"`
-	Dir         string   `json:"dir"`
-	Files       []string `json:"files"`
-	PolicyHash  string   `json:"policy_hash"`
-	WorkloadID  string   `json:"workload_id"`
-	Next        []string `json:"next"`
+	Initialized            bool     `json:"initialized"`
+	Dir                    string   `json:"dir"`
+	Files                  []string `json:"files"`
+	PolicyHash             string   `json:"policy_hash"`
+	WorkloadID             string   `json:"workload_id"`
+	OperatorApprovalPubkey string   `json:"operator_approval_pubkey,omitempty"`
+	Next                   []string `json:"next"`
 }
 
 func nonZeroID(sum [32]byte) [16]byte {
@@ -68,6 +69,7 @@ func runInit(args []string) int {
 	dir := fs.String("dir", ".", "workspace directory")
 	workspace := fs.String("workspace", "", "workspace directory (alias for --dir)")
 	force := fs.Bool("force", false, "overwrite starter files (keys are preserved)")
+	approvalKey := fs.String("approval-key", "", "operator approval private key path (default: RAIL_APPROVAL_KEY or ~/.rail-operator/approval.key)")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	if ok, code := parse(fs, args); !ok {
 		return code
@@ -144,9 +146,36 @@ func runInit(args []string) int {
 		return exitUsage
 	}
 	mldsaPub := core.MLDSA65PublicFromSeed(mldsaSeed)
+	// Operator approval keypair (SPEC-042 R2): public key is pinned in
+	// rail.workspace.json; private key stays outside the workspace .rail
+	// directory with owner-only permissions.
+	workspaceID := ""
+	var prevCfg workspaceConfig
+	if rawPrev, rerr := os.ReadFile(filepath.Join(base, "rail.workspace.json")); rerr == nil {
+		if jerr := json.Unmarshal(rawPrev, &prevCfg); jerr == nil {
+			workspaceID = strings.TrimSpace(prevCfg.WorkspaceID)
+		}
+	}
+	if workspaceID == "" {
+		var werr *core.Error
+		workspaceID, werr = newWorkspaceID()
+		if werr != nil {
+			fmt.Fprintln(os.Stderr, werr.Code+": "+sanitizeTerminal(werr.Detail))
+			return exitUsage
+		}
+	}
+	approvalKeyPath := resolveOperatorApprovalKeyPath(*approvalKey)
+	_, operatorPub, oerr := loadOperatorApprovalKey(approvalKeyPath, true)
+	if oerr != nil {
+		fmt.Fprintln(os.Stderr, oerr.Code+": "+sanitizeTerminal(oerr.Detail))
+		return exitUsage
+	}
+	operatorPubHex := hex.EncodeToString(operatorPub)
 	cfg := workspaceConfig{
 		Version:                 1,
+		WorkspaceID:             workspaceID,
 		WorkloadID:              hex.EncodeToString(workloadID[:]),
+		OperatorApprovalPubkey:  operatorPubHex,
 		Policy:                  "rail.toml",
 		SecretFile:              "rail.secret",
 		HeaderName:              "X-API-Key",
@@ -249,7 +278,7 @@ func runInit(args []string) int {
 	}
 	out := initOutput{
 		Initialized: true, Dir: filepath.ToSlash(base), Files: files, PolicyHash: policyHash,
-		WorkloadID: cfg.WorkloadID, Next: next,
+		WorkloadID: cfg.WorkloadID, OperatorApprovalPubkey: operatorPubHex, Next: next,
 	}
 	if *jsonOut {
 		emitJSON(out)
@@ -261,6 +290,7 @@ func runInit(args []string) int {
 	}
 	fmt.Printf("  policy_hash %s\n", policyHash)
 	fmt.Printf("  workload_id %s\n", cfg.WorkloadID)
+	fmt.Printf("  operator_approval_pubkey %s\n", operatorPubHex)
 	fmt.Println("next:")
 	for _, n := range next {
 		fmt.Printf("  %s\n", sanitizeTerminal(n))

@@ -278,6 +278,7 @@ func OpenWAL(path string, opts WALOptions) (*WAL, RecoveryReport, *Error) {
 	if err != nil {
 		return nil, RecoveryReport{}, errCode(ErrWALIOError, "wal open failed")
 	}
+	hardenFileHandle(f)
 	data, err := io.ReadAll(f)
 	if err != nil {
 		f.Close()

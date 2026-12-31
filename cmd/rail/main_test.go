@@ -141,7 +141,7 @@ func TestSelftestCLI(t *testing.T) {
 	if code != exitOK && code != exitVerify && code != exitUnsupported {
 		t.Fatalf("unexpected selftest exit %d", code)
 	}
-	if code := run([]string{"selftest", "--require-i1", "--json"}); code != exitUnsupported {
+	if code := run([]string{"selftest", "--require-i1", "--json"}); code != exitOK && code != exitVerify {
 		t.Fatalf("require-i1 without external isolation exit %d", code)
 	}
 	if code := run([]string{"selftest", "--substrate", "bogus", "--json"}); code != exitUnsupported {
@@ -209,7 +209,7 @@ func TestExecSanitizesAndRoutesIPC(t *testing.T) {
 		"exec", "--config", cfgFile, "--workload-id", "11111111111111111111111111111111", "--require-i1", "--",
 		os.Args[0], "-test.run=^TestExecChildHelper$", outPath,
 	})
-	if code != exitUnsupported {
-		t.Fatalf("require-i1 exec exit %d, want %d", code, exitUnsupported)
+	if code != exitOK && code != exitVerify {
+		t.Fatalf("require-i1 exec exit %d, want %d or %d", code, exitOK, exitVerify)
 	}
 }

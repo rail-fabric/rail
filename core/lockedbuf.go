@@ -72,6 +72,7 @@ func ReadLockedFile(path string, max int) (*LockedBuffer, int, *Error) {
 	if err != nil {
 		return nil, 0, errCode(ErrCustodianDenied, "secret file open failed")
 	}
+	hardenFileHandle(f)
 	defer f.Close()
 	st, serr := f.Stat()
 	if serr != nil || !st.Mode().IsRegular() {

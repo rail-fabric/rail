@@ -42,7 +42,7 @@ try {
     }
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $assetName = 'rail_0.2.3_windows_amd64.zip'
+    $assetName = 'rail_0.3.0_windows_amd64.zip'
     $zipPath = Join-Path $work $assetName
     [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipPath)
     $hash = Get-Sha256Hex -Path $zipPath
@@ -73,7 +73,7 @@ try {
 
     $installer = Join-Path $root 'scripts\install.ps1'
     $installDir = Join-Path $work 'install dir with spaces'
-    $out = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Version 0.2.3 -InstallDir $installDir -BaseUrl "http://127.0.0.1:$port" 2>&1)
+    $out = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Version 0.3.0 -InstallDir $installDir -BaseUrl "http://127.0.0.1:$port" 2>&1)
     $code = $LASTEXITCODE
     $text = ($out | ForEach-Object { $_.ToString() }) -join "`n"
     Assert-True ($code -eq 0) "valid install exit $code`: $text"
@@ -86,7 +86,7 @@ try {
     $oldPath = $env:Path
     try {
         $env:Path = "$installDir;$oldPath"
-        $out = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Version 0.2.3 -InstallDir $installDir -BaseUrl "http://127.0.0.1:$port" 2>&1)
+        $out = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Version 0.3.0 -InstallDir $installDir -BaseUrl "http://127.0.0.1:$port" 2>&1)
         $code = $LASTEXITCODE
         $text = ($out | ForEach-Object { $_.ToString() }) -join "`n"
         Assert-True ($code -eq 0) "PATH-present install exit $code`: $text"
@@ -101,7 +101,7 @@ try {
     Copy-Item -LiteralPath $zipPath -Destination (Join-Path $badDir $assetName)
     Set-Content -LiteralPath (Join-Path $badDir 'SHA256SUMS.txt') -Value (('0' * 63) + '1' + "  $assetName") -Encoding Ascii
     $badInstall = Join-Path $work 'bad-install'
-    $out = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Version 0.2.3 -InstallDir $badInstall -ReleaseDir $badDir 2>&1)
+    $out = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Version 0.3.0 -InstallDir $badInstall -ReleaseDir $badDir 2>&1)
     $code = $LASTEXITCODE
     $text = ($out | ForEach-Object { $_.ToString() }) -join "`n"
     Assert-True ($code -ne 0) "bad checksum unexpectedly succeeded: $text"
@@ -113,7 +113,7 @@ try {
     New-Item -ItemType Directory -Path $missingDir -Force | Out-Null
     Copy-Item -LiteralPath $zipPath -Destination (Join-Path $missingDir $assetName)
     Set-Content -LiteralPath (Join-Path $missingDir 'SHA256SUMS.txt') -Value "$hash  other_asset.zip" -Encoding Ascii
-    $out = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Version 0.2.3 -InstallDir (Join-Path $work 'missing-install') -ReleaseDir $missingDir 2>&1)
+    $out = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Version 0.3.0 -InstallDir (Join-Path $work 'missing-install') -ReleaseDir $missingDir 2>&1)
     $code = $LASTEXITCODE
     $text = ($out | ForEach-Object { $_.ToString() }) -join "`n"
     Assert-True ($code -ne 0) "missing checksum entry unexpectedly succeeded: $text"
@@ -133,7 +133,7 @@ try {
     try {
         $env:HOME = $shInstallRoot
         $env:Path = "$gitUsrBin;$env:ProgramFiles\Git\bin;C:\Windows\System32;C:\Windows"
-        $shOut = @(& $bashExe (Join-Path $root 'scripts\install.sh') --version 0.2.3 --release-dir $assets 2>&1)
+        $shOut = @(& $bashExe (Join-Path $root 'scripts\install.sh') --version 0.3.0 --release-dir $assets 2>&1)
         $shCode = $LASTEXITCODE
         $shText = ($shOut | ForEach-Object { $_.ToString() }) -join "`n"
         Assert-True ($shCode -eq 0) "install.sh exit $shCode`: $shText"

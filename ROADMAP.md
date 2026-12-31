@@ -36,7 +36,8 @@ identifiers starting at `SPEC-021`:
 | `SPEC-039` | Self-sufficient `SKILL.md` workspace, policy, cases, and verification schemas (`GATE-0045`). |
 | `SPEC-040` | Cross-OS DX hardening, native Windows installer, zero-shot `SKILL.md`, and `0.2.2` alignment (`GATE-0046`). |
 | `SPEC-041` | Standard JSON-RPC MCP discovery, Windows ACL remediation, `exec --json` child output, and Apple Silicon CI (`GATE-0048`). |
-| `SPEC-042+` | Next free identifiers for the transport, custody, and scale tracks below; each MUST be frozen in a new gate before implementation. |
+| `SPEC-042` | Bounded v0.3.0 security upgrade: native kernel I1 isolation, signed operator escrow approval, selftest probe, and local hygiene (`GATE-0050`). |
+| `SPEC-043+` | Next free identifiers for the transport, custody, and scale tracks below; each MUST be frozen in a new gate before implementation. |
 
 ## 0A. Phase status (`GATE-0027`–`GATE-0034`)
 
@@ -61,7 +62,43 @@ identifiers starting at `SPEC-021`:
 - [x] `GATE-0045` — Self-sufficient `SKILL.md` schemas and zero-shot verification (`SPEC-039`).
 - [x] `GATE-0046` — Cross-OS DX hardening, native Windows installer, and `0.2.2` alignment (`SPEC-040`).
 - [x] `GATE-0048` — Standard JSON-RPC MCP discovery, Windows ACL hint, `exec --json` child output, and Apple Silicon CI (`SPEC-041`).
+- [x] `GATE-0050` — Bounded v0.3.0 security upgrade: native kernel I1 isolation, signed operator escrow approval, selftest probe, and local hygiene (`SPEC-042`).
 - [ ] `v0.2.0` release cut — requires explicit human approval, push/tag, hosted CI (including Linux sandbox probe), and registry publication; `main` stays at `89021f0` (`0.1.4`).
+
+## 0B. Enterprise Extensions Roadmap (v0.3.0 -> v0.4.0 -> v0.5.0)
+
+`v0.3.0` deliberately stays single-host, bounded, and frictionless. The
+following items are **recorded here only** and are not implemented or claimed
+in `v0.3.0`; each requires a frozen specification and a new gate.
+
+### v0.3.0 — Shipped in this release (`SPEC-042`, `GATE-0050`)
+
+- Native OS kernel I1 child isolation: Linux namespaces + Landlock + Seccomp,
+  Windows AppContainer + Job Object, macOS Seatbelt, with graceful degradation
+  and `--require-i1` fail-closed exit `2`.
+- Frictionless Ed25519 operator escrow approval (`RAIL-APPROVE-V1`) with
+  default key discovery outside `.rail/` and legacy workspace compatibility.
+- `rail selftest --require-i1` isolated probe + signed approval enforcement.
+- Close-on-exec / `InheritHandles: false`, symlink rejection, local IPC caller
+  validation.
+
+### v0.4.0 — Multi-node consensus storage and identity federation
+
+- Raft/etcd-backed distributed storage for replay cache, sliding-window rate
+  limits, escrow state, circuit breakers, and lease delegation across
+  stateless replicas.
+- OIDC and SPIFFE/SPIRE workload identity federation for custodian and operator
+  authentication with policy-bound issuer/audience/SPIFFE-ID allowlists.
+- Replicated receipt-log checkpointing and cross-replica fencing coordination.
+
+### v0.5.0 — Turnkey enclave/microVM and hardware approval
+
+- Firecracker microVM launcher with `AF_VSOCK` custodian transport and
+  one-command workspace boot.
+- AWS Nitro Enclaves `/dev/nsm` COSE attestation verifier and AMD SEV-SNP
+  report verification with pinned measurement policies.
+- WebAuthn/FIDO2 hardware touch approval for high-value escrow release and
+  operator key ceremonies.
 
 ## 1. Autonomy Track (`SPEC-023+`)
 

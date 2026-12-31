@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rail-agent"
-version = "0.2.3"
+version = "0.3.0"
 description = "Zero-dependency Python adapter for the Rail MCP gateway and forward proxy"
 readme = "rail_agent.py"
 requires-python = ">=3.9"

@@ -35,7 +35,17 @@ substrate silently weakens I1–I4.
 - **Workload boundary.** The workload is untrusted. It receives a sanitized
   environment (allowlist only), no raw secrets, and no extra file descriptors.
   It talks to the custodian over a local Unix-domain socket using the
-  `RAILCIP1` frame protocol.
+  `RAILCIP1` frame protocol. Since `v0.3.0` (`SPEC-042`), `rail exec`
+  automatically applies native kernel isolation (Linux namespaces + Landlock
+  + Seccomp, Windows AppContainer + Job Object, macOS Seatbelt) to deny child
+  access to `rail.secret`/`.rail/`; `--require-i1` fails closed with exit `2`
+  when isolation cannot be initialized, while the default emits
+  `WARNING: I1_NATIVE_DEGRADED` and continues for restricted containers.
+  Escrow release on newly initialized workspaces requires a detached Ed25519
+  operator approval (`RAIL-APPROVE-V1`) verified inside the custodian;
+  legacy workspaces without `operator_approval_pubkey` remain supported.
+  Secret/WAL descriptors are close-on-exec / non-inheritable and symlinks to
+  `rail.secret` or `.rail/` are rejected.
 - **Custodian boundary.** Raw secrets and derived key material live only in
   the custodian, in locked, non-dumpable memory it controls, and are wiped
   after use. Secret bytes never enter a garbage-collected heap, immutable

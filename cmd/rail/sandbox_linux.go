@@ -45,6 +45,13 @@ type sandboxSyscalls struct {
 	ptrace          uint32
 	processVMReadv  uint32
 	processVMWritev uint32
+	bpf             uint32
+	mount           uint32
+	umount2         uint32
+	unshare         uint32
+	setns           uint32
+	pivotRoot       uint32
+	chroot          uint32
 	socket          uint32
 	auditArch       uint32
 }
@@ -52,9 +59,17 @@ type sandboxSyscalls struct {
 func sandboxSyscallTable() (sandboxSyscalls, bool) {
 	switch runtime.GOARCH {
 	case "amd64":
-		return sandboxSyscalls{ptrace: 101, processVMReadv: 310, processVMWritev: 311, socket: 41, auditArch: 0xc000003e}, true
+		return sandboxSyscalls{
+			ptrace: 101, processVMReadv: 310, processVMWritev: 311,
+			bpf: 321, mount: 165, umount2: 166, unshare: 272, setns: 308, pivotRoot: 155, chroot: 161,
+			socket: 41, auditArch: 0xc000003e,
+		}, true
 	case "arm64":
-		return sandboxSyscalls{ptrace: 117, processVMReadv: 270, processVMWritev: 271, socket: 198, auditArch: 0xc00000b7}, true
+		return sandboxSyscalls{
+			ptrace: 117, processVMReadv: 270, processVMWritev: 271,
+			bpf: 280, mount: 40, umount2: 39, unshare: 97, setns: 268, pivotRoot: 41, chroot: 51,
+			socket: 198, auditArch: 0xc00000b7,
+		}, true
 	default:
 		return sandboxSyscalls{}, false
 	}
@@ -77,9 +92,10 @@ const (
 	sockRaw  = 3
 )
 
-// buildSandboxFilter blocks ptrace, process_vm_readv/writev, and raw or
-// internet sockets (only AF_UNIX is allowed for custodian IPC). Unknown ABIs
-// are killed to prevent 32-bit socketcall bypasses.
+// buildSandboxFilter blocks ptrace, process_vm_readv/writev, bpf, mount
+// manipulation, namespace transitions, chroot/pivot_root, and raw or internet
+// sockets (only AF_UNIX is allowed for custodian IPC). Unknown ABIs are killed
+// to prevent 32-bit socketcall bypasses.
 func buildSandboxFilter() ([]syscall.SockFilter, bool) {
 	sc, ok := sandboxSyscallTable()
 	if !ok {
@@ -88,26 +104,46 @@ func buildSandboxFilter() ([]syscall.SockFilter, bool) {
 	ins := func(code uint16, jt, jf uint8, k uint32) syscall.SockFilter {
 		return syscall.SockFilter{Code: code, Jt: jt, Jf: jf, K: k}
 	}
+	denied := []uint32{
+		sc.ptrace, sc.processVMReadv, sc.processVMWritev,
+		sc.bpf, sc.mount, sc.umount2, sc.unshare, sc.setns, sc.pivotRoot, sc.chroot,
+	}
 	filter := []syscall.SockFilter{
 		ins(bpfLD, 0, 0, 4),                      // 0: load arch
 		ins(bpfJEQ, 1, 0, sc.auditArch),          // 1: native arch?
 		ins(bpfRET, 0, 0, seccompRetKillProcess), // 2: kill unknown ABI
 		ins(bpfLD, 0, 0, 0),                      // 3: load nr
-		ins(bpfJEQ, 12, 0, sc.ptrace),            // 4 -> 17 deny
-		ins(bpfJEQ, 11, 0, sc.processVMReadv),    // 5 -> 17 deny
-		ins(bpfJEQ, 10, 0, sc.processVMWritev),   // 6 -> 17 deny
-		ins(bpfJEQ, 1, 0, sc.socket),             // 7 -> 9 socket checks
-		ins(bpfRET, 0, 0, seccompRetAllow),       // 8 allow
-		ins(bpfLD, 0, 0, 16),                     // 9 load args[0] (domain)
-		ins(bpfJEQ, 6, 0, afInet),                // 10 -> 17 deny
-		ins(bpfJEQ, 5, 0, afInet6),               // 11 -> 17 deny
-		ins(bpfJEQ, 4, 0, afPacket),              // 12 -> 17 deny
-		ins(bpfLD, 0, 0, 24),                     // 13 load args[1] (type)
-		ins(bpfAND, 0, 0, 0xf),                   // 14 type & SOCK_TYPE_MASK
-		ins(bpfJEQ, 1, 0, sockRaw),               // 15 -> 17 deny
-		ins(bpfRET, 0, 0, seccompRetAllow),       // 16 allow
-		ins(bpfRET, 0, 0, seccompRetErrnoEPERM),  // 17 deny
 	}
+	denyJumps := make([]int, 0, len(denied)+4)
+	for _, nr := range denied {
+		denyJumps = append(denyJumps, len(filter))
+		filter = append(filter, ins(bpfJEQ, 0, 0, nr))
+	}
+	socketCheck := len(filter)
+	filter = append(filter, ins(bpfJEQ, 1, 0, sc.socket)) // -> socket block
+	filter = append(filter, ins(bpfRET, 0, 0, seccompRetAllow))
+	socketBlock := len(filter)
+	filter = append(filter,
+		ins(bpfLD, 0, 0, 16),        // load args[0] (domain)
+		ins(bpfJEQ, 0, 0, afInet),   // -> deny
+		ins(bpfJEQ, 0, 0, afInet6),  // -> deny
+		ins(bpfJEQ, 0, 0, afPacket), // -> deny
+		ins(bpfLD, 0, 0, 24),        // load args[1] (type)
+		ins(bpfAND, 0, 0, 0xf),      // type & SOCK_TYPE_MASK
+		ins(bpfJEQ, 0, 0, sockRaw),  // -> deny
+		ins(bpfRET, 0, 0, seccompRetAllow),
+	)
+	denyIdx := len(filter)
+	filter = append(filter, ins(bpfRET, 0, 0, seccompRetErrnoEPERM))
+	// Patch relative jump offsets to the deny instruction.
+	for _, idx := range denyJumps {
+		filter[idx].Jt = uint8(denyIdx - idx - 1)
+	}
+	for _, off := range []int{1, 2, 3, 6} {
+		idx := socketBlock + off
+		filter[idx].Jt = uint8(denyIdx - idx - 1)
+	}
+	filter[socketCheck].Jt = 1 // skip the allow right after the socket check
 	return filter, true
 }
 

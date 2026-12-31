@@ -26,7 +26,7 @@ labels, and diagnostics cannot inject ANSI or terminal control sequences.
   `rail_<ver>_windows_<arch>.zip`), requires exactly one matching non-zero
   entry in `SHA256SUMS.txt`, verifies SHA-256, and installs atomically.
 - Windows PowerShell: `powershell -ExecutionPolicy Bypass -File
-  scripts/install.ps1 [-Version 0.2.3] [-InstallDir "$env:USERPROFILE\.local\bin"]`
+  scripts/install.ps1 [-Version 0.3.0] [-InstallDir "$env:USERPROFILE\.local\bin"]`
   enforces TLS 1.2, downloads `rail_<ver>_windows_<arch>.zip` and
   `SHA256SUMS.txt` into a cleaned-up temp directory, verifies SHA-256 strictly
   (missing entry or mismatch exits non-zero; there is no `-SkipChecksum`
@@ -57,7 +57,8 @@ rail exec               [--workspace D] [--config F] [--workload-id HEX32] [--am
                         -- <command...>
 rail policy test        --file F --cases F [--json]
 rail policy diff        --old F --new F --cases F [--json]
-rail approve            [--workspace D] [--escrow-id HEX32] [--no-exec] [--json]
+rail approve            [--workspace D] [--escrow-id HEX32] [--approval-key F] [--no-exec] [--json]
+rail approve <HEX32>    [--workspace D] [--approval-key F] [--no-exec] [--json]
 rail escrow list|poll <id>|approve <id>|veto <id> --reason TEXT [--workspace D] [--json]
 rail circuit status|reset --lease <id> [--workspace D] [--json]
 rail lease delegate     --parent <lease-id|root> --spend-limit MICROS --ttl DURATION
@@ -87,7 +88,7 @@ rail verify bundle      --bundle F (--pub HEX | --pub-file F)
 rail verify trust-bundle --bundle F (--pub HEX | --pub-file F)
                         [--mldsa-pub HEX | --mldsa-pub-file F]
                         [--allow-embedded-keys] [--json]
-rail selftest           [--json] [--substrate unix|vsock|namespace|ebpf]
+rail selftest           [--json] [--substrate unix|vsock|namespace|ebpf] [--require-i1]
                         [--require-i1] [--external-isolation] [--multi-node]
 ```
 
@@ -143,6 +144,49 @@ data, and nesting deeper than 8 are rejected; 1–10,000 cases, 1 MiB max):
 (`OK`, `AMOUNT_INVALID`, `ESCROW_REQUIRED`, `RESOURCE_NOT_ALLOWED`,
 `SPEND_LIMIT_EXCEEDED`, `RATE_LIMIT_EXCEEDED`, ...). Each case evaluates from
 a clean policy snapshot.
+
+### Native kernel I1 isolation (automatic, `SPEC-042`)
+
+`rail exec` automatically attempts native OS kernel isolation of the child:
+
+- **Linux:** user/mount/PID/net namespaces, `PR_SET_NO_NEW_PRIVS`, Landlock
+  filesystem allow-list (mount overmounts hide `rail.secret` and `.rail/`), and
+  Seccomp-BPF denying ptrace, process_vm_readv/writev, bpf, mount, umount2,
+  unshare, setns, pivot_root, chroot, raw sockets, and internet sockets (only
+  `AF_UNIX` custodian IPC is allowed).
+- **Windows:** AppContainer (`CreateAppContainerProfile` +
+  `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`) with deny ACEs on
+  `rail.secret`/`.rail/` and a kill-on-close Job Object.
+- **macOS:** Seatbelt (`sandbox-exec`) profile denying `rail.secret`, `.rail/`,
+  `~/.ssh`, and outbound TCP/UDP.
+
+With `--require-i1`, native isolation failure exits `2` before the child runs.
+Without `--require-i1`, Rail prints a structured
+`WARNING: I1_NATIVE_DEGRADED: ...` to stderr and continues unisolated so
+restricted containers and CI keep working. `rail exec --json` adds
+`i1_native`, `i1_native_verified`, and (when degraded) `i1_native_warning`.
+
+### Signed operator escrow approval (`SPEC-042`)
+
+`rail init` generates an Ed25519 operator approval keypair. The public key is
+pinned as `operator_approval_pubkey` (with random `workspace_id`) in
+`rail.workspace.json`; the private key is stored outside `.rail/` at
+`~/.rail-operator/approval.key` (override with `--approval-key` or
+`RAIL_APPROVAL_KEY`) with `0600`/owner-only permissions and symlink rejection.
+`rail approve` auto-discovers the key, signs canonical
+`RAIL-APPROVE-V1 || workspace_id || escrow_id || request_hash ||
+issued_at_unix`, and the custodian verifies the signature and freshness before
+releasing the hold. Workspaces without `operator_approval_pubkey` (v0.2.x)
+continue to work without an operator key.
+
+### `rail selftest --require-i1`
+
+Spawns a real isolated probe child that must be denied access to
+`rail.secret` and `.rail/`, and verifies signed approve enforcement (valid
+accepted; tampered, mismatched, wrong-key, stale, and unsigned rejected). JSON
+output includes `native_isolation_mechanism`, `native_isolation_verified`, and
+the `native_isolation_probe` / `signed_approve_enforcement` checks. Exits `2`
+when native isolation cannot be initialized.
 
 ### Linux I1 sandbox (`rail exec --sandbox`)
 

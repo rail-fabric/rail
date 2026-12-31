@@ -28,7 +28,9 @@ const launchTick uint64 = 1000
 // behavior is preserved.
 type workspaceConfig struct {
 	Version                    int               `json:"version,omitempty"`
+	WorkspaceID                string            `json:"workspace_id,omitempty"`
 	WorkloadID                 string            `json:"workload_id,omitempty"`
+	OperatorApprovalPubkey     string            `json:"operator_approval_pubkey,omitempty"`
 	Policy                     string            `json:"policy,omitempty"`
 	SecretFile                 string            `json:"secret_file"`
 	HeaderName                 string            `json:"header_name"`
@@ -117,6 +119,7 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
+	hardenFileHandle(tmp)
 	tmpName := tmp.Name()
 	cleanup := true
 	defer func() {
@@ -145,6 +148,9 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 // ensureHexKey loads a 32-byte Ed25519 seed from path (hex) or generates and
 // persists a new one with mode 0600.
 func ensureHexKey(path string) (ed25519.PrivateKey, ed25519.PublicKey, *core.Error) {
+	if err := rejectSymlink(path, "key file"); err != nil {
+		return nil, nil, err
+	}
 	if data, err := os.ReadFile(path); err == nil {
 		seed, derr := hex.DecodeString(strings.TrimSpace(string(data)))
 		if derr != nil || len(seed) != ed25519.SeedSize {
@@ -424,6 +430,7 @@ func appendCLIOp(path, kind string, data []byte) (int64, *core.Error) {
 	if err != nil {
 		return 0, errOf("IO_ERROR", "cannot open cli journal")
 	}
+	hardenFileHandle(f)
 	if _, werr := f.WriteString(line); werr != nil {
 		_ = f.Close()
 		return 0, errOf("IO_ERROR", "cannot append cli journal")
@@ -524,8 +531,23 @@ func (la *launchAuthority) approveNew(approval []byte) *core.Error {
 	return nil
 }
 
+func (la *launchAuthority) approveNewWithOperator(op *core.OperatorApproval, approval []byte) *core.Error {
+	if aerr := la.auth.ApproveWithOperator(op, approval); aerr != nil {
+		return aerr
+	}
+	newSize, jerr := appendCLIOp(la.opsPath, "approve", approval)
+	if jerr != nil {
+		return jerr
+	}
+	la.opsSize = newSize
+	return nil
+}
+
 func ensureSeed32(path string) ([32]byte, *core.Error) {
 	var seed [32]byte
+	if err := rejectSymlink(path, "key file"); err != nil {
+		return seed, err
+	}
 	if data, err := os.ReadFile(path); err == nil {
 		b, derr := hex.DecodeString(strings.TrimSpace(string(data)))
 		if derr != nil || len(b) != 32 {
@@ -547,6 +569,9 @@ func ensureSeed32(path string) ([32]byte, *core.Error) {
 
 func loadSeed32(path string) ([32]byte, bool, *core.Error) {
 	var seed [32]byte
+	if err := rejectSymlink(path, "key file"); err != nil {
+		return seed, false, err
+	}
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return seed, false, nil
@@ -610,9 +635,25 @@ func setupLaunchAuthority(baseDir string, cfg *workspaceConfig, policy *core.Com
 			approvers[id] = priv.Public().(ed25519.PublicKey)
 		}
 	}
+	var opPub ed25519.PublicKey
+	workspaceID := ""
+	if cfg != nil {
+		workspaceID = strings.TrimSpace(cfg.WorkspaceID)
+		if cfg.OperatorApprovalPubkey != "" {
+			var perr *core.Error
+			opPub, perr = parseOperatorApprovalPubkey(cfg.OperatorApprovalPubkey)
+			if perr != nil {
+				return nil, perr
+			}
+			if workspaceID == "" {
+				return nil, errOf(core.ErrInvalidArgument, "workspace_id required with operator_approval_pubkey")
+			}
+		}
+	}
 	auth, auerr := core.NewMutationAuthority(core.AuthorityConfig{
 		Tick: core.FuncTick(func() uint64 { return launchTick }), Log: rl, Approvers: approvers,
 		MaxIdempotency: 4096, MaxEscrows: 4096,
+		WorkspaceID: workspaceID, OperatorApprovalPubkey: opPub,
 	})
 	if auerr != nil {
 		return nil, auerr

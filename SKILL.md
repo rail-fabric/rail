@@ -1,9 +1,9 @@
-# Rail Skill (`v0.2.3`)
+# Rail Skill (`v0.3.0`)
 
 Canonical agent/operator skill for the compiled `rail` CLI and `rail serve`
 gateway. Every command, flag, exit code, and fail-closed rule below matches
 `rail --help`, each subcommand `--help`, and [`docs/CLI.md`](docs/CLI.md) at
-`0.2.3` (`SPEC-041`).
+`0.3.0` (`SPEC-041`).
 
 ## Exit codes
 
@@ -30,7 +30,8 @@ rail audit query [--since DURATION] [--decision ALLOW|DENY|ESCROW] [--reason COD
 rail exec [--workspace D] [--config F] [--workload-id HEX32] [--amount N] [--resource N]
           [--idempotency-key HEX32] [--policy F] [--no-policy]
           [--require-i1] [--external-isolation] [--namespace] [--sandbox] [--json] -- CMD [ARGS...]
-rail approve [--workspace D] [--escrow-id HEX32] [--no-exec] [--json]
+rail approve [--workspace D] [--escrow-id HEX32] [--approval-key F] [--no-exec] [--json]
+rail approve <HEX32> [--workspace D] [--approval-key F] [--no-exec] [--json]
 rail escrow list|poll <id>|approve <id>|veto <id> --reason TEXT [--workspace D] [--json]
 rail circuit status|reset --lease <id> [--workspace D] [--json]
 rail lease delegate|issue --parent <lease-id|root> --spend-limit MICROS --ttl DURATION
@@ -62,13 +63,13 @@ entry, and install into `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows).
 
 ```bash
 # Linux / macOS / Git Bash (POSIX shells)
-bash scripts/install.sh --version 0.2.3
+bash scripts/install.sh --version 0.3.0
 ```
 
 ```powershell
 # Windows PowerShell (downloads rail_<ver>_windows_<arch>.zip, verifies SHA-256)
 powershell -ExecutionPolicy Bypass -File scripts/install.ps1
-# optional: -Version 0.2.3 -InstallDir "$env:USERPROFILE\.local\bin"
+# optional: -Version 0.3.0 -InstallDir "$env:USERPROFILE\.local\bin"
 ```
 
 If the install directory is not on `PATH`, the installers print copy-pasteable
@@ -83,7 +84,7 @@ $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
 [Environment]::SetEnvironmentVariable("Path", "$env:USERPROFILE\.local\bin;" + [Environment]::GetEnvironmentVariable("Path","User"), "User")
 ```
 
-## Complete Self-Contained Workspace & Policy Schemas (`v0.2.3`)
+## Complete Self-Contained Workspace & Policy Schemas (`v0.3.0`)
 
 Everything below is grounded in `SPEC-006` (§3.1 workspace/policy) and
 `SPEC-025` (§3.1 escrow/velocity rules). `rail init --dir .` scaffolds all
@@ -94,7 +95,7 @@ files; use these exact key names — unknown policy keys are rejected
 
 Outbound host allowlisting lives ONLY in `rail.workspace.json` under
 `"hosts"` (plus per-tool `serve_tools[].host` for `rail serve`), NOT in
-`rail.toml`. There is no `allowed_hosts` key in v0.2.3; adding one has no
+`rail.toml`. There is no `allowed_hosts` key in v0.3.0; adding one has no
 effect and an empty/missing `hosts` fails closed (`config requires
 secret_file, header_name, hosts`). Exact version-1 shape:
 
@@ -287,7 +288,19 @@ escrow tickets use `rail escrow list|poll|approve|veto` instead.
   launch with the same workload/resource/amount. Escrow-triggered launches
   write `.rail/pending/<id>.env|json` and exit `2`.
 - `rail approve --workspace D [--escrow-id HEX32] [--no-exec] [--json]`
-  releases a pending CLI escrow exactly once. `rail exec --json` emits one JSON
+  releases a pending CLI escrow exactly once. `rail init` pins an Ed25519
+  `operator_approval_pubkey` (plus `workspace_id`) in `rail.workspace.json`;
+  the private key defaults to `~/.rail-operator/approval.key` and is overridden
+  by `--approval-key` or `RAIL_APPROVAL_KEY` (never inside `.rail/`). `rail
+  approve` auto-discovers it, signs `RAIL-APPROVE-V1` (workspace id, escrow id,
+  request hash, issued_at_unix), and fails closed on missing, mismatched,
+  tampered, or stale approvals; legacy workspaces without the pinned key keep
+  working. `rail exec` automatically applies native kernel isolation
+  (Linux namespaces+Landlock+Seccomp, Windows AppContainer+Job Object, macOS
+  Seatbelt); `--require-i1` exits `2` if unavailable, otherwise a structured
+  `WARNING: I1_NATIVE_DEGRADED` is emitted and the child still runs. `rail
+  selftest --require-i1` spawns a real isolated probe and verifies signed
+  approval enforcement. `rail exec --json` emits one JSON
   document including bounded, redacted, UTF-8-safe `child_stdout` and
   `child_stderr` fields (64 KiB per stream) while streaming child output to
   stderr. On Windows, `rail doctor` `key_permissions` warnings include
