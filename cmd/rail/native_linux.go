@@ -42,12 +42,21 @@ func landlockABI() (int, error) {
 // nativeIsolationPreflight checks the same kernel primitives used by the
 // native isolation helper. When require is true any missing primitive is a
 // hard failure; otherwise the caller degrades with a structured warning.
+// On Ubuntu 24.04 runners AppArmor restricts unprivileged CLONE_NEWUSER
+// (kernel.apparmor_restrict_unprivileged_userns=1), which surfaces here as
+// UNSUPPORTED_SUBSTRATE and must degrade cleanly unless --require-i1 is set.
 func nativeIsolationPreflight(require bool) (bool, string, *core.Error) {
+	unsupported := func(detail string) (bool, string, *core.Error) {
+		if require {
+			return false, "", &core.Error{Code: core.ErrUnsupportedSubstrate, Detail: detail}
+		}
+		return false, detail, nil
+	}
 	if _, ok := sandboxSyscallTable(); !ok {
-		return false, "", &core.Error{Code: core.ErrUnsupportedSubstrate, Detail: "unsupported architecture for native isolation"}
+		return unsupported("unsupported architecture for native isolation")
 	}
 	if err := hostiso.SandboxSupported(context.Background()); err != nil {
-		return false, "", err
+		return unsupported(err.Detail)
 	}
 	if _, lerr := landlockABI(); lerr != nil {
 		if require {

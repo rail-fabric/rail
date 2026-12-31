@@ -35,10 +35,15 @@ var childEnvAllowlist = []string{
 	"PROCESSOR_ARCHITECTURE",
 }
 
+// maxChildEnvEntries bounds the number of allowlisted and extra environment
+// entries accepted for a child process. It keeps the allocation size below
+// CodeQL's integer-overflow threshold while still covering real workloads.
+const maxChildEnvEntries = 4096
+
 // buildChildEnv constructs the workload environment from an explicit safe
 // allowlist plus Rail IPC variables. No parent secret-bearing variable is
 // inherited by construction.
-func buildChildEnv(parent []string, extra map[string]string) []string {
+func buildChildEnv(parent []string, extra map[string]string) ([]string, error) {
 	values := map[string]string{}
 	for _, kv := range parent {
 		idx := strings.IndexByte(kv, '=')
@@ -47,13 +52,25 @@ func buildChildEnv(parent []string, extra map[string]string) []string {
 		}
 		values[strings.ToLower(kv[:idx])] = kv[idx+1:]
 	}
-	out := make([]string, 0, len(childEnvAllowlist)+len(extra))
+	allowCount := len(childEnvAllowlist)
+	if allowCount < 0 || allowCount > maxChildEnvEntries {
+		return nil, fmt.Errorf("child environment allowlist count %d out of bounds [0,%d]", allowCount, maxChildEnvEntries)
+	}
+	extraCount := len(extra)
+	if extraCount < 0 || extraCount > maxChildEnvEntries {
+		return nil, fmt.Errorf("child environment extra count %d out of bounds [0,%d]", extraCount, maxChildEnvEntries)
+	}
+	total := allowCount + extraCount
+	if total < 0 || total > 2*maxChildEnvEntries {
+		return nil, fmt.Errorf("child environment allocation size %d out of bounds [0,%d]", total, 2*maxChildEnvEntries)
+	}
+	out := make([]string, 0, total)
 	for _, k := range childEnvAllowlist {
 		if v, ok := values[strings.ToLower(k)]; ok && v != "" {
 			out = append(out, k+"="+v)
 		}
 	}
-	keys := make([]string, 0, len(extra))
+	keys := make([]string, 0, extraCount)
 	for k := range extra {
 		keys = append(keys, k)
 	}
@@ -61,7 +78,7 @@ func buildChildEnv(parent []string, extra map[string]string) []string {
 	for _, k := range keys {
 		out = append(out, k+"="+extra[k])
 	}
-	return out
+	return out, nil
 }
 
 func deriveLaunchIdempotency(wl [16]byte, resourceID uint64, amount int64) [16]byte {
@@ -699,7 +716,12 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 	} else if cfg.AttestKeyFile != "" {
 		childExtra["RAIL_ATTEST_KEY_FILE"] = resolvePath(baseDir, cfg.AttestKeyFile)
 	}
-	cmd.Env = buildChildEnv(os.Environ(), childExtra)
+	childEnv, envErr := buildChildEnv(os.Environ(), childExtra)
+	if envErr != nil {
+		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": "+sanitizeTerminal(envErr.Error()))
+		return exitUsage
+	}
+	cmd.Env = childEnv
 	cmd.Stdin = os.Stdin
 	if stdout == nil {
 		stdout = os.Stdout

@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,7 +22,10 @@ func TestBuildChildEnvDropsSecrets(t *testing.T) {
 		"RAIL_HOSTILE_SECRET=rail-secret-sentinel-abc", "AWS_SECRET_ACCESS_KEY=aws",
 		"GITHUB_TOKEN=ghp_x", "OPENAI_API_KEY=sk-x", "DB_PASSWORD=pw", "LANG=C", "UNUSED=1",
 	}
-	env := buildChildEnv(parent, map[string]string{"RAIL_IPC_SOCKET": "/tmp/c.sock", "RAIL_WORKLOAD_ID": "00"})
+	env, err := buildChildEnv(parent, map[string]string{"RAIL_IPC_SOCKET": "/tmp/c.sock", "RAIL_WORKLOAD_ID": "00"})
+	if err != nil {
+		t.Fatalf("buildChildEnv: %v", err)
+	}
 	joined := strings.Join(env, "\n")
 	for _, forbidden := range []string{"RAIL_HOSTILE_SECRET", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "OPENAI_API_KEY", "DB_PASSWORD", "HOME=", "UNUSED="} {
 		if strings.Contains(joined, forbidden) {
@@ -32,6 +36,13 @@ func TestBuildChildEnvDropsSecrets(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("child env missing %s:\n%s", want, joined)
 		}
+	}
+	over := make(map[string]string, maxChildEnvEntries+1)
+	for i := 0; i <= maxChildEnvEntries; i++ {
+		over[fmt.Sprintf("RAIL_EXTRA_%d", i)] = "x"
+	}
+	if env, err := buildChildEnv(parent, over); err == nil || env != nil {
+		t.Fatalf("oversized child env accepted: env=%d err=%v", len(env), err)
 	}
 }
 

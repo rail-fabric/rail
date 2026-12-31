@@ -14,7 +14,7 @@ import (
 
 func TestRejectSymlinkSecretAndRailDir(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("RAIL_APPROVAL_KEY", filepath.Join(t.TempDir(), "op.key"))
+	isolateOperatorApprovalKey(t)
 	if code, out, errOut := captureRun(t, "init", "--dir", dir, "--json"); code != exitOK {
 		t.Fatalf("init exit %d: %s %s", code, out, errOut)
 	}
@@ -73,7 +73,7 @@ func TestOperatorApprovalKeyRejectsSymlink(t *testing.T) {
 
 func TestValidateWorkspaceHygieneAllowsNormalWorkspace(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("RAIL_APPROVAL_KEY", filepath.Join(t.TempDir(), "op.key"))
+	isolateOperatorApprovalKey(t)
 	if code, out, errOut := captureRun(t, "init", "--dir", dir, "--json"); code != exitOK {
 		t.Fatalf("init exit %d: %s %s", code, out, errOut)
 	}
@@ -85,4 +85,14 @@ func TestValidateWorkspaceHygieneAllowsNormalWorkspace(t *testing.T) {
 		t.Fatalf("normal workspace rejected: %+v", err)
 	}
 	_ = core.ErrInvalidArgument
+}
+
+// isolateOperatorApprovalKey gives each test its own operator approval key
+// path so rail init/approve never touches the user's real
+// ~/.rail-operator/approval.key and tests cannot collide.
+func isolateOperatorApprovalKey(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "rail-operator", "approval.key")
+	t.Setenv(operatorApprovalKeyEnv, path)
+	return path
 }

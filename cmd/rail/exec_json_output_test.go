@@ -86,7 +86,10 @@ func TestExecJSONCapturesRedactsAndBoundsChildOutput(t *testing.T) {
 	}
 	secret := strings.TrimSpace(string(secretRaw))
 
-	code, stdout, stderr := captureRun(t, "exec", "--workspace", dir, "--json", "--idempotency-key",
+	// --external-isolation without --require-i1 keeps the child unconfined by
+	// native kernel isolation so this test deterministically exercises secret
+	// redaction on hosts where Linux namespaces/Landlock or Seatbelt are active.
+	code, stdout, stderr := captureRun(t, "exec", "--workspace", dir, "--external-isolation", "--json", "--idempotency-key",
 		strings.Repeat("31", 16), "--", os.Args[0], "-test.run=^TestExecChildOutputHelper$", secretPath)
 	if code != exitOK {
 		t.Fatalf("exec --json helper exit %d: %s %s", code, stdout, stderr)
@@ -122,7 +125,7 @@ func TestExecJSONCapturesRedactsAndBoundsChildOutput(t *testing.T) {
 	}
 
 	// Oversized child output is clipped deterministically to 64 KiB.
-	code, stdout, stderr = captureRun(t, "exec", "--workspace", dir, "--json", "--idempotency-key",
+	code, stdout, stderr = captureRun(t, "exec", "--workspace", dir, "--external-isolation", "--json", "--idempotency-key",
 		strings.Repeat("32", 16), "--", os.Args[0], "-test.run=^TestExecChildOutputHelper$", secretPath, "big")
 	if code != exitOK {
 		t.Fatalf("exec --json big exit %d: %s %s", code, stdout, stderr)

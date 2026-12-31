@@ -31,6 +31,7 @@ func readJSONFile(t *testing.T, path string) map[string]any {
 
 func TestExecQuickstartReceiptFlow(t *testing.T) {
 	dir := t.TempDir()
+	isolateOperatorApprovalKey(t)
 	if code, stdout, stderr := captureRun(t, "init", "--dir", dir); code != exitOK {
 		t.Fatalf("init exit %d: %s %s", code, stdout, stderr)
 	}
@@ -131,6 +132,7 @@ func TestExecQuickstartReceiptFlow(t *testing.T) {
 
 func TestExecDenialGuidance(t *testing.T) {
 	dir := t.TempDir()
+	isolateOperatorApprovalKey(t)
 	if code, _, stderr := captureRun(t, "init", "--dir", dir); code != exitOK {
 		t.Fatalf("init failed: %s", stderr)
 	}
@@ -158,6 +160,7 @@ func TestExecDenialGuidance(t *testing.T) {
 
 func TestExecEscrowAndApprove(t *testing.T) {
 	dir := t.TempDir()
+	isolateOperatorApprovalKey(t)
 	if code, _, stderr := captureRun(t, "init", "--dir", dir); code != exitOK {
 		t.Fatalf("init failed: %s", stderr)
 	}

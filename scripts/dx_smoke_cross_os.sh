@@ -198,11 +198,11 @@ run_rail policy test --file "$WS/.rail/policy.bin" --cases "$WS/policy-cases.jso
 json_ok "$RAIL_STDOUT" || fail "policy test JSON invalid: $RAIL_STDOUT"
 printf '%s' "$RAIL_STDOUT" | grep -q '"passed":true' || fail "policy test not passed: $RAIL_STDOUT"
 
-run_rail exec --workspace "$WS" --idempotency-key 11111111111111111111111111111111 -- echo ok
+run_rail exec --workspace "$WS" --idempotency-key 11111111111111111111111111111111 -- /bin/echo ok
 [ "$RAIL_CODE" -eq 0 ] || fail "exec exit $RAIL_CODE: $RAIL_STDERR"
 printf '%s' "$RAIL_STDOUT" | grep -q 'ok' || fail "exec child output missing: $RAIL_STDOUT"
 
-run_rail exec --workspace "$WS" --idempotency-key 22222222222222222222222222222222 --json -- echo CHILD_STDOUT_SENTINEL
+run_rail exec --workspace "$WS" --idempotency-key 22222222222222222222222222222222 --json -- /bin/echo CHILD_STDOUT_SENTINEL
 [ "$RAIL_CODE" -eq 0 ] || fail "exec --json exit $RAIL_CODE: $RAIL_STDERR"
 json_ok "$RAIL_STDOUT" || fail "exec --json stdout is not valid JSON: $RAIL_STDOUT"
 "$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); assert "CHILD_STDOUT_SENTINEL" in d.get("child_stdout","")' "$RAIL_OUT" || fail "exec --json child_stdout missing sentinel: $RAIL_STDOUT"
@@ -218,7 +218,7 @@ run_rail verify receipt \
 [ "$RAIL_CODE" -eq 0 ] || fail "verify receipt exit $RAIL_CODE: $RAIL_STDOUT $RAIL_STDERR"
 printf '%s' "$RAIL_STDOUT" | grep -q 'RAIL RECEIPT VERIFIED' || fail "verify receipt not verified: $RAIL_STDOUT"
 
-run_rail exec --workspace "$WS" --amount 600 --idempotency-key 33333333333333333333333333333333 -- echo escrow-demo
+run_rail exec --workspace "$WS" --amount 600 --idempotency-key 33333333333333333333333333333333 -- /bin/echo escrow-demo
 [ "$RAIL_CODE" -eq 2 ] || fail "escrow exec exit $RAIL_CODE (want 2): $RAIL_STDOUT $RAIL_STDERR"
 escrow_id=""
 for f in "$WS/.rail/pending/"*.json; do

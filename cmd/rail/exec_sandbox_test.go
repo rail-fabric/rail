@@ -20,6 +20,7 @@ func TestExecSandboxFailsClosedOnNonLinux(t *testing.T) {
 		t.Skip("linux runtime sandbox is exercised by tools/blackbox/gateway_seal.sh")
 	}
 	dir := t.TempDir()
+	isolateOperatorApprovalKey(t)
 	if code, out, errOut := captureRun(t, "init", "--dir", dir, "--json"); code != exitOK {
 		t.Fatalf("init failed: %d %s %s", code, out, errOut)
 	}
@@ -63,6 +64,7 @@ func TestExecSandboxFailsClosedOnNonLinux(t *testing.T) {
 // AppArmor diagnostic and must never execute the child.
 func TestExecSandboxForceEPERMFailsClosed(t *testing.T) {
 	dir := t.TempDir()
+	isolateOperatorApprovalKey(t)
 	if code, out, errOut := captureRun(t, "init", "--dir", dir, "--json"); code != exitOK {
 		t.Fatalf("init failed: %d %s %s", code, out, errOut)
 	}

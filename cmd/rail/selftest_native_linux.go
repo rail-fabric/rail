@@ -6,6 +6,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -18,6 +19,9 @@ import (
 )
 
 func runNativeIsolationProbe(workspace, secret, sentinel string, require bool) (bool, string, *core.Error) {
+	if diag := hostiso.SandboxDiagnose(context.Background()); !diag.Supported {
+		return false, "", &core.Error{Code: core.ErrUnsupportedSubstrate, Detail: "native isolation unavailable: " + diag.Detail}
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return false, "", &core.Error{Code: core.ErrUnsupportedSubstrate, Detail: "probe executable unavailable"}

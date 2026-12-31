@@ -61,7 +61,13 @@ func newNativeIsolatedCommand(ctx context.Context, childArgs, deny, write []stri
 		return nil, &core.Error{Code: core.ErrUnsupportedSubstrate, Detail: "sandbox-exec unavailable"}
 	}
 	profile := seatbeltProfile(deny)
-	args := append([]string{"-p", profile, childArgs[0]}, childArgs[1:]...)
+	bin := childArgs[0]
+	if !strings.Contains(bin, "/") {
+		if resolved, lerr := exec.LookPath(bin); lerr == nil {
+			bin = resolved
+		}
+	}
+	args := append([]string{"-p", profile, bin}, childArgs[1:]...)
 	cmd := exec.CommandContext(ctx, exe, args...)
 	return cmd, nil
 }
