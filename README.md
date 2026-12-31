@@ -29,11 +29,38 @@ action.
   offline. "Un-bypassable" is always relative to the threat model in
   [`specs/SPEC-000.md`](specs/SPEC-000.md).
 
-> **Security boundary warning (no external isolation).** Without external
-> isolation, a same-UID OS child can read `rail.secret` and parent environment
-> variables, run `rail approve`, and delete `.rail` CLI state. **I1 is only
-> enforced when the workload runs under a verifiable external isolation
-> substrate**; `rail selftest --require-i1` refuses otherwise (exit `3`).
+> **Security model (`v0.3.0`, `SPEC-042`).** `rail exec` automatically enforces
+> OS-native kernel I1 isolation without Docker or a VM:
+>
+> - **Linux:** unprivileged user/mount/PID/network namespaces
+>   (`CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWNET`),
+>   `PR_SET_NO_NEW_PRIVS`, Landlock LSM filesystem deny rules for `rail.secret`
+>   and `.rail/`, and Seccomp-BPF syscall guardrails.
+> - **Windows:** Windows AppContainer low-integrity SID + kill-on-close Job
+>   Object (`KILL_ON_JOB_CLOSE`), with automatic fallback to kernel DACL
+>   `DENY_ACCESS` ACEs on `rail.secret` and `.rail/` when unpackaged Win32/Go
+>   binaries run on builds restricting AppContainer unpackaged init.
+> - **macOS:** Seatbelt (`sandbox-exec`) profile denying reads/writes to
+>   `rail.secret`, `.rail/`, and `~/.ssh`, and denying outbound TCP/UDP sockets
+>   so only the local `AF_UNIX` custodian endpoint is reachable.
+>
+> When `--require-i1` is passed, `rail exec` and `rail selftest --require-i1`
+> fail closed (exit `2`) if kernel isolation cannot be established. When
+> `--require-i1` is omitted on restricted nested containers that block
+> unprivileged user namespaces, `rail exec` emits a structured
+> `WARNING: I1_NATIVE_DEGRADED` warning and degrades cleanly. Host-root
+> compromise still requires I1-Hardware (Firecracker microVM / confidential
+> computing enclaves, tracked in [`ROADMAP.md`](ROADMAP.md)).
+>
+> **Signed operator escrow approval (`RAIL-APPROVE-V1`).** `rail init`
+> generates an Ed25519 operator approval keypair: the public key is pinned as
+> `operator_approval_pubkey` in `rail.workspace.json`, and the private key is
+> stored outside `.rail/` at `~/.rail-operator/approval.key` (override with
+> `--approval-key` or `RAIL_APPROVAL_KEY`). `rail approve` cryptographically
+> signs `RAIL-APPROVE-V1` over `workspace_id`, `escrow_id`, `request_hash`, and
+> `issued_at_unix`; the custodian verifies the signature and freshness before
+> releasing escrow, closing same-session self-approval. Legacy `v0.2.x`
+> workspaces without the pinned key keep working.
 
 ## Architecture
 
@@ -199,14 +226,14 @@ Full benchmark and verification evidence: [`docs/ARCHITECTURE.md`](docs/ARCHITEC
 |----------|----------|
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Trust domain, egress lifecycle, custodian IPC, hardware attestation providers, cross-OS matrix, measured benchmarks, CI/release automation, repository layout, scope and limitations |
 | [`docs/CLI.md`](docs/CLI.md) | Full CLI reference, exit codes, gateway and proxy endpoints, proxy amount/idempotency rules, SDK integration, offline proof export, local checks |
-| [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md) | Assets, attackers, trust boundaries, I1–I5 invariants, same-UID warning, attestation levels, residual risks |
+| [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md) | Assets, attackers, trust boundaries, I1–I5 invariants, I1-Native isolation model, attestation levels, residual risks |
 | [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Kubernetes/Helm chart, Kustomize base, Envoy ext_authz template, probes, metrics, crash recovery, and audit query |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release notes for `v0.3.0` (`GATE-0050`), `v0.2.3` (`GATE-0048`), `v0.2.2` (`GATE-0046`), `v0.2.1` (`GATE-0044`), `v0.2.0` (`GATE-0035`), and the `v0.1.4` (`GATE-0026`) baseline |
 | [`specs/SPEC-000.md`](specs/SPEC-000.md) | Frozen governing specification and threat model |
 | [`specs/`](specs/) | Frozen specifications `SPEC-000`–`SPEC-020` plus new post-MVP specs `SPEC-021+` and the hash-chained gate ledger |
 | [`LICENSING.md`](LICENSING.md) | Plain-English open-core boundary: `AGPL-3.0-only` core vs. permissive `Apache-2.0` |
 | [`ROADMAP.md`](ROADMAP.md) | Post-MVP roadmap and sequential spec-ID policy |
-| [`SECURITY.md`](SECURITY.md) | Vulnerability reporting process, supported `0.2.x` versions, cryptographic disclosure expectations |
+| [`SECURITY.md`](SECURITY.md) | Vulnerability reporting process, supported `0.3.x` versions, cryptographic disclosure expectations |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | DCO `Signed-off-by`, SPDX header rules, Apache-2.0 vs AGPL-3.0-only boundary, conformance tests, gate trailers |
 | [`SKILL.md`](SKILL.md) | Canonical agent skill: exact `v0.3.0` CLI commands, flags, exit codes, and fail-closed rules |
 

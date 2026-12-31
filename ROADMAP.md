@@ -63,7 +63,7 @@ identifiers starting at `SPEC-021`:
 - [x] `GATE-0046` — Cross-OS DX hardening, native Windows installer, and `0.2.2` alignment (`SPEC-040`).
 - [x] `GATE-0048` — Standard JSON-RPC MCP discovery, Windows ACL hint, `exec --json` child output, and Apple Silicon CI (`SPEC-041`).
 - [x] `GATE-0050` — Bounded v0.3.0 security upgrade: native kernel I1 isolation, signed operator escrow approval, selftest probe, and local hygiene (`SPEC-042`).
-- [ ] `v0.2.0` release cut — requires explicit human approval, push/tag, hosted CI (including Linux sandbox probe), and registry publication; `main` stays at `89021f0` (`0.1.4`).
+- [x] `v0.3.0` release cut — `v0.3.0` tagged on `main` with I1-Native isolation and signed operator approval (`SPEC-042`, `GATE-0050`); hosted CI and registry publication remain human-approved release steps.
 
 ## 0B. Enterprise Extensions Roadmap (v0.3.0 -> v0.4.0 -> v0.5.0)
 
@@ -71,7 +71,7 @@ identifiers starting at `SPEC-021`:
 following items are **recorded here only** and are not implemented or claimed
 in `v0.3.0`; each requires a frozen specification and a new gate.
 
-### v0.3.0 — Shipped in this release (`SPEC-042`, `GATE-0050`)
+### v0.3.0 — SHIPPED in v0.3.0 (`SPEC-042`, `GATE-0050`)
 
 - Native OS kernel I1 child isolation: Linux namespaces + Landlock + Seccomp,
   Windows AppContainer + Job Object, macOS Seatbelt, with graceful degradation
@@ -104,10 +104,9 @@ in `v0.3.0`; each requires a frozen specification and a new gate.
 
 The autonomy track extends Rail from per-call authorization to bounded,
 policy-governed agent autonomy while keeping the deterministic hot path free
-of LLMs. The autonomy contract below will be assigned the next free
-specification identifier (`SPEC-023` or later) and frozen before
-implementation; the frozen `specs/SPEC-014.md` records an earlier 2026
-security-closure change and is not reused.
+of LLMs. New work uses the next free specification identifiers (`SPEC-043+`)
+and must be frozen before implementation; the frozen `specs/SPEC-014.md`
+records an earlier 2026 security-closure change and is not reused.
 
 1. **Sliding-window velocity tripwires (`SPEC-025`, `GATE-0031`; shared Redis/Raft state remains future work).** Replace the
    per-rule fixed-window rate counter with deterministic sliding-window and

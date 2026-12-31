@@ -3,7 +3,7 @@
 Canonical agent/operator skill for the compiled `rail` CLI and `rail serve`
 gateway. Every command, flag, exit code, and fail-closed rule below matches
 `rail --help`, each subcommand `--help`, and [`docs/CLI.md`](docs/CLI.md) at
-`0.3.0` (`SPEC-041`).
+`0.3.0` (`SPEC-042`).
 
 ## Exit codes
 
@@ -11,8 +11,8 @@ gateway. Every command, flag, exit code, and fail-closed rule below matches
 |------|---------|
 | `0` | Success. |
 | `1` | Usage, I/O, config error, or `rail recover` diagnostics with unresolved issues (including `--json` with `--pretty`). |
-| `2` | Verification, policy, denial, escrow, or refusal negative. |
-| `3` | Unsupported substrate or refused I1/I4 gate (`--require-i1`, sandbox, selftest). |
+| `2` | Verification, policy, denial, escrow, or refusal negative, including native `--require-i1` kernel-isolation refusal (`rail exec`, `rail selftest`). |
+| `3` | Unsupported substrate or refused legacy `--sandbox` / self-declared `--external-isolation` gate. |
 
 ## Commands
 
@@ -294,13 +294,19 @@ escrow tickets use `rail escrow list|poll|approve|veto` instead.
   by `--approval-key` or `RAIL_APPROVAL_KEY` (never inside `.rail/`). `rail
   approve` auto-discovers it, signs `RAIL-APPROVE-V1` (workspace id, escrow id,
   request hash, issued_at_unix), and fails closed on missing, mismatched,
-  tampered, or stale approvals; legacy workspaces without the pinned key keep
-  working. `rail exec` automatically applies native kernel isolation
-  (Linux namespaces+Landlock+Seccomp, Windows AppContainer+Job Object, macOS
-  Seatbelt); `--require-i1` exits `2` if unavailable, otherwise a structured
-  `WARNING: I1_NATIVE_DEGRADED` is emitted and the child still runs. `rail
-  selftest --require-i1` spawns a real isolated probe and verifies signed
-  approval enforcement. `rail exec --json` emits one JSON
+  tampered, or stale approvals, closing same-session self-approval; legacy
+  workspaces without the pinned key keep working. `rail exec` automatically
+  applies native kernel isolation: Linux namespaces+Landlock+Seccomp, Windows
+  AppContainer+Job Object with kernel DACL deny fallback for unpackaged
+  binaries on restricted builds, macOS Seatbelt denying `rail.secret`, `.rail/`,
+  `~/.ssh`, and outbound TCP/UDP sockets. `--require-i1` exits `2` if kernel
+  isolation cannot be established; otherwise a structured
+  `WARNING: I1_NATIVE_DEGRADED` is emitted and the child still runs on
+  restricted nested containers. `rail selftest --require-i1` spawns a real
+  isolated probe, verifies signed approval enforcement, and exits `2` when
+  kernel isolation cannot be initialized. Host-root compromise still requires
+  I1-Hardware (Firecracker microVM / confidential-computing enclaves, tracked
+  in `ROADMAP.md`). `rail exec --json` emits one JSON
   document including bounded, redacted, UTF-8-safe `child_stdout` and
   `child_stderr` fields (64 KiB per stream) while streaming child output to
   stderr. On Windows, `rail doctor` `key_permissions` warnings include
@@ -312,9 +318,10 @@ escrow tickets use `rail escrow list|poll|approve|veto` instead.
   `kernel.apparmor_restrict_unprivileged_userns=1`) it fails closed with exit
   `3` and an actionable diagnostic (`linux sandbox namespace probe failed
   (EPERM: unprivileged user namespaces restricted by kernel/AppArmor)`); it
-  never falls back to unsandboxed execution. `--require-i1` refuses unverified
-  isolation with exit `3`; `--external-isolation` is only a declaration and
-  must not be used as proof of isolation.
+  never falls back to unsandboxed execution. For the legacy `--sandbox`,
+  `--require-i1` refuses unverified isolation with exit `3`;
+  `--external-isolation` is only a declaration and must not be used as proof
+  of isolation.
 
 ### Autonomy controls
 
@@ -420,9 +427,11 @@ rail verify trust-bundle --bundle trust-bundle.json \
 - Crash/corruption: WAL checksum failures, torn frames without `--repair-tail`,
   corrupt escrow/delegation state, and missing trust anchors fail closed; never
   silently drop or forge receipts.
-- Substrate: `--require-i1` and `--sandbox` refuse with exit `3` when the
-  required isolation is unavailable; never claim I1 enforcement without
-  verifiable external isolation.
+- Substrate: `rail exec` attempts native kernel I1 isolation by default;
+  `--require-i1` fails closed with exit `2` when kernel isolation cannot be
+  established. The legacy `--sandbox` flag and a bare self-declared
+  `--external-isolation` refuse with exit `3`; never claim I1 enforcement
+  without kernel isolation or a verifiable external substrate.
 - Release boundary: never push to `main`, create tags, trigger hosted CI, or
   publish packages without explicit human approval.
 

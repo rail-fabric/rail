@@ -5,7 +5,8 @@
 | Version | Status |
 |---------|--------|
 | `0.3.x` | **Supported** — active release line (v0.3.0 on release/v0.3.0, targeting main). |
-| `0.1.x` | **Unsupported** — upgrade to `0.2.x`; historical receipts remain verifiable under the frozen specs. |
+| `0.2.x` | **Unsupported** — superseded by `0.3.0`; historical receipts remain verifiable under the frozen specs. |
+| `0.1.x` | **Unsupported** — upgrade to `0.3.x`; historical receipts remain verifiable under the frozen specs. |
 
 The frozen specifications under `specs/` define the security contracts
 (`SPEC-000` invariants I1–I5). Any change to I1–I5 requires an explicit
@@ -48,8 +49,9 @@ timeline.
   `decision`/`escrow_resolution` without invalidating the signature.
 - **Fail-closed expectations.** Missing trust anchors, unknown algorithms,
   malformed CBOR/JSON/TOML, torn or corrupt WAL/state files, and unavailable
-  isolation substrates must fail closed (`BLOCKED`/refusal), never fall back
-  to a weaker mode.
+  isolation substrates must fail closed (`BLOCKED`/refusal) when required
+  (`--require-i1` or legacy `--sandbox`), never claim enforcement or silently
+  fall back to a weaker mode.
 - **Independent verification.** Fixes should add a negative test that fails
   against the vulnerable variant and passes against the fix, plus shared
   golden vectors where wire formats or signatures are affected.
