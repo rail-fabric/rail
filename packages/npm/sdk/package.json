@@ -8,6 +8,16 @@
     "type": "git",
     "url": "https://github.com/rail-fabric/rail"
   },
+  "homepage": "https://github.com/rail-fabric/rail",
+  "keywords": [
+    "mcp",
+    "agent-security",
+    "post-quantum",
+    "cose",
+    "ml-dsa",
+    "ed25519",
+    "zero-trust"
+  ],
   "engines": {
     "node": ">=20"
   },

@@ -4,6 +4,10 @@
 [![GitHub](https://img.shields.io/badge/GitHub-rail--fabric%2Frail-181717?logo=github)](https://github.com/rail-fabric/rail)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](https://github.com/rail-fabric/rail/blob/main/LICENSE)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/rail-fabric/rail/blob/main/LICENSE-APACHE-2.0)
+[![crates.io rail-verify](https://img.shields.io/crates/v/rail-verify.svg)](https://crates.io/crates/rail-verify)
+[![npm @rail-fabric/sdk](https://img.shields.io/npm/v/@rail-fabric/sdk.svg)](https://www.npmjs.com/package/@rail-fabric/sdk)
+[![npm @rail-fabric/rail-wire](https://img.shields.io/npm/v/@rail-fabric/rail-wire.svg)](https://www.npmjs.com/package/@rail-fabric/rail-wire)
+[![npm downloads](https://img.shields.io/npm/dt/@rail-fabric/sdk.svg?label=npm%20downloads)](https://www.npmjs.com/package/@rail-fabric/sdk)
 
 **Deterministic secretless execution and cryptographic clearing for autonomous agents.**
 
@@ -121,6 +125,15 @@ provenance. `rail serve --workspace <dir> --listen 127.0.0.1:0 --json` and
 `rail exec --workspace <dir> -- ...` resolve the workspace config directly.
 See [`docs/CLI.md`](docs/CLI.md) for `rail doctor` and
 `rail policy test`/`diff`.
+
+## Published packages & registries
+
+| Package | Registry | Install |
+|---------|----------|---------|
+| `rail` CLI `v0.3.0` | [GitHub Releases v0.3.0](https://github.com/rail-fabric/rail/releases/tag/v0.3.0) | `bash scripts/install.sh --version 0.3.0` · `powershell -ExecutionPolicy Bypass -File scripts/install.ps1` |
+| `rail-verify` (Rust) | [crates.io/crates/rail-verify](https://crates.io/crates/rail-verify) | `cargo add rail-verify@0.3.0` |
+| `@rail-fabric/sdk` (Node.js) | [npmjs.com/package/@rail-fabric/sdk](https://www.npmjs.com/package/@rail-fabric/sdk) | `npm install @rail-fabric/sdk@0.3.0` |
+| `@rail-fabric/rail-wire` (Node.js) | [npmjs.com/package/@rail-fabric/rail-wire](https://www.npmjs.com/package/@rail-fabric/rail-wire) | `npm install @rail-fabric/rail-wire@0.3.0` |
 
 ## 20-second quickstart
 
