@@ -15,11 +15,11 @@ import (
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "__sandbox-init":
+		case "__sandbox-init", "--__sandbox-init":
 			os.Exit(runSandboxInit(os.Args[2:]))
-		case "__native-isolate-init":
+		case "__native-isolate-init", "--__native-isolate-init":
 			os.Exit(runNativeIsolateInit(os.Args[2:]))
-		case "__isolation-probe":
+		case "__isolation-probe", "--__isolation-probe":
 			os.Exit(runIsolationProbe(os.Args[2:]))
 		}
 	}

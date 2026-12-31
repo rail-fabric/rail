@@ -72,9 +72,11 @@ func run(args []string) int {
 		return runRecover(args[1:])
 	case "audit":
 		return runAudit(args[1:])
-	case "__sandbox-init":
+	case "__sandbox-init", "--__sandbox-init":
 		return runSandboxInit(args[1:])
-	case "__isolation-probe":
+	case "__native-isolate-init", "--__native-isolate-init":
+		return runNativeIsolateInit(args[1:])
+	case "__isolation-probe", "--__isolation-probe":
 		return runIsolationProbe(args[1:])
 	case "help", "-h", "--help":
 		usage()

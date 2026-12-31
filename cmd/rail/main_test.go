@@ -160,6 +160,15 @@ func TestSelftestCLI(t *testing.T) {
 	}
 }
 
+func TestNativeIsolateInitDispatchRecognized(t *testing.T) {
+	for _, cmd := range []string{"__native-isolate-init", "--__native-isolate-init"} {
+		_, _, stderr := captureRun(t, cmd)
+		if strings.Contains(stderr, "USAGE: unknown command") || strings.Contains(stderr, "deterministic clearing fabric CLI") {
+			t.Fatalf("%s was not dispatched as an internal helper: %q", cmd, stderr)
+		}
+	}
+}
+
 // TestExecChildHelper is executed as the child process of TestExecSanitizes.
 func TestExecChildHelper(t *testing.T) {
 	var outPath string
