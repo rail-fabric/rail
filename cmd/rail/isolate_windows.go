@@ -63,18 +63,86 @@ var (
 	appContainerProbeErr  error
 )
 
+// copyProbeExecutable copies the current executable into a small temporary
+// directory so AppContainer ACL grants apply only to the probe image and its
+// directory instead of a large repository/build directory.
+func copyProbeExecutable(src string) (string, string, error) {
+	dir, err := os.MkdirTemp("", "rail-ac-probe-")
+	if err != nil {
+		return "", "", err
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", "", err
+	}
+	dst := filepath.Join(dir, "rail-probe.exe")
+	if err := os.WriteFile(dst, data, 0o755); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", "", err
+	}
+	return dir, dst, nil
+}
+
+// isolationProbeCommand builds the command (and helper env for Go test
+// binaries) used to run the self-test probe child under Windows isolation.
+func isolationProbeCommand(exe string, extraEnv []string) *exec.Cmd {
+	base := strings.ToLower(filepath.Base(exe))
+	if strings.Contains(base, ".test") {
+		cmd := exec.Command(exe, "-test.run=^TestIsolationProbeChildHelper$")
+		cmd.Env = append(os.Environ(), "RAIL_ISOLATION_PROBE=1")
+		cmd.Env = append(cmd.Env, extraEnv...)
+		return cmd
+	}
+	secret, sentinel := "", ""
+	for _, kv := range extraEnv {
+		if strings.HasPrefix(kv, "RAIL_ISOLATION_PROBE_SECRET=") {
+			secret = strings.TrimPrefix(kv, "RAIL_ISOLATION_PROBE_SECRET=")
+		}
+		if strings.HasPrefix(kv, "RAIL_ISOLATION_PROBE_SENTINEL=") {
+			sentinel = strings.TrimPrefix(kv, "RAIL_ISOLATION_PROBE_SENTINEL=")
+		}
+	}
+	cmd := exec.Command(exe, "__isolation-probe", secret, sentinel)
+	cmd.Env = append(os.Environ(), extraEnv...)
+	return cmd
+}
+
+func isolationNoopCommand(exe string) *exec.Cmd {
+	base := strings.ToLower(filepath.Base(exe))
+	if strings.Contains(base, ".test") {
+		cmd := exec.Command(exe, "-test.run=^TestIsolationProbeNoopHelper$")
+		cmd.Env = append(os.Environ(), "RAIL_ISOLATION_NOOP=1")
+		return cmd
+	}
+	return exec.Command(exe, "version")
+}
+
 // windowsAppContainerProbe verifies that an AppContainer child can actually
 // start and exit 0 on this host before Rail relies on AppContainer isolation.
+// It uses the rail binary itself as the probe image and grants the AppContainer
+// SID plus ALL APPLICATION PACKAGES read+execute on the resolved executable and
+// its directory, matching the workload launch ACL contract.
 func windowsAppContainerProbe() error {
 	appContainerProbeOnce.Do(func() {
-		const probeExe = `C://Windows//System32//cmd.exe`
-		if _, statErr := os.Stat(probeExe); statErr != nil {
+		origExe, exeErr := os.Executable()
+		if exeErr != nil || origExe == "" {
 			appContainerProbeErr = fmt.Errorf("AppContainer probe executable unavailable")
 			return
 		}
+		probeDir, probeExe, copyErr := copyProbeExecutable(origExe)
+		if copyErr != nil {
+			appContainerProbeErr = fmt.Errorf("AppContainer probe copy: %w", copyErr)
+			return
+		}
+		defer os.RemoveAll(probeDir)
 		sid, cerr := deriveOrCreateAppContainer("rail.iso.probe")
 		if cerr != nil {
 			appContainerProbeErr = fmt.Errorf("%s", cerr.Detail)
+			return
+		}
+		if aclErr := grantIsolationAccess(sid, "", "", probeExe, probeDir, ""); aclErr != nil {
+			appContainerProbeErr = fmt.Errorf("AppContainer probe acl: %s", aclErr.Detail)
 			return
 		}
 		job, jerr := windows.CreateJobObject(nil, nil)
@@ -92,7 +160,7 @@ func windowsAppContainerProbe() error {
 		}
 		plan := &windowsIsolationPlan{profileName: "rail.iso.probe", sid: sid, sidString: sid.String(), job: job}
 		defer plan.close()
-		cmd := exec.Command(probeExe, "/c", "exit", "0")
+		cmd := isolationNoopCommand(probeExe)
 		cmd.Stdout = io.Discard
 		cmd.Stderr = io.Discard
 		wait, cleanup, startErr := plan.start(cmd)
@@ -195,43 +263,90 @@ func addExplicitAce(path string, sid *windows.SID, mode windows.ACCESS_MODE, mas
 	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
 }
 
+// grantIsolationAccess applies the Windows AppContainer ACL contract for one
+// launch: read+execute for the AppContainer SID and ALL APPLICATION PACKAGES on
+// the resolved child executable, read+execute/write on the working/workspace
+// directories (excluding rail.secret and .rail/), and explicit deny ACEs on
+// rail.secret and .rail/ so the container can never read them.
+func grantIsolationAccess(sid *windows.SID, baseDir, secretPath, exePath, workDir, sockDir string) *core.Error {
+	rxMask := windows.ACCESS_MASK(windows.FILE_GENERIC_READ | windows.FILE_GENERIC_EXECUTE)
+	rwMask := windows.ACCESS_MASK(windows.FILE_GENERIC_READ | windows.FILE_GENERIC_WRITE | windows.FILE_GENERIC_EXECUTE | windows.DELETE)
+	inherit := uint32(windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT)
+	sids := []*windows.SID{sid}
+	if allPkg, serr := windows.StringToSid("S-1-15-2-1"); serr == nil && allPkg != nil {
+		sids = append(sids, allPkg)
+	}
+	grant := func(path string, mask windows.ACCESS_MASK, inheritance uint32) *core.Error {
+		if strings.TrimSpace(path) == "" {
+			return nil
+		}
+		for _, s := range sids {
+			if err := addExplicitAce(path, s, windows.GRANT_ACCESS, mask, inheritance); err != nil {
+				return &core.Error{Code: core.ErrUnsupportedSubstrate, Detail: "appcontainer grant acl " + path + ": " + err.Error()}
+			}
+		}
+		return nil
+	}
+	deny := func(path string) *core.Error {
+		if strings.TrimSpace(path) == "" {
+			return nil
+		}
+		for _, s := range sids {
+			if err := addExplicitAce(path, s, windows.DENY_ACCESS, rwMask, inherit); err != nil {
+				return &core.Error{Code: core.ErrUnsupportedSubstrate, Detail: "appcontainer deny acl " + path + ": " + err.Error()}
+			}
+		}
+		return nil
+	}
+	// Explicitly allow the resolved child executable path (read+execute only)
+	// and its directory for DLL/sibling resolution.
+	if exePath != "" {
+		if err := grant(exePath, rxMask, uint32(windows.NO_INHERITANCE)); err != nil {
+			return err
+		}
+		if err := grant(filepath.Dir(exePath), rxMask, uint32(windows.NO_INHERITANCE)); err != nil {
+			return err
+		}
+	}
+	if workDir != "" {
+		if err := grant(workDir, rxMask, uint32(windows.NO_INHERITANCE)); err != nil {
+			return err
+		}
+	}
+	if sockDir != "" {
+		if err := grant(sockDir, rwMask, inherit); err != nil {
+			return err
+		}
+	}
+	if baseDir != "" {
+		if err := grant(baseDir, rwMask, inherit); err != nil {
+			return err
+		}
+	}
+	// Deny rail.secret and .rail/ for both SIDs after the workspace grant.
+	for _, p := range []string{secretPath, filepath.Join(baseDir, ".rail")} {
+		if baseDir == "" && p == string(filepath.Separator)+".rail" {
+			continue
+		}
+		if err := deny(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // prepareWindowsIsolation creates (or reuses) a per-workspace AppContainer
-// profile, grants the container SID access to the workspace/executable/socket
-// directories, explicitly denies rail.secret and .rail, and creates a
-// kill-on-close Job Object.
-func prepareWindowsIsolation(baseDir, secretPath, exePath, sockDir string) (*windowsIsolationPlan, *core.Error) {
+// profile, applies the ACL contract for executable/working directory, denies
+// rail.secret and .rail/, and creates a kill-on-close Job Object.
+func prepareWindowsIsolation(baseDir, secretPath, exePath, workDir, sockDir string) (*windowsIsolationPlan, *core.Error) {
 	sum := sha256.Sum256([]byte(filepath.Clean(baseDir)))
 	profileName := "rail.iso." + hex.EncodeToString(sum[:8])
 	sid, cerr := deriveOrCreateAppContainer(profileName)
 	if cerr != nil {
 		return nil, cerr
 	}
-	allowMask := windows.ACCESS_MASK(windows.FILE_GENERIC_READ | windows.FILE_GENERIC_WRITE | windows.FILE_GENERIC_EXECUTE | windows.DELETE)
-	inherit := uint32(windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT)
-	allowDirs := []string{baseDir, filepath.Dir(exePath), sockDir}
-	seen := map[string]bool{}
-	for _, dir := range allowDirs {
-		if dir == "" || seen[dir] {
-			continue
-		}
-		seen[dir] = true
-		if err := addExplicitAce(dir, sid, windows.GRANT_ACCESS, allowMask, inherit); err != nil {
-			return nil, &core.Error{Code: core.ErrUnsupportedSubstrate, Detail: "appcontainer grant acl: " + err.Error()}
-		}
-	}
-	if exePath != "" {
-		if err := addExplicitAce(exePath, sid, windows.GRANT_ACCESS, allowMask, uint32(windows.NO_INHERITANCE)); err != nil {
-			return nil, &core.Error{Code: core.ErrUnsupportedSubstrate, Detail: "appcontainer exe acl: " + err.Error()}
-		}
-	}
-	denyMask := windows.ACCESS_MASK(windows.FILE_GENERIC_READ | windows.FILE_GENERIC_WRITE | windows.FILE_GENERIC_EXECUTE | windows.DELETE)
-	for _, p := range []string{secretPath, filepath.Join(baseDir, ".rail")} {
-		if p == "" {
-			continue
-		}
-		if err := addExplicitAce(p, sid, windows.DENY_ACCESS, denyMask, inherit); err != nil {
-			return nil, &core.Error{Code: core.ErrUnsupportedSubstrate, Detail: "appcontainer deny acl: " + err.Error()}
-		}
+	if aclErr := grantIsolationAccess(sid, baseDir, secretPath, exePath, workDir, sockDir); aclErr != nil {
+		return nil, aclErr
 	}
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
@@ -457,7 +572,7 @@ func platformNativeRun(ctx context.Context, cmd *exec.Cmd, baseDir, secretPath, 
 	if code != exitOK {
 		return true, code, nil
 	}
-	plan, perr := prepareWindowsIsolation(baseDir, secretPath, cmd.Path, filepath.Dir(sockPath))
+	plan, perr := prepareWindowsIsolation(baseDir, secretPath, cmd.Path, cmd.Dir, filepath.Dir(sockPath))
 	if perr != nil {
 		if requireI1 {
 			fmt.Fprintln(os.Stderr, perr.Code+": "+sanitizeTerminal(perr.Detail))
