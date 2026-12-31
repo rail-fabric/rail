@@ -8,8 +8,9 @@ edition = "2024"
 license = "Apache-2.0"
 description = "Zero-dependency deterministic envelope construction and offline receipt verification for Rail (SPEC-005)"
 repository = "https://github.com/rail-fabric/rail"
+homepage = "https://github.com/rail-fabric/rail"
 readme = "README.md"
-keywords = ["rail", "receipt", "verification", "ed25519", "cose"]
+keywords = ["mcp", "agent-security", "post-quantum", "cose", "ml-dsa", "ed25519", "zero-trust"]
 categories = ["cryptography", "no-std"]
 include = [
     "src/**",
