@@ -551,7 +551,7 @@ func runSelftest(args []string) int {
 	fs := flag.NewFlagSet("selftest", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	substrate := fs.String("substrate", "unix", "substrate adapter")
-	requireI1 := fs.Bool("require-i1", false, "require I1 boundary and external isolation")
+	requireI1 := fs.Bool("require-i1", false, "require kernel or external I1 isolation (fail closed)")
 	external := fs.Bool("external-isolation", false, "declare external isolation boundary")
 	forceMemFail := fs.Bool("force-memory-lock-failure", false, "test-only forced memory lock failure")
 	multiNode := fs.Bool("multi-node", false, "run in-memory multi-node replication self-test")

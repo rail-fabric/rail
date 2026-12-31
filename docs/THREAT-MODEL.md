@@ -36,16 +36,28 @@ substrate silently weakens I1–I4.
   environment (allowlist only), no raw secrets, and no extra file descriptors.
   It talks to the custodian over a local Unix-domain socket using the
   `RAILCIP1` frame protocol. Since `v0.3.0` (`SPEC-042`), `rail exec`
-  automatically applies native kernel isolation (Linux namespaces + Landlock
-  + Seccomp, Windows AppContainer + Job Object, macOS Seatbelt) to deny child
-  access to `rail.secret`/`.rail/`; `--require-i1` fails closed with exit `2`
-  when isolation cannot be initialized, while the default emits
-  `WARNING: I1_NATIVE_DEGRADED` and continues for restricted containers.
-  Escrow release on newly initialized workspaces requires a detached Ed25519
-  operator approval (`RAIL-APPROVE-V1`) verified inside the custodian;
-  legacy workspaces without `operator_approval_pubkey` remain supported.
-  Secret/WAL descriptors are close-on-exec / non-inheritable and symlinks to
-  `rail.secret` or `.rail/` are rejected.
+  automatically enforces OS-native kernel I1 isolation: Linux unprivileged
+  user/mount/PID/network namespaces + `PR_SET_NO_NEW_PRIVS` + Landlock LSM
+  filesystem deny rules for `rail.secret`/`.rail/` + Seccomp-BPF syscall
+  guardrails; Windows AppContainer low-integrity SID + kill-on-close Job
+  Object, with automatic fallback to kernel DACL `DENY_ACCESS` ACEs on
+  `rail.secret`/`.rail/` when unpackaged Win32/Go binaries run on builds
+  restricting AppContainer unpackaged init; and macOS Seatbelt (`sandbox-exec`)
+  denying reads/writes to `rail.secret`, `.rail/`, and `~/.ssh` while denying
+  outbound TCP/UDP sockets so only local `AF_UNIX` custodian IPC is reachable.
+  `rail exec --require-i1` and `rail selftest --require-i1` fail closed with
+  exit `2` when kernel isolation cannot be initialized, while the default
+  emits `WARNING: I1_NATIVE_DEGRADED` and degrades cleanly on restricted
+  nested containers. Host-root compromise still requires I1-Hardware
+  (Firecracker microVM / confidential-computing enclaves, tracked in
+  `ROADMAP.md`). Escrow release on newly initialized workspaces requires a
+  detached Ed25519 operator approval (`RAIL-APPROVE-V1`) over workspace id,
+  escrow id, request hash, and `issued_at_unix`, verified inside the custodian
+  before release; the operator private key lives outside `.rail/`, closing
+  same-session self-approval. Legacy workspaces without
+  `operator_approval_pubkey` remain supported. Secret/WAL descriptors are
+  close-on-exec / non-inheritable and symlinks to `rail.secret` or `.rail/`
+  are rejected.
 - **Custodian boundary.** Raw secrets and derived key material live only in
   the custodian, in locked, non-dumpable memory it controls, and are wiped
   after use. Secret bytes never enter a garbage-collected heap, immutable
@@ -121,8 +133,8 @@ substrate silently weakens I1–I4.
 
 | Attacker | Capability | Mitigation / status |
 |----------|-----------|---------------------|
-| Hostile workload `root` | Arbitrary code inside the workload sandbox | I1 requires verifiable external isolation; without it a same-UID child can read workspace files and run `rail approve`. `--require-i1` refuses with exit `3`. On Linux, `rail exec --sandbox` provides a probed user/mount/PID/net namespace + pivot_root + seccomp boundary (blocks ptrace, process_vm_readv, and raw/internet sockets) and satisfies `--require-i1`; on Windows/macOS it fails closed. |
-| Same-UID OS child (no external isolation) | Read `rail.secret`, parent environment, delete `.rail` state, run `rail approve` | **Not mitigated without external isolation.** Prominent warning in README and docs; `rail selftest --require-i1` refuses. |
+| Hostile workload `root` | Arbitrary code inside the workload sandbox | I1-Native kernel isolation is default on `rail exec`: Linux namespaces + Landlock + Seccomp, Windows AppContainer + Job Object with kernel DACL deny fallback, macOS Seatbelt. `--require-i1` fails closed with exit `2` when kernel isolation cannot be initialized; host-root compromise still requires I1-Hardware (Firecracker microVM / confidential-computing enclaves, ROADMAP v0.5.0). |
+| Same-UID OS child on a restricted host (`--require-i1` omitted) | Read `rail.secret`, parent environment, delete `.rail` state, or invoke `rail approve` | Native kernel isolation denies `rail.secret`/`.rail/` by default; when restricted nested containers block unprivileged user namespaces, `rail exec` emits `WARNING: I1_NATIVE_DEGRADED` and degrades cleanly. Pass `--require-i1` to fail closed (exit `2`). Operator escrow approval (`RAIL-APPROVE-V1`) requires the Ed25519 operator key outside `.rail/`, closing same-session self-approval. |
 | Prompt-injected / confused-deputy agent | Issue authorized-looking tool calls to exfiltrate or mutate | Capability-bound destinations, deterministic policy, amount/spend/escrow/rate limits, receipt binding, reserved header stripping |
 | Lying network / MITM | Redirect, DNS rebinding, TLS downgrade | Resolve-once public-IP pinning, no redirects, TLS 1.3 verification, explicit scoped CA trust (never disable verification) |
 | Replay / duplicate mutation | Re-submit old requests or crash between effect and receipt | Per-workload sequence, monotonic fencing, idempotency keys, durable WAL, `UNKNOWN` hold instead of auto-retry for non-idempotent effects |
@@ -172,16 +184,20 @@ Replay caches are per verifier instance.
 
 - "Un-bypassable" is relative to the `SPEC-000` threat model; no claim is made
   against a compromised host kernel when hardware-rooted isolation is not
-  present. A bare `--external-isolation` flag is self-declared and refused by
-  `--require-i1`.
+  present. I1-Native isolates the child at the OS kernel boundary by default;
+  host-root compromise still requires I1-Hardware (Firecracker microVM /
+  confidential-computing enclaves, tracked in `ROADMAP.md`). A bare
+  `--external-isolation` flag is self-declared and refused by `--require-i1`.
 - Offline verification does not fetch live Intel PCS or AMD KDS collateral.
 - Replay caches are per verifier instance; horizontally scaled downstream
   services need sticky routing or a shared idempotency store for global replay
   prevention. CLI replay and spend state is local to one workspace and assumes
   a single writer. `rail serve` persists spend, rate, escrow, and fencing
   high-water state to `.rail/receipts/serve-auth.state` before egress.
-- On macOS and Windows, `SO_PEERCRED` is unavailable; Linux-specific isolation
-  substrates are unavailable there.
+- On macOS and Windows, `SO_PEERCRED` is unavailable; Linux-only legacy
+  substrates (`virtio-vsock-custodian`, `linux-namespace-workload`,
+  `linux-ebpf-egress`) are unavailable there. Native I1 isolation uses
+  Seatbelt on macOS and AppContainer + Job Object on Windows.
 - Node.js ML-DSA-65 verification is pure JavaScript and slower than native
   code; hybrid receipts require `8192`-byte `Rail-Clearing-Receipt` header
   support.

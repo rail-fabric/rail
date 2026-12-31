@@ -125,7 +125,7 @@ func buildDoctorReport(workspace string) doctorReport {
 	if !localipc.PeerCredSupported() {
 		peerStatus = doctorWarn
 		peerDetail = "SO_PEERCRED unavailable on " + runtime.GOOS + "/" + runtime.GOARCH + "; socket path and filesystem permissions are the trust boundary"
-		peerAction = "run the custodian on Linux for SO_PEERCRED enforcement, or use a verifiable external isolation substrate"
+		peerAction = "run the custodian on Linux for SO_PEERCRED enforcement, or rely on verifiable kernel isolation (I1-Native AppContainer/Seatbelt or an external isolation substrate)"
 	}
 	add(doctorCheck{Name: "substrate", Status: peerStatus, Detail: runtime.GOOS + "/" + runtime.GOARCH + "; " + peerDetail, Action: peerAction})
 
