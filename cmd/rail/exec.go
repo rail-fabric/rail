@@ -28,27 +28,49 @@ import (
 	"rail/core/transport"
 )
 
-var childEnvAllowlist = []string{"PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "LANG", "TZ"}
+var childEnvAllowlist = []string{
+	"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "TZ",
+	"LOCALAPPDATA", "APPDATA", "USERPROFILE", "PROGRAMDATA", "PROGRAMFILES",
+	"COMMONPROGRAMFILES", "OS", "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS",
+	"PROCESSOR_ARCHITECTURE",
+}
+
+// maxChildEnvEntries bounds the number of allowlisted and extra environment
+// entries accepted for a child process. It keeps the allocation size below
+// CodeQL's integer-overflow threshold while still covering real workloads.
+const maxChildEnvEntries = 4096
 
 // buildChildEnv constructs the workload environment from an explicit safe
 // allowlist plus Rail IPC variables. No parent secret-bearing variable is
 // inherited by construction.
-func buildChildEnv(parent []string, extra map[string]string) []string {
+func buildChildEnv(parent []string, extra map[string]string) ([]string, error) {
 	values := map[string]string{}
 	for _, kv := range parent {
 		idx := strings.IndexByte(kv, '=')
 		if idx <= 0 {
 			continue
 		}
-		values[kv[:idx]] = kv[idx+1:]
+		values[strings.ToLower(kv[:idx])] = kv[idx+1:]
 	}
-	out := make([]string, 0, len(childEnvAllowlist)+len(extra))
+	allowCount := len(childEnvAllowlist)
+	if allowCount < 0 || allowCount > maxChildEnvEntries {
+		return nil, fmt.Errorf("child environment allowlist count %d out of bounds [0,%d]", allowCount, maxChildEnvEntries)
+	}
+	extraCount := len(extra)
+	if extraCount < 0 || extraCount > maxChildEnvEntries {
+		return nil, fmt.Errorf("child environment extra count %d out of bounds [0,%d]", extraCount, maxChildEnvEntries)
+	}
+	total := allowCount + extraCount
+	if total < 0 || total > 2*maxChildEnvEntries {
+		return nil, fmt.Errorf("child environment allocation size %d out of bounds [0,%d]", total, 2*maxChildEnvEntries)
+	}
+	out := make([]string, 0, total)
 	for _, k := range childEnvAllowlist {
-		if v, ok := values[k]; ok && v != "" {
+		if v, ok := values[strings.ToLower(k)]; ok && v != "" {
 			out = append(out, k+"="+v)
 		}
 	}
-	keys := make([]string, 0, len(extra))
+	keys := make([]string, 0, extraCount)
 	for k := range extra {
 		keys = append(keys, k)
 	}
@@ -56,7 +78,7 @@ func buildChildEnv(parent []string, extra map[string]string) []string {
 	for _, k := range keys {
 		out = append(out, k+"="+extra[k])
 	}
-	return out
+	return out, nil
 }
 
 func deriveLaunchIdempotency(wl [16]byte, resourceID uint64, amount int64) [16]byte {
@@ -167,6 +189,27 @@ func runExec(args []string) int {
 	if *requireI1 && *external && !effectiveSandbox && !verifiedIsolation {
 		fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": external isolation is self-declared without verifiable substrate evidence")
 		return exitUnsupported
+	}
+
+	// Native kernel isolation (SPEC-042 R1) is attempted automatically unless
+	// the legacy --sandbox flag or an explicit external isolation declaration
+	// is in use. With --require-i1 failure is fail-closed (exit 2); without it
+	// the launch degrades with a structured warning.
+	nativeRequested := !effectiveSandbox && !*external
+	nativeVerified := false
+	nativeWarning := ""
+	if nativeRequested {
+		_, nv, nw, nerr := resolveNativeIsolation(*requireI1)
+		if nerr != nil {
+			fmt.Fprintln(os.Stderr, nerr.Code+": "+sanitizeTerminal(nerr.Detail))
+			return exitVerify
+		}
+		nativeVerified = nv
+		nativeWarning = nw
+		if *requireI1 && !nativeVerified {
+			fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": native kernel isolation unavailable")
+			return exitVerify
+		}
 	}
 
 	// Launch authorization and receipt (SPEC-006 §3.2). Runs before the
@@ -346,7 +389,12 @@ func runExec(args []string) int {
 			"sandbox":                     effectiveSandbox,
 			"sandbox_verified":            effectiveSandbox && sandboxVerified,
 			"i1_self_declared":            *external && !verifiedIsolation,
-			"i1_enforced":                 *requireI1 && verifiedIsolation && (*external || effectiveSandbox),
+			"i1_enforced":                 *requireI1 && (nativeVerified || (verifiedIsolation && (*external || effectiveSandbox))),
+			"i1_native":                   nativeIsolationMechanism(),
+			"i1_native_verified":          nativeVerified,
+		}
+		if nativeWarning != "" {
+			m["i1_native_warning"] = nativeWarning
 		}
 		if artifacts != nil {
 			m["receipt"] = artifacts
@@ -396,6 +444,10 @@ func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPo
 }
 
 func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childArgs []string, external, requireI1, namespace, sandbox bool, workingDir string, stdout, stderr io.Writer, capture *childOutputCapture, beforeRun func(sockPath string)) int {
+	if herr := validateWorkspaceHygiene(baseDir, cfg); herr != nil {
+		fmt.Fprintln(os.Stderr, herr.Code+": "+sanitizeTerminal(herr.Detail))
+		return exitUsage
+	}
 	secretPath := resolvePath(baseDir, cfg.SecretFile)
 	secretBuf, secretLen, serr := core.ReadLockedFile(secretPath, core.MaxSecretBytes)
 	if serr != nil {
@@ -428,6 +480,31 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 		}
 		boundary = true
 	}
+	nativeRequested := !sandbox && !external
+	nativeEnabled := false
+	nativeWarning := ""
+	if nativeRequested {
+		var nver bool
+		var nerr *core.Error
+		nativeEnabled, nver, nativeWarning, nerr = resolveNativeIsolation(requireI1)
+		if nerr != nil {
+			fmt.Fprintln(os.Stderr, nerr.Code+": "+sanitizeTerminal(nerr.Detail))
+			return exitVerify
+		}
+		if requireI1 && !nver {
+			fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": native kernel isolation unavailable")
+			return exitVerify
+		}
+		if nativeEnabled {
+			boundary = true
+		}
+		if nativeWarning == "" && !nativeEnabled {
+			nativeWarning = "native kernel isolation unavailable"
+		}
+		if nativeWarning != "" {
+			printNativeIsolationWarning(nativeWarning)
+		}
+	}
 	// The isolation self-test creates an ephemeral custodian, which hardens
 	// this process with PR_SET_DUMPABLE=0. Sandbox launches MUST run this gate
 	// only after cmd.Start() so the parent stays dumpable while Go writes the
@@ -450,7 +527,8 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 		}
 		return exitOK
 	}
-	if !sandbox {
+	pipeIsolated := sandbox || (nativeEnabled && nativeIsolationNeedsReadyPipe())
+	if !pipeIsolated && !(nativeEnabled && platformNativeSpecialStart()) {
 		if code := startIsolationGate(); code != exitOK {
 			return code
 		}
@@ -588,6 +666,8 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 		return cust, ipcServer, exitOK
 	}
 
+	denyPaths := nativeDenyPaths(baseDir, secretPath)
+	writePaths := []string{baseDir, filepath.Dir(sockPath), os.TempDir()}
 	var cmd *exec.Cmd
 	if sandbox {
 		scmd, serr := newSandboxedCommand(ctx, childArgs)
@@ -596,6 +676,22 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 			return exitUnsupported
 		}
 		cmd = scmd
+	} else if nativeEnabled {
+		ncmd, nerr := newNativeIsolatedCommand(ctx, childArgs, denyPaths, writePaths)
+		if nerr != nil {
+			if requireI1 {
+				fmt.Fprintln(os.Stderr, nerr.Code+": "+sanitizeTerminal(nerr.Detail))
+				return exitVerify
+			}
+			printNativeIsolationWarning(nerr.Detail)
+			nativeEnabled = false
+			cmd = exec.CommandContext(ctx, childArgs[0], childArgs[1:]...)
+			if workingDir != "" {
+				cmd.Dir = workingDir
+			}
+		} else {
+			cmd = ncmd
+		}
 	} else {
 		cmd = exec.CommandContext(ctx, childArgs[0], childArgs[1:]...)
 		if workingDir != "" {
@@ -610,10 +706,22 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 		childExtra["RAIL_SANDBOX_HOST_SOCKET_DIR"] = filepath.Dir(sockPath)
 		childExtra["RAIL_SANDBOX_SOCKET_NAME"] = filepath.Base(sockPath)
 		childExtra["RAIL_SANDBOX_READY_FD"] = "3"
+	} else if nativeEnabled {
+		if nativeIsolationNeedsReadyPipe() {
+			childExtra["RAIL_NATIVE_READY_FD"] = "3"
+		}
+		for k, v := range nativeEnvExtras(denyPaths, writePaths, requireI1) {
+			childExtra[k] = v
+		}
 	} else if cfg.AttestKeyFile != "" {
 		childExtra["RAIL_ATTEST_KEY_FILE"] = resolvePath(baseDir, cfg.AttestKeyFile)
 	}
-	cmd.Env = buildChildEnv(os.Environ(), childExtra)
+	childEnv, envErr := buildChildEnv(os.Environ(), childExtra)
+	if envErr != nil {
+		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": "+sanitizeTerminal(envErr.Error()))
+		return exitUsage
+	}
+	cmd.Env = childEnv
 	cmd.Stdin = os.Stdin
 	if stdout == nil {
 		stdout = os.Stdout
@@ -634,11 +742,11 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 	var cust *core.Custodian
 	var ipcServer *localipc.Server
 	var err error
-	if sandbox {
-		// Start the sandbox child before NewCustodian hardens this process.
-		// The child __sandbox-init helper blocks on the readiness pipe until
-		// the custodian and IPC server are serving, so no workload request can
-		// race ahead of the custodian.
+	handled := false
+	if pipeIsolated {
+		// Start the isolated child before NewCustodian hardens this process.
+		// The helper blocks on the readiness pipe until the custodian and IPC
+		// server are serving, so no workload request can race ahead.
 		readyR, readyW, perr := os.Pipe()
 		if perr != nil {
 			fmt.Fprintln(os.Stderr, "IO_ERROR: readiness pipe")
@@ -649,32 +757,87 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 		_ = readyR.Close()
 		if startErr != nil {
 			_ = readyW.Close()
-			fmt.Fprintln(os.Stderr, sanitizeTerminal(sandboxLaunchError(startErr).Error()))
-			return exitUnsupported
-		}
-		if code := startIsolationGate(); code != exitOK {
+			if nativeEnabled && !sandbox {
+				if requireI1 {
+					fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": native kernel isolation launch failed: "+sanitizeTerminal(startErr.Error()))
+					return exitVerify
+				}
+				printNativeIsolationWarning(startErr.Error())
+				fb := exec.CommandContext(ctx, childArgs[0], childArgs[1:]...)
+				fb.Env = filterNativeEnv(cmd.Env)
+				fb.Stdin = cmd.Stdin
+				fb.Stdout = cmd.Stdout
+				fb.Stderr = cmd.Stderr
+				if workingDir != "" {
+					fb.Dir = workingDir
+				}
+				var code int
+				cust, ipcServer, code = setupServices()
+				if code != exitOK {
+					return code
+				}
+				if beforeRun != nil {
+					beforeRun(sockPath)
+				}
+				err = fb.Run()
+			} else {
+				fmt.Fprintln(os.Stderr, sanitizeTerminal(sandboxLaunchError(startErr).Error()))
+				return exitUnsupported
+			}
+		} else {
+			if code := startIsolationGate(); code != exitOK {
+				_ = readyW.Close()
+				_ = cmd.Wait()
+				return code
+			}
+			var code int
+			cust, ipcServer, code = setupServices()
+			if code != exitOK {
+				_ = readyW.Close()
+				_ = cmd.Wait()
+				return code
+			}
+			if beforeRun != nil {
+				beforeRun(sockPath)
+			}
+			readyErr := error(nil)
+			if _, werr := readyW.Write([]byte{1}); werr != nil {
+				readyErr = werr
+			}
 			_ = readyW.Close()
-			_ = cmd.Wait()
-			return code
+			if readyErr != nil && !nativeEnabled {
+				_ = cmd.Wait()
+				fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": sandbox launch failed: readiness signal failed")
+				return exitUnsupported
+			}
+			err = cmd.Wait()
+			if nativeEnabled && !sandbox && err != nil {
+				var exitErr interface{ ExitCode() int }
+				if errors.As(err, &exitErr) && exitErr.ExitCode() == sandboxSetupExitCode {
+					if requireI1 {
+						fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": native kernel isolation setup failed")
+						return exitVerify
+					}
+					printNativeIsolationWarning("native isolation setup failed")
+					fb := exec.CommandContext(ctx, childArgs[0], childArgs[1:]...)
+					fb.Env = filterNativeEnv(cmd.Env)
+					fb.Stdin = cmd.Stdin
+					fb.Stdout = cmd.Stdout
+					fb.Stderr = cmd.Stderr
+					if workingDir != "" {
+						fb.Dir = workingDir
+					}
+					err = fb.Run()
+				}
+			}
 		}
+	} else if nativeEnabled && platformNativeSpecialStart() {
 		var code int
-		cust, ipcServer, code = setupServices()
-		if code != exitOK {
-			_ = readyW.Close()
-			_ = cmd.Wait()
+		handled, code, err = platformNativeRun(ctx, cmd, baseDir, secretPath, sockPath, workingDir,
+			childArgs, requireI1, beforeRun, setupServices)
+		if handled && code != exitOK {
 			return code
 		}
-		if beforeRun != nil {
-			beforeRun(sockPath)
-		}
-		if _, werr := readyW.Write([]byte{1}); werr != nil {
-			_ = readyW.Close()
-			_ = cmd.Wait()
-			fmt.Fprintln(os.Stderr, core.ErrUnsupportedSubstrate+": sandbox launch failed: readiness signal failed")
-			return exitUnsupported
-		}
-		_ = readyW.Close()
-		err = cmd.Wait()
 	} else {
 		var code int
 		cust, ipcServer, code = setupServices()
@@ -692,10 +855,11 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 	if ipcServer != nil {
 		defer ipcServer.Close()
 	}
+	_ = handled
 	if err == nil {
 		return exitOK
 	}
-	var exitErr *exec.ExitError
+	var exitErr interface{ ExitCode() int }
 	if errors.As(err, &exitErr) {
 		code := exitErr.ExitCode()
 		if sandbox && code == sandboxSetupExitCode {
@@ -709,6 +873,17 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 	}
 	fmt.Fprintln(os.Stderr, "EXEC_FAILED")
 	return exitUsage
+}
+
+func filterNativeEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "RAIL_NATIVE_") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 // sandboxLaunchError wraps a cmd.Start failure with the stable

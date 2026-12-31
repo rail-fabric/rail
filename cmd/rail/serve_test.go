@@ -404,6 +404,7 @@ func TestServeDiscoveryDeterministic(t *testing.T) {
 
 func TestServeFromInitWorkspace(t *testing.T) {
 	dir := t.TempDir()
+	isolateOperatorApprovalKey(t)
 	if code, _, stderr := captureRun(t, "init", "--dir", dir, "--json"); code != exitOK {
 		t.Fatalf("init exit %d: %s", code, stderr)
 	}

@@ -3,6 +3,53 @@
 
 # Changelog
 
+## [0.3.0] — 2026-12-31 — GATE-0050
+
+`v0.3.0` bounded security upgrade (`SPEC-042`). Single-host, frictionless
+hardening with no breaking CLI flags, JSON schemas, or SDK APIs. Frozen
+`SPEC-000`–`SPEC-041` and prior ledger entries remain unchanged.
+
+### Added
+
+- **Native kernel I1 child isolation (I1-Native):** `rail exec` automatically
+  isolates the untrusted child with Linux user/mount/PID/net namespaces +
+  `PR_SET_NO_NEW_PRIVS` + Landlock filesystem allow-list + Seccomp-BPF
+  guardrails (ptrace, process_vm_readv/writev, bpf, mount, umount2, unshare,
+  setns, pivot_root, chroot, raw/internet sockets), Windows AppContainer
+  (`CreateAppContainerProfile` + `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`)
+  with deny ACEs on `rail.secret`/`.rail/` plus kill-on-close Job Object, and
+  macOS Seatbelt denying `rail.secret`, `.rail/`, `~/.ssh`, and outbound
+  TCP/UDP. `--require-i1` fails closed with exit `2`; without it Rail emits
+  `WARNING: I1_NATIVE_DEGRADED: ...` and continues so restricted containers
+  keep working.
+- **Signed operator escrow approval (`RAIL-APPROVE-V1`):** `rail init`
+  generates an Ed25519 operator keypair (public key pinned as
+  `operator_approval_pubkey` in `rail.workspace.json`, private key at
+  `~/.rail-operator/approval.key` or `--approval-key`/`RAIL_APPROVAL_KEY`,
+  outside `.rail/`, mode `0600`). `rail approve` auto-discovers the key (and
+  accepts a leading positional escrow id), signs canonical
+  `"RAIL-APPROVE-V1" || workspace_id || escrow_id || request_hash ||
+  issued_at_unix`, and the custodian verifies workspace/escrow/request hash,
+  freshness, and Ed25519 signature before releasing the hold. Legacy v0.2.x
+  workspaces without `operator_approval_pubkey` keep working.
+- **`rail selftest --require-i1`** spawns a real isolated probe child that must
+  be denied access to `rail.secret` and `.rail/`, and verifies signed approve
+  enforcement (valid accepted; tampered/mismatched/wrong-key/stale/unsigned
+  rejected).
+- **Local hygiene:** close-on-exec / `InheritHandles: false` on `rail.secret`
+  and `.rail/` (secret and WAL) handles; symlink rejection for `rail.secret`,
+  `.rail/`, and key files.
+- **Enterprise extensions roadmap:** `ROADMAP.md` documents v0.4.0 (multi-node
+  distributed consensus storage, OIDC/SPIFFE federation) and v0.5.0 (Firecracker
+  AF_VSOCK, AWS Nitro / AMD SEV-SNP attestation, WebAuthn/FIDO2 hardware
+  approval).
+
+### Changed
+
+- All version manifests, lockfiles, installer defaults, Helm/Kustomize
+  defaults, workflow artifact names, CI labels, and active docs aligned from
+  `0.2.3` to `0.3.0`.
+
 ## [0.2.3] — 2026-12-30 — GATE-0048
 
 `v0.2.3` cross-OS DX and MCP polish release (`SPEC-041`). Version manifests and

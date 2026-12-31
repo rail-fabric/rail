@@ -102,7 +102,7 @@ case "$arch" in
   aarch64|arm64) arch="arm64" ;;
   *) fail "unsupported architecture: $arch" ;;
 esac
-ASSET="rail_0.2.3_${os}_${arch}"
+ASSET="rail_0.3.0_${os}_${arch}"
 cp "$BIN/rail" "$ASSETS/$ASSET"
 chmod 0755 "$ASSETS/$ASSET"
 if command -v sha256sum >/dev/null 2>&1; then
@@ -113,7 +113,7 @@ fi
 printf '%s  %s\n' "$HASH" "$ASSET" > "$ASSETS/SHA256SUMS.txt"
 
 set +e
-bash "$REPO/scripts/install.sh" --version 0.2.3 --install-dir "$INSTALL_DIR" --base-url "http://$MOCK_ADDR" > "$ROOT/install.out" 2> "$ROOT/install.err"
+bash "$REPO/scripts/install.sh" --version 0.3.0 --install-dir "$INSTALL_DIR" --base-url "http://$MOCK_ADDR" > "$ROOT/install.out" 2> "$ROOT/install.err"
 INSTALL_CODE=$?
 set -e
 INSTALL_OUT="$(cat "$ROOT/install.out")$(cat "$ROOT/install.err")"
@@ -198,11 +198,11 @@ run_rail policy test --file "$WS/.rail/policy.bin" --cases "$WS/policy-cases.jso
 json_ok "$RAIL_STDOUT" || fail "policy test JSON invalid: $RAIL_STDOUT"
 printf '%s' "$RAIL_STDOUT" | grep -q '"passed":true' || fail "policy test not passed: $RAIL_STDOUT"
 
-run_rail exec --workspace "$WS" --idempotency-key 11111111111111111111111111111111 -- echo ok
+run_rail exec --workspace "$WS" --idempotency-key 11111111111111111111111111111111 -- /bin/echo ok
 [ "$RAIL_CODE" -eq 0 ] || fail "exec exit $RAIL_CODE: $RAIL_STDERR"
 printf '%s' "$RAIL_STDOUT" | grep -q 'ok' || fail "exec child output missing: $RAIL_STDOUT"
 
-run_rail exec --workspace "$WS" --idempotency-key 22222222222222222222222222222222 --json -- echo CHILD_STDOUT_SENTINEL
+run_rail exec --workspace "$WS" --idempotency-key 22222222222222222222222222222222 --json -- /bin/echo CHILD_STDOUT_SENTINEL
 [ "$RAIL_CODE" -eq 0 ] || fail "exec --json exit $RAIL_CODE: $RAIL_STDERR"
 json_ok "$RAIL_STDOUT" || fail "exec --json stdout is not valid JSON: $RAIL_STDOUT"
 "$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); assert "CHILD_STDOUT_SENTINEL" in d.get("child_stdout","")' "$RAIL_OUT" || fail "exec --json child_stdout missing sentinel: $RAIL_STDOUT"
@@ -218,7 +218,7 @@ run_rail verify receipt \
 [ "$RAIL_CODE" -eq 0 ] || fail "verify receipt exit $RAIL_CODE: $RAIL_STDOUT $RAIL_STDERR"
 printf '%s' "$RAIL_STDOUT" | grep -q 'RAIL RECEIPT VERIFIED' || fail "verify receipt not verified: $RAIL_STDOUT"
 
-run_rail exec --workspace "$WS" --amount 600 --idempotency-key 33333333333333333333333333333333 -- echo escrow-demo
+run_rail exec --workspace "$WS" --amount 600 --idempotency-key 33333333333333333333333333333333 -- /bin/echo escrow-demo
 [ "$RAIL_CODE" -eq 2 ] || fail "escrow exec exit $RAIL_CODE (want 2): $RAIL_STDOUT $RAIL_STDERR"
 escrow_id=""
 for f in "$WS/.rail/pending/"*.json; do
@@ -269,7 +269,7 @@ printf '%s' "$RAIL_STDOUT" | grep -q '"verified":true' || fail "trust-bundle not
 # Standard MCP JSON-RPC 2.0 discovery (initialize + tools/list, no Mcp-Method header).
 curl -fsS -X POST "http://$LISTEN/mcp" -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":"smoke-init","method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"dx-smoke","version":"1"}}}' > "$ROOT/mcp-init.json" || fail "POST /mcp initialize failed"
-"$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d["result"]; assert r["protocolVersion"]=="2026-07-28" and r["serverInfo"]["name"]=="rail-mcp-gateway" and r["serverInfo"]["version"]=="0.2.3" and "tools" in r["capabilities"]' "$ROOT/mcp-init.json" || fail "unexpected initialize result: $(cat "$ROOT/mcp-init.json")"
+"$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d["result"]; assert r["protocolVersion"]=="2026-07-28" and r["serverInfo"]["name"]=="rail-mcp-gateway" and r["serverInfo"]["version"]=="0.3.0" and "tools" in r["capabilities"]' "$ROOT/mcp-init.json" || fail "unexpected initialize result: $(cat "$ROOT/mcp-init.json")"
 curl -fsS -X POST "http://$LISTEN/mcp" -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":"smoke-list","method":"tools/list"}' > "$ROOT/mcp-list.json" || fail "POST /mcp tools/list failed"
 "$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); names=[t["name"] for t in d["result"]["tools"]]; assert "echo" in names' "$ROOT/mcp-list.json" || fail "tools/list missing echo: $(cat "$ROOT/mcp-list.json")"

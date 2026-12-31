@@ -72,8 +72,12 @@ func run(args []string) int {
 		return runRecover(args[1:])
 	case "audit":
 		return runAudit(args[1:])
-	case "__sandbox-init":
+	case "__sandbox-init", "--__sandbox-init":
 		return runSandboxInit(args[1:])
+	case "__native-isolate-init", "--__native-isolate-init":
+		return runNativeIsolateInit(args[1:])
+	case "__isolation-probe", "--__isolation-probe":
+		return runIsolationProbe(args[1:])
 	case "help", "-h", "--help":
 		usage()
 		return exitOK
@@ -94,7 +98,7 @@ func runVersion(args []string) int {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `rail — deterministic clearing fabric CLI (v0.2.3)
+	fmt.Fprintln(os.Stderr, `rail — deterministic clearing fabric CLI (v0.3.0)
   rail version
   rail init [--dir D | --workspace D] [--force] [--json]
   rail policy compile --file F [--out F] [--json]
@@ -108,7 +112,8 @@ func usage() {
   rail exec [--workspace D] [--config F] [--workload-id HEX32] [--amount N] [--resource N]
             [--idempotency-key HEX32] [--policy F] [--no-policy]
             [--require-i1] [--external-isolation] [--namespace] [--sandbox] [--json] -- CMD [ARGS...]
-  rail approve [--workspace D] [--escrow-id HEX32] [--no-exec] [--json]
+  rail approve [--workspace D] [--escrow-id HEX32] [--approval-key F] [--no-exec] [--json]
+  rail approve <HEX32> [--workspace D] [--approval-key F] [--no-exec] [--json]
   rail escrow list|poll <id>|approve <id>|veto <id> --reason TEXT [--workspace D] [--json]
   rail circuit status|reset --lease <id> [--workspace D] [--json]
   rail lease delegate|issue --parent <lease-id|root> --spend-limit MICROS --ttl DURATION
@@ -536,6 +541,8 @@ type selftestOutput struct {
 	I1SelfDeclared            bool                 `json:"i1_self_declared"`
 	RequireI1                 bool                 `json:"require_i1"`
 	I1Enforced                bool                 `json:"i1_enforced"`
+	NativeIsolationMechanism  string               `json:"native_isolation_mechanism,omitempty"`
+	NativeIsolationVerified   bool                 `json:"native_isolation_verified"`
 	MultiNodeVerified         bool                 `json:"multi_node_verified"`
 	Checks                    []core.SelfTestCheck `json:"checks"`
 }
@@ -602,12 +609,38 @@ func runSelftest(args []string) int {
 			out.Passed = false
 			out.Error = core.ErrUnsupportedSubstrate + ": external isolation is self-declared without verifiable substrate evidence"
 			code = exitUnsupported
-		} else if err := core.EnforceI1(&report, *external && verifiedIsolation); err != nil {
-			out.Passed = false
-			out.Error = err.Code + ": " + err.Detail
-			code = exitUnsupported
+		} else if *external {
+			if err := core.EnforceI1(&report, true); err != nil {
+				out.Passed = false
+				out.Error = err.Code + ": " + err.Detail
+				code = exitUnsupported
+			} else {
+				out.I1Enforced = true
+			}
 		} else {
-			out.I1Enforced = true
+			// Native kernel isolation path (SPEC-042 R1/R3): spawn a real
+			// isolated probe child and verify signed escrow approval enforcement.
+			nativeOK, nativeDetail, nativeErr := runNativeIsolationSelftest()
+			out.NativeIsolationMechanism = nativeIsolationMechanism()
+			out.NativeIsolationVerified = nativeOK
+			out.Checks = append(out.Checks, core.SelfTestCheck{Name: "native_isolation_probe", Passed: nativeOK, Detail: nativeDetail})
+			signedCheck := runSignedApproveSelftest()
+			out.Checks = append(out.Checks, signedCheck)
+			if nativeErr != nil {
+				out.Passed = false
+				out.Error = nativeErr.Code + ": " + nativeErr.Detail
+				code = exitVerify
+			} else if !signedCheck.Passed {
+				out.Passed = false
+				out.Error = "SIGNED_APPROVE_SELFTEST_FAILED: " + signedCheck.Detail
+				code = exitVerify
+			} else if !report.Passed || !report.MemoryLocked || !report.I1BoundaryVerified {
+				out.Passed = false
+				out.Error = core.ErrSelfTestFailed + ": substrate I1 self-test failed"
+				code = exitVerify
+			} else {
+				out.I1Enforced = true
+			}
 		}
 	} else if err := core.EnforceI4(&report); err != nil {
 		out.Passed = false

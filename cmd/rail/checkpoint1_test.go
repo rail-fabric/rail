@@ -33,6 +33,7 @@ func TestExecChildPrinter(t *testing.T) {
 func checkpoint1Workspace(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "workspace with spaces")
+	isolateOperatorApprovalKey(t)
 	if code, stdout, stderr := captureRun(t, "init", "--workspace", dir, "--json"); code != exitOK {
 		t.Fatalf("init --workspace exit %d: %s %s", code, stdout, stderr)
 	}
@@ -281,6 +282,7 @@ func TestCheckpoint1WorkspaceFlagAcrossCommands(t *testing.T) {
 
 func TestCheckpoint1InitAndExecNextHints(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "hint dir")
+	isolateOperatorApprovalKey(t)
 	code, stdout, stderr := captureRun(t, "init", "--workspace", dir, "--json")
 	if code != exitOK {
 		t.Fatalf("init exit %d: %s %s", code, stdout, stderr)

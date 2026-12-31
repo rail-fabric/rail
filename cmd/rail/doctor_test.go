@@ -16,6 +16,7 @@ import (
 func initDoctorWorkspace(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
+	isolateOperatorApprovalKey(t)
 	code, stdout, stderr := captureRun(t, "init", "--dir", dir, "--json")
 	if code != exitOK {
 		t.Fatalf("rail init failed: code=%d stdout=%s stderr=%s", code, stdout, stderr)

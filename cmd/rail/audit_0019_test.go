@@ -34,6 +34,7 @@ label = "audit"
 func initAuditWorkspace(t *testing.T, toml string) string {
 	t.Helper()
 	dir := t.TempDir()
+	isolateOperatorApprovalKey(t)
 	if code, stdout, stderr := captureRun(t, "init", "--dir", dir, "--json"); code != exitOK {
 		t.Fatalf("init exit %d: %s %s", code, stdout, stderr)
 	}

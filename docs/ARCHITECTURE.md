@@ -78,7 +78,7 @@ see [`THREAT-MODEL.md`](THREAT-MODEL.md) and
 
   Offline verification (no network, no secrets):
     rail verify receipt --pretty  ·  rail verify bundle / trust-bundle / checkpoint
-    rail-verify 0.2.3 (Rust)  ·  @rail-fabric/sdk 0.2.3 (Node)  ·  rail-sdk 0.2.3 (Rust)
+    rail-verify 0.3.0 (Rust)  ·  @rail-fabric/sdk 0.3.0 (Node)  ·  rail-sdk 0.3.0 (Rust)
     COSE_Sign1 inclusion/consistency receipts (RFC 9942/9162) + 2-of-3 checkpoint bundles
 ```
 
@@ -130,6 +130,21 @@ All modules cross-compile with `CGO_ENABLED=0` for six targets. `rail platforms
 | `darwin/arm64` | `mmap` + `mlock` | `setrlimit(RLIMIT_CORE, 0)` | unavailable without verifiable external isolation | enforced | build `PROVEN`; runtime `UNVERIFIED` |
 | `windows/amd64` | `VirtualAlloc` + `VirtualLock` | substrate policy | unavailable without verifiable external isolation | enforced | build `PROVEN`; runtime `MEASURED` on Windows 11 |
 | `windows/arm64` | `VirtualAlloc` + `VirtualLock` | substrate policy | unavailable without verifiable external isolation | enforced | build `PROVEN`; runtime `UNVERIFIED` |
+
+`v0.3.0` (`SPEC-042`) adds automatic native kernel I1 isolation to
+`rail exec`: Linux namespaces + Landlock + Seccomp (non-invasive host-view
+helper alongside the legacy pivot-root `--sandbox`), Windows AppContainer +
+kill-on-close Job Object with deny ACEs on `rail.secret`/`.rail/`, and macOS
+Seatbelt denying `rail.secret`, `.rail/`, `~/.ssh`, and outbound TCP/UDP.
+`--require-i1` fails closed with exit `2`; without it a structured
+`WARNING: I1_NATIVE_DEGRADED` warning is emitted and the launch degrades
+smoothly. `rail init` pins an Ed25519 operator approval public key
+(`operator_approval_pubkey`) in `rail.workspace.json`; the private key lives
+outside `.rail/` at `~/.rail-operator/approval.key` (override with
+`--approval-key` / `RAIL_APPROVAL_KEY`). `rail approve` signs the canonical
+`RAIL-APPROVE-V1` message and `MutationAuthority.ApproveWithOperator` verifies
+workspace, escrow, request hash, freshness, and signature inside the custodian
+before release; legacy workspaces without the pinned key keep working.
 
 Linux `rail exec --sandbox` adds a turnkey kernel sandbox substrate
 (`linux-sandbox`): user/mount/PID/net namespaces, `pivot_root` to a fresh root
@@ -215,10 +230,10 @@ provenance attestations are produced by GitHub Actions for published packages.
 | `specs/` | Frozen specifications `SPEC-000`–`SPEC-020`, post-MVP specs `SPEC-021+`, and the hash-chained gate ledger `specs/gates/LEDGER.md` | `Apache-2.0` |
 | `tools/rail-gate/` | Deterministic offline commit gatekeeper: verifies trailers, ledger hash chain, frozen spec hashes, change manifests, and multi-commit ranges | `Apache-2.0` |
 | `tools/release-check/` | License/SPDX, workflow, ruleset, DCO/CLA, benchmark-diff, and five-package registry dry-run verifier | `Apache-2.0` |
-| `packages/rust/rail-wire/` | `0.2.3` crate: `RAILWAL1` WAL frame codec and `RAILPOL2` compiled-policy codec; one crypto dependency (`sha2`) | `Apache-2.0` |
-| `packages/rust/rail-verify/`, `rail-sdk/` | `0.2.3` crates: offline verification SDK, client helpers, and `rail_sdk::middleware` clearing verifier; three minimal crypto dependencies (`sha2`, `ed25519-dalek`, `ml-dsa`) | `Apache-2.0` |
-| `packages/npm/rail-wire/` | `0.2.3` npm package `@rail-fabric/rail-wire`: `RAILWAL1` WAL frame codec and `RAILPOL2` compiled-policy codec, zero runtime dependencies | `Apache-2.0` |
-| `packages/npm/sdk/` | `0.2.3` npm package `@rail-fabric/sdk`: verification incl. pure-JS ML-DSA-65, RAILCIP1 frames, `CustodianClient`, egress codecs, `createRail`/`wrapTool`, `./agent` MCP client, `./clearing` downstream middleware, zero runtime dependencies | `Apache-2.0` |
+| `packages/rust/rail-wire/` | `0.3.0` crate: `RAILWAL1` WAL frame codec and `RAILPOL2` compiled-policy codec; one crypto dependency (`sha2`) | `Apache-2.0` |
+| `packages/rust/rail-verify/`, `rail-sdk/` | `0.3.0` crates: offline verification SDK, client helpers, and `rail_sdk::middleware` clearing verifier; three minimal crypto dependencies (`sha2`, `ed25519-dalek`, `ml-dsa`) | `Apache-2.0` |
+| `packages/npm/rail-wire/` | `0.3.0` npm package `@rail-fabric/rail-wire`: `RAILWAL1` WAL frame codec and `RAILPOL2` compiled-policy codec, zero runtime dependencies | `Apache-2.0` |
+| `packages/npm/sdk/` | `0.3.0` npm package `@rail-fabric/sdk`: verification incl. pure-JS ML-DSA-65, RAILCIP1 frames, `CustodianClient`, egress codecs, `createRail`/`wrapTool`, `./agent` MCP client, `./clearing` downstream middleware, zero runtime dependencies | `Apache-2.0` |
 | `packages/python/` | Stdlib-only agent adapter (`rail_agent.py`, `MCP_PROTOCOL_VERSION = "2026-07-28"`) with unit tests | `Apache-2.0` |
 | `docs/` | Architecture, CLI, and threat-model deep documentation | `Apache-2.0` |
 | `scripts/install.sh` | Checksum-verifying binary installer (`SHA256SUMS.txt` mandatory, no skip flag) | `Apache-2.0` |

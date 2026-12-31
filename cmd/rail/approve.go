@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"rail/core"
 )
@@ -134,13 +135,30 @@ func runApprove(args []string) int {
 	fs.SetOutput(os.Stderr)
 	workspace := fs.String("workspace", ".", "workspace directory")
 	escrowID := fs.String("escrow-id", "", "pending escrow id (32 hex)")
+	approvalKey := fs.String("approval-key", "", "operator approval private key path (default: RAIL_APPROVAL_KEY or ~/.rail-operator/approval.key)")
 	noExec := fs.Bool("no-exec", false, "write the approval receipt without executing the held workload")
 	jsonOut := fs.Bool("json", false, "emit JSON")
-	if ok, code := parse(fs, args); !ok {
+	parseArgs := args
+	leadingID := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		leadingID = args[0]
+		parseArgs = args[1:]
+	}
+	if ok, code := parse(fs, parseArgs); !ok {
 		return code
 	}
-	if ok, code := rejectPositionalArgs(fs); !ok {
-		return code
+	pos := fs.Args()
+	if leadingID != "" {
+		if strings.TrimSpace(*escrowID) != "" || len(pos) > 0 {
+			fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": unexpected positional arguments")
+			return exitUsage
+		}
+		*escrowID = leadingID
+	} else if len(pos) == 1 && strings.TrimSpace(*escrowID) == "" {
+		*escrowID = pos[0]
+	} else if len(pos) > 0 {
+		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": unexpected positional arguments")
+		return exitUsage
 	}
 	baseDir := *workspace
 	if baseDir == "" {
@@ -150,6 +168,10 @@ func runApprove(args []string) int {
 	cfg, cerr := loadWorkspaceConfig(cfgPath)
 	if cerr != nil {
 		fmt.Fprintln(os.Stderr, cerr.Code+": "+sanitizeTerminal(cerr.Detail))
+		return exitVerify
+	}
+	if herr := validateWorkspaceHygiene(baseDir, cfg); herr != nil {
+		fmt.Fprintln(os.Stderr, herr.Code+": "+sanitizeTerminal(herr.Detail))
 		return exitVerify
 	}
 	if cfg.Policy == "" {
@@ -285,7 +307,34 @@ func runApprove(args []string) int {
 		return exitVerify
 	}
 	apprRaw := core.EncodeApproval(appr)
-	if err := la.approveNew(apprRaw[:]); err != nil {
+	var approveErr *core.Error
+	if strings.TrimSpace(cfg.OperatorApprovalPubkey) != "" {
+		opPub, perr := parseOperatorApprovalPubkey(cfg.OperatorApprovalPubkey)
+		if perr != nil {
+			fmt.Fprintln(os.Stderr, perr.Code+": "+sanitizeTerminal(perr.Detail))
+			return exitVerify
+		}
+		keyPath := resolveOperatorApprovalKeyPath(*approvalKey)
+		opPriv, derivedPub, kerr := loadOperatorApprovalKey(keyPath, false)
+		if kerr != nil {
+			fmt.Fprintln(os.Stderr, kerr.Code+": "+sanitizeTerminal(kerr.Detail))
+			return exitVerify
+		}
+		if !equalBytes(derivedPub, opPub) {
+			fmt.Fprintln(os.Stderr, core.ErrApprovalInvalid+": operator approval key does not match workspace operator_approval_pubkey")
+			return exitVerify
+		}
+		opAppr, oerr := core.SignOperatorApproval(opPriv, cfg.WorkspaceID, id, view.RequestDigest, uint64(time.Now().Unix()))
+		if oerr != nil {
+			fmt.Fprintln(os.Stderr, oerr.Code+": "+sanitizeTerminal(oerr.Detail))
+			return exitVerify
+		}
+		approveErr = la.approveNewWithOperator(opAppr, apprRaw[:])
+	} else {
+		approveErr = la.approveNew(apprRaw[:])
+	}
+	if approveErr != nil {
+		err := approveErr
 		printGuidance(guidance{
 			title: "escrow approval failed", reasonCode: uint16(core.ReasonCodeOf(err)), reason: core.ReasonName(core.ReasonCodeOf(err)),
 			resourceID: fmt.Sprintf("%d", view.ResourceID), policyRule: describeRule(policy, view.ResourceID),

@@ -14,6 +14,7 @@ import (
 
 func TestInitCreatesStarterWorkspace(t *testing.T) {
 	dir := t.TempDir()
+	isolateOperatorApprovalKey(t)
 	code, stdout, stderr := captureRun(t, "init", "--dir", dir, "--json")
 	if code != exitOK {
 		t.Fatalf("init exit %d: %s %s", code, stdout, stderr)
@@ -109,6 +110,7 @@ func TestInitCreatesStarterWorkspace(t *testing.T) {
 
 func TestInitRefusesExistingWithoutForce(t *testing.T) {
 	dir := t.TempDir()
+	isolateOperatorApprovalKey(t)
 	if code, stdout, stderr := captureRun(t, "init", "--dir", dir); code != exitOK {
 		t.Fatalf("first init exit %d: %s %s", code, stdout, stderr)
 	}
@@ -149,6 +151,7 @@ func TestInitRefusesExistingWithoutForce(t *testing.T) {
 
 func TestInitExistingTargetWritesNothing(t *testing.T) {
 	dir := t.TempDir()
+	isolateOperatorApprovalKey(t)
 	if err := os.WriteFile(filepath.Join(dir, "rail.toml"), []byte("keep\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +175,7 @@ func TestInitExistingTargetWritesNothing(t *testing.T) {
 
 func TestPolicyCompileCheckExplain(t *testing.T) {
 	dir := t.TempDir()
+	isolateOperatorApprovalKey(t)
 	if code, stdout, stderr := captureRun(t, "init", "--dir", dir); code != exitOK {
 		t.Fatalf("init exit %d: %s %s", code, stdout, stderr)
 	}

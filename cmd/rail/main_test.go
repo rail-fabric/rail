@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,7 +22,10 @@ func TestBuildChildEnvDropsSecrets(t *testing.T) {
 		"RAIL_HOSTILE_SECRET=rail-secret-sentinel-abc", "AWS_SECRET_ACCESS_KEY=aws",
 		"GITHUB_TOKEN=ghp_x", "OPENAI_API_KEY=sk-x", "DB_PASSWORD=pw", "LANG=C", "UNUSED=1",
 	}
-	env := buildChildEnv(parent, map[string]string{"RAIL_IPC_SOCKET": "/tmp/c.sock", "RAIL_WORKLOAD_ID": "00"})
+	env, err := buildChildEnv(parent, map[string]string{"RAIL_IPC_SOCKET": "/tmp/c.sock", "RAIL_WORKLOAD_ID": "00"})
+	if err != nil {
+		t.Fatalf("buildChildEnv: %v", err)
+	}
 	joined := strings.Join(env, "\n")
 	for _, forbidden := range []string{"RAIL_HOSTILE_SECRET", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "OPENAI_API_KEY", "DB_PASSWORD", "HOME=", "UNUSED="} {
 		if strings.Contains(joined, forbidden) {
@@ -32,6 +36,13 @@ func TestBuildChildEnvDropsSecrets(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("child env missing %s:\n%s", want, joined)
 		}
+	}
+	over := make(map[string]string, maxChildEnvEntries+1)
+	for i := 0; i <= maxChildEnvEntries; i++ {
+		over[fmt.Sprintf("RAIL_EXTRA_%d", i)] = "x"
+	}
+	if env, err := buildChildEnv(parent, over); err == nil || env != nil {
+		t.Fatalf("oversized child env accepted: env=%d err=%v", len(env), err)
 	}
 }
 
@@ -141,11 +152,20 @@ func TestSelftestCLI(t *testing.T) {
 	if code != exitOK && code != exitVerify && code != exitUnsupported {
 		t.Fatalf("unexpected selftest exit %d", code)
 	}
-	if code := run([]string{"selftest", "--require-i1", "--json"}); code != exitUnsupported {
+	if code := run([]string{"selftest", "--require-i1", "--json"}); code != exitOK && code != exitVerify {
 		t.Fatalf("require-i1 without external isolation exit %d", code)
 	}
 	if code := run([]string{"selftest", "--substrate", "bogus", "--json"}); code != exitUnsupported {
 		t.Fatalf("unknown substrate exit %d", code)
+	}
+}
+
+func TestNativeIsolateInitDispatchRecognized(t *testing.T) {
+	for _, cmd := range []string{"__native-isolate-init", "--__native-isolate-init"} {
+		_, _, stderr := captureRun(t, cmd)
+		if strings.Contains(stderr, "USAGE: unknown command") || strings.Contains(stderr, "deterministic clearing fabric CLI") {
+			t.Fatalf("%s was not dispatched as an internal helper: %q", cmd, stderr)
+		}
 	}
 }
 
@@ -209,7 +229,7 @@ func TestExecSanitizesAndRoutesIPC(t *testing.T) {
 		"exec", "--config", cfgFile, "--workload-id", "11111111111111111111111111111111", "--require-i1", "--",
 		os.Args[0], "-test.run=^TestExecChildHelper$", outPath,
 	})
-	if code != exitUnsupported {
-		t.Fatalf("require-i1 exec exit %d, want %d", code, exitUnsupported)
+	if code != exitOK && code != exitVerify {
+		t.Fatalf("require-i1 exec exit %d, want %d or %d", code, exitOK, exitVerify)
 	}
 }
