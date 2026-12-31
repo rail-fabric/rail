@@ -28,11 +28,28 @@ see [`THREAT-MODEL.md`](THREAT-MODEL.md) and
 | **I4** | **Offline-verifiable clearing receipts.** | An action lacks a durable receipt, or alteration, omission, reordering, or forking goes undetected by the specified verifier. |
 | **I5** | **Portable distribution.** | The core depends on one substrate, or a substrate silently weakens I1–I4. |
 
-> **Security boundary warning (no external isolation).** Without external
-> isolation, a same-UID OS child can read `rail.secret` and parent environment
-> variables, run `rail approve`, and delete `.rail` CLI state. I1 is only
-> enforced when the workload runs under a verifiable external isolation
-> substrate; `rail selftest --require-i1` refuses otherwise.
+> **Security model (`v0.3.0`, `SPEC-042`).** `rail exec` automatically enforces
+> OS-native kernel I1 isolation without Docker or a VM:
+>
+> - **Linux:** unprivileged user/mount/PID/network namespaces
+>   (`CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWNET`),
+>   `PR_SET_NO_NEW_PRIVS`, Landlock LSM filesystem deny rules for `rail.secret`
+>   and `.rail/`, and Seccomp-BPF syscall guardrails.
+> - **Windows:** Windows AppContainer low-integrity SID + kill-on-close Job
+>   Object (`KILL_ON_JOB_CLOSE`), with automatic fallback to kernel DACL
+>   `DENY_ACCESS` ACEs on `rail.secret` and `.rail/` when unpackaged Win32/Go
+>   binaries run on builds restricting AppContainer unpackaged init.
+> - **macOS:** Seatbelt (`sandbox-exec`) profile denying reads/writes to
+>   `rail.secret`, `.rail/`, and `~/.ssh`, and denying outbound TCP/UDP sockets
+>   so only the local `AF_UNIX` custodian endpoint is reachable.
+>
+> When `--require-i1` is passed, `rail exec` and `rail selftest --require-i1`
+> fail closed (exit `2`) if kernel isolation cannot be established. When
+> `--require-i1` is omitted on restricted nested containers that block
+> unprivileged user namespaces, `rail exec` emits a structured
+> `WARNING: I1_NATIVE_DEGRADED` warning and degrades cleanly. Host-root
+> compromise still requires I1-Hardware (Firecracker microVM / confidential
+> computing enclaves, tracked in [`../ROADMAP.md`](../ROADMAP.md)).
 
 ## 2. Architecture and trust domain
 
@@ -88,8 +105,8 @@ body is read; duplicate idempotency keys join the in-flight call and never
 re-resolve. Host isolation adapters (`unix-socket-custodian`,
 `virtio-vsock-custodian`, `linux-namespace-workload`, `linux-ebpf-egress`)
 declare capabilities and run the core startup self-test; a failed probe,
-memory-lock failure, or I1 requirement without verifiable external isolation
-refuses to start (`SELFTEST_FAILED` / `UNSUPPORTED_SUBSTRATE`).
+memory-lock failure, or `--require-i1` without kernel isolation refuses to
+start (`SELFTEST_FAILED` / `UNSUPPORTED_SUBSTRATE`).
 
 **Custodian IPC across operating systems.** The custodian listens on a
 Unix-domain socket (`AF_UNIX`) with a 4-byte big-endian length-prefixed
@@ -124,27 +141,34 @@ All modules cross-compile with `CGO_ENABLED=0` for six targets. `rail platforms
 
 | Target | Secret memory hardening | Process hardening | I1 default | I2–I5 | Evidence |
 |--------|-------------------------|-------------------|------------|-------|----------|
-| `linux/amd64` | `mmap` + `mlock` + `MADV_DONTDUMP` | `prctl(PR_SET_DUMPABLE, 0)` | unavailable without verifiable external isolation | enforced | build `PROVEN` (6/6 cross-compile); runtime exercised by `Rail CI` on `ubuntu-24.04` (`MEASURED`, observed 2026-12-25) |
-| `linux/arm64` | `mmap` + `mlock` + `MADV_DONTDUMP` | `prctl(PR_SET_DUMPABLE, 0)` | unavailable without verifiable external isolation | enforced | build `PROVEN`; runtime `UNVERIFIED` |
-| `darwin/amd64` | `mmap` + `mlock` | `setrlimit(RLIMIT_CORE, 0)` | unavailable without verifiable external isolation | enforced | build `PROVEN`; runtime `UNVERIFIED` |
-| `darwin/arm64` | `mmap` + `mlock` | `setrlimit(RLIMIT_CORE, 0)` | unavailable without verifiable external isolation | enforced | build `PROVEN`; runtime `UNVERIFIED` |
-| `windows/amd64` | `VirtualAlloc` + `VirtualLock` | substrate policy | unavailable without verifiable external isolation | enforced | build `PROVEN`; runtime `MEASURED` on Windows 11 |
-| `windows/arm64` | `VirtualAlloc` + `VirtualLock` | substrate policy | unavailable without verifiable external isolation | enforced | build `PROVEN`; runtime `UNVERIFIED` |
+| `linux/amd64` | `mmap` + `mlock` + `MADV_DONTDUMP` | `prctl(PR_SET_DUMPABLE, 0)` | I1-Native: namespaces + Landlock + Seccomp (default; `--require-i1` exit `2`) | enforced | build `PROVEN` (6/6 cross-compile); runtime exercised by `Rail CI` on `ubuntu-24.04` (`MEASURED`) |
+| `linux/arm64` | `mmap` + `mlock` + `MADV_DONTDUMP` | `prctl(PR_SET_DUMPABLE, 0)` | I1-Native: namespaces + Landlock + Seccomp (default; `--require-i1` exit `2`) | enforced | build `PROVEN`; runtime `UNVERIFIED` |
+| `darwin/amd64` | `mmap` + `mlock` | `setrlimit(RLIMIT_CORE, 0)` | I1-Native: Seatbelt `sandbox-exec` (default; `--require-i1` exit `2`) | enforced | build `PROVEN`; runtime `UNVERIFIED` |
+| `darwin/arm64` | `mmap` + `mlock` | `setrlimit(RLIMIT_CORE, 0)` | I1-Native: Seatbelt `sandbox-exec` (default; `--require-i1` exit `2`) | enforced | build `PROVEN`; runtime `UNVERIFIED` |
+| `windows/amd64` | `VirtualAlloc` + `VirtualLock` | substrate policy | I1-Native: AppContainer + Job Object, kernel DACL deny fallback (default; `--require-i1` exit `2`) | enforced | build `PROVEN`; runtime `MEASURED` on Windows 11 |
+| `windows/arm64` | `VirtualAlloc` + `VirtualLock` | substrate policy | I1-Native: AppContainer + Job Object, kernel DACL deny fallback (default; `--require-i1` exit `2`) | enforced | build `PROVEN`; runtime `UNVERIFIED` |
 
 `v0.3.0` (`SPEC-042`) adds automatic native kernel I1 isolation to
 `rail exec`: Linux namespaces + Landlock + Seccomp (non-invasive host-view
-helper alongside the legacy pivot-root `--sandbox`), Windows AppContainer +
-kill-on-close Job Object with deny ACEs on `rail.secret`/`.rail/`, and macOS
-Seatbelt denying `rail.secret`, `.rail/`, `~/.ssh`, and outbound TCP/UDP.
-`--require-i1` fails closed with exit `2`; without it a structured
-`WARNING: I1_NATIVE_DEGRADED` warning is emitted and the launch degrades
-smoothly. `rail init` pins an Ed25519 operator approval public key
+helper alongside the legacy pivot-root `--sandbox`), Windows AppContainer
+low-integrity SID + kill-on-close Job Object with automatic fallback to kernel
+DACL `DENY_ACCESS` ACEs on `rail.secret`/`.rail/` when unpackaged Win32/Go
+binaries run on builds restricting AppContainer unpackaged init, and macOS
+Seatbelt denying reads/writes to `rail.secret`, `.rail/`, `~/.ssh`, and
+outbound TCP/UDP sockets so only local `AF_UNIX` custodian IPC is reachable.
+`rail exec --require-i1` and `rail selftest --require-i1` fail closed with exit
+`2`; without it a structured `WARNING: I1_NATIVE_DEGRADED` warning is emitted
+and the launch degrades smoothly. Host-root compromise still requires
+I1-Hardware (Firecracker microVM / confidential-computing enclaves, tracked in
+`ROADMAP.md`). `rail init` pins an Ed25519 operator approval public key
 (`operator_approval_pubkey`) in `rail.workspace.json`; the private key lives
 outside `.rail/` at `~/.rail-operator/approval.key` (override with
 `--approval-key` / `RAIL_APPROVAL_KEY`). `rail approve` signs the canonical
-`RAIL-APPROVE-V1` message and `MutationAuthority.ApproveWithOperator` verifies
-workspace, escrow, request hash, freshness, and signature inside the custodian
-before release; legacy workspaces without the pinned key keep working.
+`RAIL-APPROVE-V1` message over workspace id, escrow id, request hash, and
+`issued_at_unix`; `MutationAuthority.ApproveWithOperator` verifies workspace,
+escrow, request hash, freshness, and signature inside the custodian before
+release, closing same-session self-approval. Legacy workspaces without the
+pinned key keep working.
 
 Linux `rail exec --sandbox` adds a turnkey kernel sandbox substrate
 (`linux-sandbox`): user/mount/PID/net namespaces, `pivot_root` to a fresh root
@@ -158,8 +182,11 @@ are available on `linux/*` only (probed at runtime; refuse to start when
 missing). The Linux eBPF probe uses the architecture-specific `__NR_bpf`
 number (`321` on amd64, `280` on arm64); other Linux architectures fail
 closed. `rail exec` and `rail selftest` run out of the box on macOS, Windows,
-and Linux for I2–I5; `--require-i1` without verifiable external isolation
-refuses with exit `3` (`UNSUPPORTED_SUBSTRATE`) on every target.
+and Linux for I2–I5; native kernel I1 isolation is attempted by default and
+`--require-i1` fails closed with exit `2` when kernel isolation cannot be
+initialized. The legacy `--sandbox` flag and a bare self-declared
+`--external-isolation` remain refused with exit `3` (`UNSUPPORTED_SUBSTRATE`)
+when unverified.
 
 ## 5. Measured benchmarks and verification evidence
 
@@ -252,11 +279,14 @@ core under the terms described in `LICENSING.md`.
 
 ## 7. Scope and limitations
 
-- "Un-bypassable" is relative to the `SPEC-000` threat model; workload `root`
-  is an assumed attacker only when verifiable external isolation is available,
-  and I1 is unavailable without it. A bare `--external-isolation` flag is
-  reported as self-declared (`i1_self_declared: true`, `i1_enforced: false`)
-  and refused by `--require-i1`.
+- "Un-bypassable" is relative to the `SPEC-000` threat model. `rail exec`
+  enforces I1-Native kernel isolation by default (namespaces + Landlock +
+  Seccomp, AppContainer + Job Object with DACL deny fallback, or Seatbelt);
+  host-root compromise still requires I1-Hardware (Firecracker microVM /
+  confidential-computing enclaves, tracked in `ROADMAP.md`). A bare
+  `--external-isolation` flag is reported as self-declared
+  (`i1_self_declared: true`, `i1_enforced: false`) and refused by
+  `--require-i1`.
 - Offline verification trusts the log and witness keys pinned in the trust
   bundle; it does not fetch live Intel PCS or AMD KDS collateral.
 - Replay caches are per verifier instance; horizontally scaled downstream
@@ -269,8 +299,10 @@ core under the terms described in `LICENSING.md`.
   (corrupt/truncated state fails closed at startup). Distributed Raft/Redis
   state is tracked in [`../ROADMAP.md`](../ROADMAP.md).
 - On macOS and Windows, `SO_PEERCRED` is unavailable; custodian IPC relies on
-  the socket path and filesystem permissions. Linux-specific isolation
-  substrates are unavailable there.
+  the socket path and filesystem permissions. Linux-only legacy substrates
+  (`virtio-vsock-custodian`, `linux-namespace-workload`, `linux-ebpf-egress`)
+  are unavailable there; native I1 isolation uses Seatbelt on macOS and
+  AppContainer + Job Object on Windows.
 - Node.js ML-DSA-65 verification is pure JavaScript and slower than native
   code; hybrid receipts require `8192`-byte `Rail-Clearing-Receipt` header
   support.

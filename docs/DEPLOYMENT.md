@@ -5,7 +5,7 @@
 
 This document covers the Kubernetes/Helm pack, Kustomize base, Envoy
 integration template, operational probes, metrics, crash recovery, and audit
-queries shipped for `v0.2.0` (`GATE-0035`). All manifests are examples that
+queries shipped for `v0.3.0` (`GATE-0050`). All manifests are examples that
 must be reviewed against your cluster's admission, network, and secret
 policies before production use.
 
@@ -77,7 +77,8 @@ names, and `allowedIngressNamespaces` with a cluster-specific overlay.
 checks to the Rail gateway sidecar with `failure_mode_allow: false` and a
 64 KiB bounded request body. Adjust `rail-gateway.rail.svc.cluster.local:8787`,
 the `path_prefix`, and the upstream cluster for your mesh. Rail's MCP endpoint
-is JSON-RPC (`Mcp-Method: tools/call`, `Mcp-Name: <tool>`); if your Envoy
+is JSON-RPC 2.0 (`initialize`/`tools/list`, and `tools/call` via the JSON-RPC
+method and/or `Mcp-Method: tools/call` with `Mcp-Name: <tool>`); if your Envoy
 deployment expects the HTTP `ext_authz` response contract rather than an MCP
 call, place a small adapter in front of `/mcp` or route through the Rail
 forward proxy instead. Do not set `failure_mode_allow: true`.

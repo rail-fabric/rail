@@ -89,7 +89,7 @@ rail verify trust-bundle --bundle F (--pub HEX | --pub-file F)
                         [--mldsa-pub HEX | --mldsa-pub-file F]
                         [--allow-embedded-keys] [--json]
 rail selftest           [--json] [--substrate unix|vsock|namespace|ebpf] [--require-i1]
-                        [--require-i1] [--external-isolation] [--multi-node]
+                        [--external-isolation] [--multi-node]
 ```
 
 `rail verify bundle --require-hardware` fails closed with
@@ -154,17 +154,23 @@ a clean policy snapshot.
   Seccomp-BPF denying ptrace, process_vm_readv/writev, bpf, mount, umount2,
   unshare, setns, pivot_root, chroot, raw sockets, and internet sockets (only
   `AF_UNIX` custodian IPC is allowed).
-- **Windows:** AppContainer (`CreateAppContainerProfile` +
-  `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`) with deny ACEs on
-  `rail.secret`/`.rail/` and a kill-on-close Job Object.
-- **macOS:** Seatbelt (`sandbox-exec`) profile denying `rail.secret`, `.rail/`,
-  `~/.ssh`, and outbound TCP/UDP.
+- **Windows:** AppContainer low-integrity SID
+  (`CreateAppContainerProfile` + `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`)
+  with a kill-on-close Job Object (`KILL_ON_JOB_CLOSE`), automatic fallback to
+  kernel DACL `DENY_ACCESS` ACEs on `rail.secret`/`.rail/` when unpackaged
+  Win32/Go binaries run on builds restricting AppContainer unpackaged init.
+- **macOS:** Seatbelt (`sandbox-exec`) profile denying reads/writes to
+  `rail.secret`, `.rail/`, and `~/.ssh`, and denying outbound TCP/UDP sockets
+  so only the local `AF_UNIX` custodian endpoint is reachable.
 
-With `--require-i1`, native isolation failure exits `2` before the child runs.
-Without `--require-i1`, Rail prints a structured
-`WARNING: I1_NATIVE_DEGRADED: ...` to stderr and continues unisolated so
-restricted containers and CI keep working. `rail exec --json` adds
-`i1_native`, `i1_native_verified`, and (when degraded) `i1_native_warning`.
+With `--require-i1`, `rail exec` and `rail selftest --require-i1` fail closed
+with exit `2` when native kernel isolation cannot be established, before the
+child runs. Without `--require-i1`, Rail prints a structured
+`WARNING: I1_NATIVE_DEGRADED: ...` to stderr and degrades cleanly so restricted
+nested containers and CI keep working. Host-root compromise still requires
+I1-Hardware (Firecracker microVM / confidential-computing enclaves, tracked in
+`ROADMAP.md`). `rail exec --json` adds `i1_native`, `i1_native_verified`, and
+(when degraded) `i1_native_warning`.
 
 ### Signed operator escrow approval (`SPEC-042`)
 
@@ -176,8 +182,10 @@ pinned as `operator_approval_pubkey` (with random `workspace_id`) in
 `rail approve` auto-discovers the key, signs canonical
 `RAIL-APPROVE-V1 || workspace_id || escrow_id || request_hash ||
 issued_at_unix`, and the custodian verifies the signature and freshness before
-releasing the hold. Workspaces without `operator_approval_pubkey` (v0.2.x)
-continue to work without an operator key.
+releasing the hold. This closes same-session self-approval by a workload that
+can invoke the CLI: it does not hold the operator private key. Workspaces
+without `operator_approval_pubkey` (legacy v0.2.x) continue to work without an
+operator key.
 
 ### `rail selftest --require-i1`
 
@@ -285,11 +293,12 @@ Expected highlights:
   `--idempotency-key` for a new launch. Spend limits are enforced cumulatively
   across separate CLI processes.
 - `rail selftest --json` reports `"passed":true`, `"memory_locked":true`,
-  `"i1_boundary_verified":true`, `"i4_verified":true`; `--require-i1` exits `3`
-  with `UNSUPPORTED_SUBSTRATE`. A bare `--external-isolation` flag is a
-  self-declaration without verifiable hardware or sandbox evidence, so
-  `selftest --external-isolation --require-i1` reports
-  `"i1_self_declared":true`, `"i1_enforced":false`, and exits `3`;
+  `"i1_boundary_verified":true`, `"i4_verified":true`; `rail selftest
+  --require-i1` spawns the isolated probe and verifies signed approval
+  enforcement, exiting `2` if native kernel isolation cannot be initialized. A
+  bare `--external-isolation` flag is a self-declaration without verifiable
+  hardware or sandbox evidence, so `selftest --external-isolation --require-i1`
+  reports `"i1_self_declared":true`, `"i1_enforced":false`, and exits `3`;
   `--multi-node --json` adds `multi_node_election`, `multi_node_replication`,
   and `multi_node_partition_fencing`.
 

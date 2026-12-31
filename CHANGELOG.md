@@ -17,11 +17,14 @@ hardening with no breaking CLI flags, JSON schemas, or SDK APIs. Frozen
   guardrails (ptrace, process_vm_readv/writev, bpf, mount, umount2, unshare,
   setns, pivot_root, chroot, raw/internet sockets), Windows AppContainer
   (`CreateAppContainerProfile` + `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`)
-  with deny ACEs on `rail.secret`/`.rail/` plus kill-on-close Job Object, and
-  macOS Seatbelt denying `rail.secret`, `.rail/`, `~/.ssh`, and outbound
-  TCP/UDP. `--require-i1` fails closed with exit `2`; without it Rail emits
-  `WARNING: I1_NATIVE_DEGRADED: ...` and continues so restricted containers
-  keep working.
+  with deny ACEs on `rail.secret`/`.rail/` plus kill-on-close Job Object (and
+  automatic kernel DACL `DENY_ACCESS` fallback on `rail.secret`/`.rail/` when
+  unpackaged Win32/Go binaries run on builds restricting AppContainer
+  unpackaged init), and macOS Seatbelt denying reads/writes to `rail.secret`,
+  `.rail/`, `~/.ssh`, and outbound TCP/UDP sockets. `rail exec --require-i1`
+  and `rail selftest --require-i1` fail closed with exit `2`; without
+  `--require-i1` Rail emits `WARNING: I1_NATIVE_DEGRADED: ...` and degrades
+  cleanly on restricted nested containers.
 - **Signed operator escrow approval (`RAIL-APPROVE-V1`):** `rail init`
   generates an Ed25519 operator keypair (public key pinned as
   `operator_approval_pubkey` in `rail.workspace.json`, private key at

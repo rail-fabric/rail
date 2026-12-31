@@ -109,7 +109,7 @@ func runExec(args []string) int {
 	idemFlag := fs.String("idempotency-key", "", "override launch idempotency key (32 hex)")
 	policyFlag := fs.String("policy", "", "override policy source or binary file")
 	noPolicy := fs.Bool("no-policy", false, "skip launch authorization and receipt")
-	requireI1 := fs.Bool("require-i1", false, "require I1 boundary and external isolation")
+	requireI1 := fs.Bool("require-i1", false, "require kernel or external I1 isolation (fail closed)")
 	external := fs.Bool("external-isolation", false, "declare external isolation boundary")
 	namespace := fs.Bool("namespace", false, "run child in Linux user/net/mount namespaces")
 	sandbox := fs.Bool("sandbox", false, "run child in Linux user/mount/PID/net namespace + seccomp sandbox")
