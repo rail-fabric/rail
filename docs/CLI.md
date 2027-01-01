@@ -26,7 +26,7 @@ labels, and diagnostics cannot inject ANSI or terminal control sequences.
   `rail_<ver>_windows_<arch>.zip`), requires exactly one matching non-zero
   entry in `SHA256SUMS.txt`, verifies SHA-256, and installs atomically.
 - Windows PowerShell: `powershell -ExecutionPolicy Bypass -File
-  scripts/install.ps1 [-Version 0.4.0] [-InstallDir "$env:USERPROFILE\.local\bin"]`
+  scripts/install.ps1 [-Version 0.4.1] [-InstallDir "$env:USERPROFILE\.local\bin"]`
   enforces TLS 1.2, downloads `rail_<ver>_windows_<arch>.zip` and
   `SHA256SUMS.txt` into a cleaned-up temp directory, verifies SHA-256 strictly
   (missing entry or mismatch exits non-zero; there is no `-SkipChecksum`

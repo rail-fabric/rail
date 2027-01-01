@@ -120,7 +120,7 @@ func runVersion(args []string) int {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `rail — deterministic clearing fabric CLI (v0.4.0)
+	fmt.Fprintln(os.Stderr, `rail — deterministic clearing fabric CLI (v0.4.1)
   rail version
   rail init [--dir D | --workspace D] [--force] [--preset coding] [--json]
   rail policy compile --file F [--out F] [--json]

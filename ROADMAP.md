@@ -64,6 +64,7 @@ identifiers starting at `SPEC-021`:
 - [x] `GATE-0048` — Standard JSON-RPC MCP discovery, Windows ACL hint, `exec --json` child output, and Apple Silicon CI (`SPEC-041`).
 - [x] `GATE-0050` — Bounded v0.4.0 security upgrade: native kernel I1 isolation, signed operator escrow approval, selftest probe, and local hygiene (`SPEC-042`).
 - [x] `v0.4.0` release cut — `v0.4.0` tagged on `main` with I1-Native isolation and signed operator approval (`SPEC-042`, `GATE-0050`); hosted CI and registry publication remain human-approved release steps.
+- [x] `v0.4.1` release cut — crates.io 5-keyword metadata fix and version parity across packages, installers, and documentation (`GATE-0061`).
 
 ## 0B. Enterprise Extensions Roadmap (v0.4.0 -> v0.4.0 -> v0.5.0)
 

@@ -7,7 +7,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Version = '0.4.0',
+    [string]$Version = '0.4.1',
     [string]$InstallDir = (Join-Path $env:USERPROFILE '.local\bin'),
     [string]$BaseUrl = '',
     [string]$ReleaseDir = ''

@@ -3,6 +3,24 @@
 
 # Changelog
 
+## [0.4.1] — 2027-01-01 — GATE-0061
+
+Patch release over `v0.4.0` (cross-OS zero-config runtime, autonomous flight
+recorder, offline HTML verifier, and cryptographic escrow approvals). Fixes
+crates.io metadata limits and restores full version parity across packages,
+installers, deploy manifests, and documentation.
+
+### Fixed
+
+- Trimmed Rust crate keywords to at most 5 items (each ≤20 characters) in
+  `packages/rust/rail-wire/Cargo.toml`, `packages/rust/rail-verify/Cargo.toml`,
+  and `packages/rust/rail-sdk/Cargo.toml` to satisfy the crates.io 5-keyword
+  limit.
+- Bumped package, CLI, deploy, installer, packaging, CI, and active
+  documentation versions from `0.4.0` to `0.4.1` (`core/version.go`, Rust/npm/
+  Python manifests and lockfiles, Helm/Kustomize, installers, Homebrew/WinGet
+  templates, docs).
+
 ## [0.4.0] — 2027-01-01 — GATE-0058
 
 `v0.4.0` autonomous runtime, zero-config UX, zero-backend escrow approvals,
