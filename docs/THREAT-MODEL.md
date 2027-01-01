@@ -35,7 +35,7 @@ substrate silently weakens I1–I4.
 - **Workload boundary.** The workload is untrusted. It receives a sanitized
   environment (allowlist only), no raw secrets, and no extra file descriptors.
   It talks to the custodian over a local Unix-domain socket using the
-  `RAILCIP1` frame protocol. Since `v0.4.0` (`SPEC-042`), `rail exec`
+  `RAILCIP1` frame protocol. Since `v0.4.1` (`SPEC-042`), `rail exec`
   automatically enforces OS-native kernel I1 isolation: Linux unprivileged
   user/mount/PID/network namespaces + `PR_SET_NO_NEW_PRIVS` + Landlock LSM
   filesystem deny rules for `rail.secret`/`.rail/` + Seccomp-BPF syscall

@@ -4,8 +4,8 @@
 
 | Version | Status |
 |---------|--------|
-| `0.4.x` | **Supported** — active release line (v0.4.0 on release/v0.4.0, targeting main). |
-| `0.2.x` | **Unsupported** — superseded by `0.4.0`; historical receipts remain verifiable under the frozen specs. |
+| `0.4.x` | **Supported** — active release line (v0.4.1 on main, release/v0.4.0 branch). |
+| `0.2.x` | **Unsupported** — superseded by `0.4.1`; historical receipts remain verifiable under the frozen specs. |
 | `0.1.x` | **Unsupported** — upgrade to `0.4.x`; historical receipts remain verifiable under the frozen specs. |
 
 The frozen specifications under `specs/` define the security contracts

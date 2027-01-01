@@ -1,6 +1,7 @@
 # Rail
 
 [![Rail CI](https://github.com/rail-fabric/rail/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rail-fabric/rail/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/rail-fabric/rail?label=release)](https://github.com/rail-fabric/rail/releases/tag/v0.4.1)
 [![GitHub](https://img.shields.io/badge/GitHub-rail--fabric%2Frail-181717?logo=github)](https://github.com/rail-fabric/rail)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](https://github.com/rail-fabric/rail/blob/main/LICENSE)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/rail-fabric/rail/blob/main/LICENSE-APACHE-2.0)
@@ -29,7 +30,7 @@ action.
   offline. "Un-bypassable" is always relative to the threat model in
   [`specs/SPEC-000.md`](specs/SPEC-000.md).
 
-> **Security model (`v0.4.0`, `SPEC-042`).** `rail exec` automatically enforces
+> **Security model (`v0.4.1`, `SPEC-042`).** `rail exec` automatically enforces
 > OS-native kernel I1 isolation without Docker or a VM:
 >
 > - **Linux:** unprivileged user/mount/PID/network namespaces
@@ -102,7 +103,7 @@ action.
 
   offline verification (no network, no secrets):
     rail verify receipt|bundle|trust-bundle|checkpoint
-    rail-verify 0.4.0 (Rust) · @rail-fabric/sdk 0.4.0 (Node) · rail-sdk 0.4.0
+    rail-verify 0.4.1 (Rust) · @rail-fabric/sdk 0.4.1 (Node) · rail-sdk 0.4.1
 ```
 
 Deep architecture, cross-OS matrix, attestation providers, and benchmark
@@ -114,16 +115,16 @@ reference: [`docs/CLI.md`](docs/CLI.md). Threat model and residual risks:
 
 ```bash
 # Verified binary install (checks SHA256SUMS.txt; no skip-verification flag).
-bash scripts/install.sh --version 0.4.0
+bash scripts/install.sh --version 0.4.1
 
 # Read-only 3 AM diagnostic with concrete next actions (redacts secrets).
 rail doctor --workspace .
 
 # Hardened container: distroless, non-root, read-only-rootfs compatible.
-docker build -t rail:0.4.0 .
+docker build -t rail:0.4.1 .
 docker run --rm --read-only --cap-drop=ALL --security-opt no-new-privileges \
   -v rail-state:/workspace -v "$PWD/rail.toml:/workspace/rail.toml:ro" \
-  rail:0.4.0 doctor --workspace /workspace
+  rail:0.4.1 doctor --workspace /workspace
 ```
 
 ```powershell
@@ -157,10 +158,15 @@ See [`docs/CLI.md`](docs/CLI.md) for `rail doctor` and
 
 | Package | Registry | Install |
 |---------|----------|---------|
-| `rail` CLI `v0.4.0` | [GitHub Releases v0.4.0](https://github.com/rail-fabric/rail/releases/tag/v0.4.0) | `bash scripts/install.sh --version 0.4.0` · `powershell -ExecutionPolicy Bypass -File scripts/install.ps1` |
-| `rail-verify` (Rust) | [crates.io/crates/rail-verify](https://crates.io/crates/rail-verify) | `cargo add rail-verify@0.4.0` |
-| `@rail-fabric/sdk` (Node.js) | [npmjs.com/package/@rail-fabric/sdk](https://www.npmjs.com/package/@rail-fabric/sdk) | `npm install @rail-fabric/sdk@0.4.0` |
-| `@rail-fabric/rail-wire` (Node.js) | [npmjs.com/package/@rail-fabric/rail-wire](https://www.npmjs.com/package/@rail-fabric/rail-wire) | `npm install @rail-fabric/rail-wire@0.4.0` |
+| `rail` CLI `v0.4.1` | [GitHub Releases v0.4.1](https://github.com/rail-fabric/rail/releases/tag/v0.4.1) | `bash scripts/install.sh --version 0.4.1` · `powershell -ExecutionPolicy Bypass -File scripts/install.ps1` |
+| `rail-verify` (Rust) | [crates.io/crates/rail-verify](https://crates.io/crates/rail-verify) | `cargo add rail-verify@0.4.1` |
+| `@rail-fabric/sdk` (Node.js) | [npmjs.com/package/@rail-fabric/sdk](https://www.npmjs.com/package/@rail-fabric/sdk) | `npm install @rail-fabric/sdk@0.4.1` |
+| `@rail-fabric/rail-wire` (Node.js) | [npmjs.com/package/@rail-fabric/rail-wire](https://www.npmjs.com/package/@rail-fabric/rail-wire) | `npm install @rail-fabric/rail-wire@0.4.1` |
+
+`v0.4.1` is a patch release over `v0.4.0` (cross-OS zero-config runtime,
+autonomous flight recorder, offline HTML verifier, and cryptographic escrow
+approvals): it trims Rust crate keywords to the crates.io 5-keyword limit and
+aligns package, CLI, installer, and documentation versions.
 
 ## 20-second quickstart
 
@@ -285,14 +291,14 @@ Full benchmark and verification evidence: [`docs/ARCHITECTURE.md`](docs/ARCHITEC
 | [`docs/CLI.md`](docs/CLI.md) | Full CLI reference, exit codes, gateway and proxy endpoints, proxy amount/idempotency rules, SDK integration, offline proof export, local checks |
 | [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md) | Assets, attackers, trust boundaries, I1–I5 invariants, I1-Native isolation model, attestation levels, residual risks |
 | [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Kubernetes/Helm chart, Kustomize base, Envoy ext_authz template, probes, metrics, crash recovery, and audit query |
-| [`CHANGELOG.md`](CHANGELOG.md) | Release notes for `v0.4.0` (`GATE-0050`), `v0.2.3` (`GATE-0048`), `v0.2.2` (`GATE-0046`), `v0.2.1` (`GATE-0044`), `v0.2.0` (`GATE-0035`), and the `v0.1.4` (`GATE-0026`) baseline |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release notes for `v0.4.1` (`GATE-0061`), `v0.4.0` (`GATE-0058`), `v0.3.0` (`GATE-0050`), `v0.2.3` (`GATE-0048`), `v0.2.2` (`GATE-0046`), `v0.2.1` (`GATE-0044`), `v0.2.0` (`GATE-0035`), and the `v0.1.4` (`GATE-0026`) baseline |
 | [`specs/SPEC-000.md`](specs/SPEC-000.md) | Frozen governing specification and threat model |
 | [`specs/`](specs/) | Frozen specifications `SPEC-000`–`SPEC-020` plus new post-MVP specs `SPEC-021+` and the hash-chained gate ledger |
 | [`LICENSING.md`](LICENSING.md) | Plain-English open-core boundary: `AGPL-3.0-only` core vs. permissive `Apache-2.0` |
 | [`ROADMAP.md`](ROADMAP.md) | Post-MVP roadmap and sequential spec-ID policy |
-| [`SECURITY.md`](SECURITY.md) | Vulnerability reporting process, supported `0.3.x` versions, cryptographic disclosure expectations |
+| [`SECURITY.md`](SECURITY.md) | Vulnerability reporting process, supported `0.4.x` versions, cryptographic disclosure expectations |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | DCO `Signed-off-by`, SPDX header rules, Apache-2.0 vs AGPL-3.0-only boundary, conformance tests, gate trailers |
-| [`SKILL.md`](SKILL.md) | Canonical agent skill: exact `v0.4.0` CLI commands, flags, exit codes, and fail-closed rules |
+| [`SKILL.md`](SKILL.md) | Canonical agent skill: exact `v0.4.1` CLI commands, flags, exit codes, and fail-closed rules |
 
 ## License in one line
 

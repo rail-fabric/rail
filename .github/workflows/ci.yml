@@ -78,7 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           bash tools/blackbox/gateway_seal.sh
-      - name: Enterprise v0.4.0 lifecycle drill
+      - name: Enterprise v0.4.1 lifecycle drill
         run: |
           set -euo pipefail
           bash tools/blackbox/e2e_v020_drill.sh

@@ -1,9 +1,9 @@
-# Rail Skill (`v0.4.0`)
+# Rail Skill (`v0.4.1`)
 
 Canonical agent/operator skill for the compiled `rail` CLI and `rail serve`
 gateway. Every command, flag, exit code, and fail-closed rule below matches
 `rail --help`, each subcommand `--help`, and [`docs/CLI.md`](docs/CLI.md) at
-`0.4.0` (`SPEC-042`).
+`0.4.1` (`SPEC-042`).
 
 ## Exit codes
 
@@ -123,13 +123,13 @@ entry, and install into `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows).
 
 ```bash
 # Linux / macOS / Git Bash (POSIX shells)
-bash scripts/install.sh --version 0.4.0
+bash scripts/install.sh --version 0.4.1
 ```
 
 ```powershell
 # Windows PowerShell (downloads rail_<ver>_windows_<arch>.zip, verifies SHA-256)
 powershell -ExecutionPolicy Bypass -File scripts/install.ps1
-# optional: -Version 0.4.0 -InstallDir "$env:USERPROFILE\.local\bin"
+# optional: -Version 0.4.1 -InstallDir "$env:USERPROFILE\.local\bin"
 ```
 
 If the install directory is not on `PATH`, the installers print copy-pasteable
@@ -144,7 +144,7 @@ $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
 [Environment]::SetEnvironmentVariable("Path", "$env:USERPROFILE\.local\bin;" + [Environment]::GetEnvironmentVariable("Path","User"), "User")
 ```
 
-## Complete Self-Contained Workspace & Policy Schemas (`v0.4.0`)
+## Complete Self-Contained Workspace & Policy Schemas (`v0.4.1`)
 
 Everything below is grounded in `SPEC-006` (§3.1 workspace/policy) and
 `SPEC-025` (§3.1 escrow/velocity rules). `rail init --dir .` scaffolds all
@@ -155,7 +155,7 @@ files; use these exact key names — unknown policy keys are rejected
 
 Outbound host allowlisting lives ONLY in `rail.workspace.json` under
 `"hosts"` (plus per-tool `serve_tools[].host` for `rail serve`), NOT in
-`rail.toml`. There is no `allowed_hosts` key in v0.4.0; adding one has no
+`rail.toml`. There is no `allowed_hosts` key in v0.4.1; adding one has no
 effect and an empty/missing `hosts` fails closed (`config requires
 secret_file, header_name, hosts`). Exact version-1 shape:
 

@@ -3,14 +3,14 @@
 
 [package]
 name = "rail-wire"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 license = "Apache-2.0"
 description = "Strict wire-format codec for Rail durable receipt WAL frames (SPEC-003)"
 repository = "https://github.com/rail-fabric/rail"
 homepage = "https://github.com/rail-fabric/rail"
 readme = "README.md"
-keywords = ["mcp", "agent-security", "post-quantum", "cose", "ml-dsa", "ed25519", "zero-trust"]
+keywords = ["rail", "sandbox", "policy", "security", "agents"]
 categories = ["encoding", "no-std"]
 include = [
     "src/**",

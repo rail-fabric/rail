@@ -5,7 +5,7 @@
 
 This document covers the Kubernetes/Helm pack, Kustomize base, Envoy
 integration template, operational probes, metrics, crash recovery, and audit
-queries shipped for `v0.4.0` (`GATE-0050`). All manifests are examples that
+queries shipped for `v0.4.1` (`GATE-0050`). All manifests are examples that
 must be reviewed against your cluster's admission, network, and secret
 policies before production use.
 
@@ -53,7 +53,7 @@ kubectl -n rail create secret generic rail-secret \
   --from-file=rail.secret
 helm install rail ./deploy/helm/rail -n rail \
   --set image.repository=ghcr.io/rail-fabric/rail \
-  --set image.tag=0.4.0
+  --set image.tag=0.4.1
 ```
 
 Key values in `deploy/helm/rail/values.yaml`: `replicaCount`, `image.*`,

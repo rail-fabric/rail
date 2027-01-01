@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # SPEC-045 cross-OS live smoke: builds the real rail binary and exercises the
-# v0.4.0 commands end to end on Linux, macOS, and Windows (Git Bash).
+# v0.4.1 commands end to end on Linux, macOS, and Windows (Git Bash).
 
 set -euo pipefail
 

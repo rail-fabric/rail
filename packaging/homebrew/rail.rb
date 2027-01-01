@@ -3,25 +3,25 @@
 class Rail < Formula
   desc "Deterministic clearing fabric CLI and MCP gateway for AI agents"
   homepage "https://github.com/rail-fabric/rail"
-  version "0.4.0"
+  version "0.4.1"
   license "Apache-2.0"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/rail-fabric/rail/releases/download/v0.4.0/rail_0.4.0_darwin_arm64.tar.gz"
+      url "https://github.com/rail-fabric/rail/releases/download/v0.4.1/rail_0.4.1_darwin_arm64.tar.gz"
       sha256 "REPLACE_WITH_RELEASE_SHA256"
     else
-      url "https://github.com/rail-fabric/rail/releases/download/v0.4.0/rail_0.4.0_darwin_amd64.tar.gz"
+      url "https://github.com/rail-fabric/rail/releases/download/v0.4.1/rail_0.4.1_darwin_amd64.tar.gz"
       sha256 "REPLACE_WITH_RELEASE_SHA256"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/rail-fabric/rail/releases/download/v0.4.0/rail_0.4.0_linux_arm64.tar.gz"
+      url "https://github.com/rail-fabric/rail/releases/download/v0.4.1/rail_0.4.1_linux_arm64.tar.gz"
       sha256 "REPLACE_WITH_RELEASE_SHA256"
     else
-      url "https://github.com/rail-fabric/rail/releases/download/v0.4.0/rail_0.4.0_linux_amd64.tar.gz"
+      url "https://github.com/rail-fabric/rail/releases/download/v0.4.1/rail_0.4.1_linux_amd64.tar.gz"
       sha256 "REPLACE_WITH_RELEASE_SHA256"
     end
   end
@@ -31,6 +31,6 @@ class Rail < Formula
   end
 
   test do
-    assert_match "0.4.0", shell_output("#{bin}/rail version")
+    assert_match "0.4.1", shell_output("#{bin}/rail version")
   end
 end
