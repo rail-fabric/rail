@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -121,15 +122,47 @@ func validateApprovalWebhookURL(raw string, allowLocal bool) (*url.URL, *core.Er
 	return u, nil
 }
 
-func newApprovalWebhookClient(u *url.URL, allowLocal bool) *http.Client {
-	host := strings.ToLower(u.Hostname())
-	loopback := isLoopbackHost(host)
-	dialer := &net.Dialer{Timeout: 2 * time.Second}
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13}
-	if allowLocal && loopback {
-		// Explicit local-testing opt-in only; never used for remote hosts.
-		tlsCfg.InsecureSkipVerify = true
+// approvalWebhookCACertPath resolves an optional explicit CA bundle for
+// outbound approval webhooks. Order: [approvals.webhook] ca_cert, workspace
+// webhook_ca_cert, workspace tls_ca_file. An empty path means the system trust
+// store is used with full certificate verification.
+func approvalWebhookCACertPath(baseDir string, cfg *workspaceConfig, ap policyfile.ApprovalsConfig) string {
+	if p := strings.TrimSpace(ap.WebhookCACert); p != "" {
+		return resolvePath(baseDir, p)
 	}
+	if cfg != nil {
+		if p := strings.TrimSpace(cfg.WebhookCACert); p != "" {
+			return resolvePath(baseDir, p)
+		}
+		if p := strings.TrimSpace(cfg.TLSCAFile); p != "" {
+			return resolvePath(baseDir, p)
+		}
+	}
+	return ""
+}
+
+// approvalWebhookRootCAs loads the optional explicit CA bundle. TLS
+// verification is never disabled; an unreadable or malformed bundle fails
+// closed instead of falling back to the system roots.
+func approvalWebhookRootCAs(baseDir string, cfg *workspaceConfig, ap policyfile.ApprovalsConfig) (*x509.CertPool, *core.Error) {
+	p := approvalWebhookCACertPath(baseDir, cfg, ap)
+	if p == "" {
+		return nil, nil
+	}
+	pemBytes, rerr := readLimited(p, 1<<20)
+	if rerr != nil {
+		return nil, errOf(core.ErrWebhookInvalid, "approval webhook CA certificate unreadable")
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemBytes) {
+		return nil, errOf(core.ErrWebhookInvalid, "approval webhook CA certificate invalid")
+	}
+	return pool, nil
+}
+
+func newApprovalWebhookClient(_ *url.URL, allowLocal bool, roots *x509.CertPool) *http.Client {
+	dialer := &net.Dialer{Timeout: 2 * time.Second}
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots}
 	transport := &http.Transport{
 		Proxy:               nil,
 		DisableKeepAlives:   true,
@@ -228,7 +261,11 @@ func sendApprovalWebhook(baseDir string, cfg *workspaceConfig, ap policyfile.App
 	}
 	client := clientOverride
 	if client == nil {
-		client = newApprovalWebhookClient(u, allowLocal)
+		roots, rerr := approvalWebhookRootCAs(baseDir, cfg, ap)
+		if rerr != nil {
+			return rerr
+		}
+		client = newApprovalWebhookClient(u, allowLocal, roots)
 	}
 	resp, derr := client.Do(req)
 	if derr != nil {

@@ -186,8 +186,11 @@ and multi-rule policies; `policy check` and `policy explain` accept both
   or registered `webauthn_p256_pubkey` / `approval_p256_pubkey`, then releases
   the escrow atomically. Tampered hash, expired challenge, and replay exit `2`.
 - **Signed webhooks:** `[approvals.webhook]` in `rail.toml` accepts `url`,
-  `format = "generic"|"slack"|"discord"|"ntfy"`, and optional
-  `signing_key_file`. On `ESCROW_REQUIRED` from `exec`, `wrap`, or `serve`,
+  `format = "generic"|"slack"|"discord"|"ntfy"`, optional
+  `signing_key_file`, and optional `ca_cert` (PEM CA bundle; workspace
+  `webhook_ca_cert` / `tls_ca_file` are fallbacks). TLS 1.3 certificate
+  verification is always enforced; verification is never disabled. On
+  `ESCROW_REQUIRED` from `exec`, `wrap`, or `serve`,
   Rail sends a TLS 1.3 HTTPS POST with `X-Rail-Signature-Ed25519` (hex Ed25519
   over exact body bytes), `X-Rail-Timestamp`, and `X-Rail-Event`, using a
   public-IP SSRF dial filter. Loopback/private destinations are refused unless

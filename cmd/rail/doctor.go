@@ -211,8 +211,18 @@ func buildDoctorReport(workspace string) doctorReport {
 	wallDelta := wall1.Sub(wall0)
 	bootDelta := int64(boot1) - int64(boot0)
 	if !bootAvail {
-		add(doctorCheck{Name: "clock", Status: doctorFail, Detail: "boot-advancing clock unavailable",
-			Action: "use Linux CLOCK_BOOTTIME or Windows QueryInterruptTimePrecise; do not rely on wall clock for expiry"})
+		if runtime.GOOS == "darwin" {
+			// SPEC-007 §3.1: darwin has no suspend-advancing boot clock; the
+			// monotonic process-uptime fallback is documented and production
+			// secret classes are refused. Report as a warning so a repaired
+			// workspace is healthy on macOS.
+			add(doctorCheck{Name: "clock", Status: doctorWarn,
+				Detail: "boot-advancing clock unavailable on darwin; monotonic process-uptime fallback active",
+				Action: "darwin lacks a suspend-advancing boot clock; use Linux CLOCK_BOOTTIME or Windows QueryInterruptTimePrecise for production secret classes"})
+		} else {
+			add(doctorCheck{Name: "clock", Status: doctorFail, Detail: "boot-advancing clock unavailable",
+				Action: "use Linux CLOCK_BOOTTIME or Windows QueryInterruptTimePrecise; do not rely on wall clock for expiry"})
+		}
 	} else if wall1.Before(wall0) || boot1 < boot0 {
 		add(doctorCheck{Name: "clock", Status: doctorFail, Detail: "clock moved backwards during sample",
 			Action: "check host NTP/VM clock configuration and reboot if needed"})

@@ -90,6 +90,7 @@ type ApprovalsConfig struct {
 	WebhookURL            string `json:"webhook_url,omitempty"`
 	WebhookFormat         string `json:"webhook_format,omitempty"`
 	WebhookSigningKeyFile string `json:"webhook_signing_key_file,omitempty"`
+	WebhookCACert         string `json:"webhook_ca_cert,omitempty"`
 }
 
 // Op names mapped to SPEC-002 opcode bits.

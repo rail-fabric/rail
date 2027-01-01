@@ -69,6 +69,7 @@ type workspaceConfig struct {
 	WebhookURL                 string            `json:"webhook_url,omitempty"`
 	WebhookSecretFile          string            `json:"webhook_secret_file,omitempty"`
 	WebhookSigningKeyFile      string            `json:"webhook_signing_key_file,omitempty"`
+	WebhookCACert              string            `json:"webhook_ca_cert,omitempty"`
 	ScrubResponseSecrets       bool              `json:"scrub_response_secrets,omitempty"`
 	CanaryTokens               []string          `json:"canary_tokens,omitempty"`
 	EnvSecrets                 []envSecretRef    `json:"env_secrets,omitempty"`

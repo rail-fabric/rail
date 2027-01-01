@@ -372,8 +372,9 @@ input,textarea{width:100%;box-sizing:border-box;padding:.5rem;margin:.3rem 0;fon
 <textarea id="token" class="token" readonly></textarea>
 <button id="copy">Copy token</button>
 <p id="status"></p>
+<script type="application/json" id="rail-challenge-data">` + safeJSON + `</script>
 <script>
-const CFG = ` + safeJSON + `;
+const CFG = JSON.parse(document.getElementById('rail-challenge-data').textContent);
 const info = document.getElementById('info');
 info.textContent = JSON.stringify(CFG, null, 2);
 const enc = new TextEncoder();

@@ -269,7 +269,7 @@ func (p *tomlParser) assignApprovals(key string, v tval, lineNo, keyCol, valCol 
 func (p *tomlParser) assignApprovalWebhook(key string, v tval, lineNo, keyCol, valCol int) bool {
 	field := "approvals.webhook." + key
 	switch key {
-	case "url", "format", "signing_key_file":
+	case "url", "format", "signing_key_file", "ca_cert":
 		if v.kind != 's' {
 			p.err(lineNo, valCol, field, CodeField, "expected string")
 			return false
@@ -291,6 +291,8 @@ func (p *tomlParser) assignApprovalWebhook(key string, v tval, lineNo, keyCol, v
 			}
 		case "signing_key_file":
 			p.raw.approvals.WebhookSigningKeyFile = v.str
+		case "ca_cert":
+			p.raw.approvals.WebhookCACert = v.str
 		}
 		return true
 	default:

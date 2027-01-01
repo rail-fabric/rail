@@ -9,9 +9,11 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,6 +143,17 @@ func TestApprovalWebhookFormatsSignatureAndSSRF(t *testing.T) {
 		ExpiresAt: time.Now().Unix() + 600, ApproveURI: "rail://approve?v=1&ws=" + cfg.WorkspaceID,
 		Timestamp: time.Now().Unix(),
 	}
+	srvURL, uerr := url.Parse(srv.URL)
+	if uerr != nil {
+		t.Fatal(uerr)
+	}
+	// Trust the httptest server certificate explicitly via RootCAs; TLS
+	// verification is never disabled.
+	srvRoots := srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	if srvRoots == nil {
+		t.Fatal("httptest server client has no RootCAs")
+	}
+	trustedClient := newApprovalWebhookClient(srvURL, true, srvRoots)
 	for _, format := range []string{"generic", "slack", "discord", "ntfy"} {
 		ap := policyfile.ApprovalsConfig{WebhookURL: srv.URL, WebhookFormat: format}
 		// Default (no --allow-local-webhook) must refuse loopback before any dial.
@@ -154,7 +167,12 @@ func TestApprovalWebhookFormatsSignatureAndSSRF(t *testing.T) {
 			t.Fatalf("format %s: blocked webhook still reached server", format)
 		}
 		mu.Unlock()
-		if werr := sendApprovalWebhook(ws, cfg, ap, ev, true, nil); werr != nil {
+		// Local opt-in without an explicit CA must still reject the
+		// self-signed certificate instead of skipping verification.
+		if werr := sendApprovalWebhook(ws, cfg, ap, ev, true, nil); werr == nil {
+			t.Fatalf("format %s: self-signed webhook accepted without explicit CA", format)
+		}
+		if werr := sendApprovalWebhook(ws, cfg, ap, ev, true, trustedClient); werr != nil {
 			t.Fatalf("format %s local delivery: %v", format, werr)
 		}
 		mu.Lock()
@@ -237,7 +255,11 @@ func TestApprovalsTOMLConfigAndExecWebhookIntegration(t *testing.T) {
 		w.WriteHeader(200)
 	}))
 	defer srv.Close()
-	extra := "\n[approvals]\nqr = true\ndesktop_notify = false\n\n[approvals.webhook]\nurl = \"" + srv.URL + "\"\nformat = \"generic\"\n"
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.WriteFile(filepath.Join(ws, "webhook-ca.pem"), caPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	extra := "\n[approvals]\nqr = true\ndesktop_notify = false\n\n[approvals.webhook]\nurl = \"" + srv.URL + "\"\nformat = \"generic\"\nca_cert = \"webhook-ca.pem\"\n"
 	rawToml, err := os.ReadFile(filepath.Join(ws, "rail.toml"))
 	if err != nil {
 		t.Fatal(err)
