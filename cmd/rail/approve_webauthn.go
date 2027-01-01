@@ -345,7 +345,7 @@ func renderApprovalWebUI(cfg *workspaceConfig, ch *ApprovalChallenge, requestHas
 	}
 	cfgJSON, _ := json.Marshal(embedded)
 	safeJSON := strings.ReplaceAll(string(cfgJSON), "</", "<\\/")
-	return `<!DOCTYPE html>
+	head := `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rail Offline Escrow Approval</title>
 <style>
@@ -364,7 +364,7 @@ input,textarea{width:100%;box-sizing:border-box;padding:.5rem;margin:.3rem 0;fon
 <button id="edSign">Sign with Ed25519</button>
 <h2>2. ECDSA P-256 (WebCrypto)</h2>
 <p>Paste a P-256 private JWK (d, x, y) matching the registered P-256 public key.</p>
-<textarea id="p256Jwk" rows="3" placeholder='{"kty":"EC","crv":"P-256","d":"...","x":"...","y":"..."}'></textarea>
+<textarea id="p256Jwk" rows="3" placeholder="P-256 private JWK JSON: kty, crv, d, x, y"></textarea>
 <button id="p256Sign">Sign with P-256</button>
 <h2>3. WebAuthn / FIDO2 (navigator.credentials.get)</h2>
 <button id="waSign">Sign with WebAuthn</button>
@@ -372,7 +372,8 @@ input,textarea{width:100%;box-sizing:border-box;padding:.5rem;margin:.3rem 0;fon
 <textarea id="token" class="token" readonly></textarea>
 <button id="copy">Copy token</button>
 <p id="status"></p>
-<script type="application/json" id="rail-challenge-data">` + safeJSON + `</script>
+<script type="application/json" id="rail-challenge-data">`
+	tail := `</script>
 <script>
 const CFG = JSON.parse(document.getElementById('rail-challenge-data').textContent);
 const info = document.getElementById('info');
@@ -420,6 +421,12 @@ document.getElementById('copy').onclick = async () => { try { await navigator.cl
 </script>
 </body></html>
 `
+	var out strings.Builder
+	out.Grow(len(head) + len(safeJSON) + len(tail))
+	out.WriteString(head)
+	out.WriteString(safeJSON)
+	out.WriteString(tail)
+	return out.String()
 }
 
 // writeApprovalWebUI renders and writes the offline approval HTML for a
