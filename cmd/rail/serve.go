@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -1025,6 +1026,35 @@ type serveHandler struct {
 	proxy     *core.ProxyHandler
 	discovery []byte
 	rt        *serveRuntime
+	loop      *core.LoopDetector
+}
+
+func (h *serveHandler) checkLoop(w http.ResponseWriter, r *http.Request) bool {
+	if h.loop == nil {
+		return false
+	}
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+	_ = r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	host := r.Host
+	path := "/"
+	if r.URL != nil {
+		if r.URL.Host != "" {
+			host = r.URL.Host
+		}
+		if r.URL.Path != "" {
+			path = r.URL.Path
+		}
+	}
+	key := core.NewLoopKey(r.Method, host, path, body)
+	if h.loop.Observe(time.Now(), key) {
+		if h.rt != nil {
+			bumpStat(h.rt.baseDir, "loop_blocks", 1)
+		}
+		writeServeError(w, http.StatusTooManyRequests, "LOOP_DETECTED")
+		return true
+	}
+	return false
 }
 
 func writeServeError(w http.ResponseWriter, status int, code string) {
@@ -1036,6 +1066,9 @@ func writeServeError(w http.ResponseWriter, status int, code string) {
 
 func (h *serveHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect || (r.URL != nil && r.URL.Host != "") {
+		if h.checkLoop(w, r) {
+			return
+		}
 		h.proxy.ServeHTTP(w, r)
 		return
 	}
@@ -1386,7 +1419,17 @@ func serve(ctx context.Context, args []string) int {
 		return exitUsage
 	}
 	listenAddr := ln.Addr().String()
-	handler := &serveHandler{mcp: rt.mcp, proxy: rt.proxy, discovery: buildAgentPluginDiscovery(rt, listenAddr), rt: rt}
+	meta := loadPolicyMeta(baseDir, cfg)
+	var loop *core.LoopDetector
+	if meta.Autonomous.Preset != "" || meta.Autonomous.Baseline {
+		threshold := meta.Autonomous.LoopThreshold
+		windowSec := meta.Autonomous.LoopWindowSeconds
+		if windowSec <= 0 {
+			windowSec = 10
+		}
+		loop = core.NewLoopDetector(threshold, time.Duration(windowSec)*time.Second)
+	}
+	handler := &serveHandler{mcp: rt.mcp, proxy: rt.proxy, discovery: buildAgentPluginDiscovery(rt, listenAddr), rt: rt, loop: loop}
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: serveReadHeaderLimit,

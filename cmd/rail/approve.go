@@ -493,6 +493,7 @@ func runApprove(args []string) int {
 		fmt.Fprintln(os.Stderr, werr.Code+": "+sanitizeTerminal(werr.Detail))
 		return exitVerify
 	}
+	autoCompact(baseDir, cfg)
 	_ = os.Remove(filepath.Join(pendingDir, id+".env"))
 	_ = os.Remove(filepath.Join(pendingDir, id+".json"))
 

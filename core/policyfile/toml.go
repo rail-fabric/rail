@@ -101,7 +101,7 @@ func (p *tomlParser) parseHeader(line []byte, i, lineNo int) bool {
 			return false
 		}
 		switch name {
-		case "approvals", "approvals.webhook":
+		case "approvals", "approvals.webhook", "autonomous", "receipts":
 			p.table = name
 			p.inRule = false
 			return true
@@ -173,8 +173,74 @@ func (p *tomlParser) parseKV(line []byte, i, lineNo int) bool {
 		return p.assignApprovals(key, v, lineNo, keyCol, valCol)
 	case "approvals.webhook":
 		return p.assignApprovalWebhook(key, v, lineNo, keyCol, valCol)
+	case "autonomous":
+		return p.assignAutonomous(key, v, lineNo, keyCol, valCol)
+	case "receipts":
+		return p.assignReceipts(key, v, lineNo, keyCol, valCol)
 	}
 	return p.assign(key, v, lineNo, keyCol, valCol)
+}
+
+func (p *tomlParser) assignAutonomous(key string, v tval, lineNo, keyCol, valCol int) bool {
+	field := "autonomous." + key
+	switch key {
+	case "preset":
+		if v.kind != 's' || (v.str != "coding" && v.str != "strict" && v.str != "observe") {
+			p.err(lineNo, valCol, field, CodeField, "preset must be coding|strict|observe")
+			return false
+		}
+		p.raw.autonomous.Preset = v.str
+		return true
+	case "baseline":
+		if v.kind != 'b' {
+			p.err(lineNo, valCol, field, CodeField, "expected boolean")
+			return false
+		}
+		p.raw.autonomous.Baseline = v.b
+		return true
+	case "loop_threshold", "loop_window_seconds":
+		if v.kind != 'i' {
+			p.err(lineNo, valCol, field, CodeField, "expected integer")
+			return false
+		}
+		n, st := parseU64Token(v.num)
+		if st != 0 || n == 0 || n > 1000000 {
+			p.err(lineNo, valCol, field, CodeRange, "out of range")
+			return false
+		}
+		if key == "loop_threshold" {
+			p.raw.autonomous.LoopThreshold = int(n)
+		} else {
+			p.raw.autonomous.LoopWindowSeconds = int(n)
+		}
+		return true
+	default:
+		p.err(lineNo, keyCol, field, CodeUnknownKey, "unknown key")
+		return false
+	}
+}
+
+func (p *tomlParser) assignReceipts(key string, v tval, lineNo, keyCol, valCol int) bool {
+	field := "receipts." + key
+	if v.kind != 'i' {
+		p.err(lineNo, valCol, field, CodeField, "expected integer")
+		return false
+	}
+	n, st := parseU64Token(v.num)
+	if st != 0 || n == 0 || n > 100000000 {
+		p.err(lineNo, valCol, field, CodeRange, "out of range")
+		return false
+	}
+	switch key {
+	case "max_local_mb":
+		p.raw.receipts.MaxLocalMB = int(n)
+	case "retain_days":
+		p.raw.receipts.RetainDays = int(n)
+	default:
+		p.err(lineNo, keyCol, field, CodeUnknownKey, "unknown key")
+		return false
+	}
+	return true
 }
 
 func (p *tomlParser) assignApprovals(key string, v tval, lineNo, keyCol, valCol int) bool {

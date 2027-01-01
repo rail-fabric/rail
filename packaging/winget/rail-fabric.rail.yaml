@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Rail Contributors
+# SPDX-License-Identifier: Apache-2.0
+PackageIdentifier: rail-fabric.rail
+PackageVersion: 0.4.0
+PackageLocale: en-US
+Publisher: Rail Contributors
+PublisherUrl: https://github.com/rail-fabric/rail
+PackageName: Rail
+PackageUrl: https://github.com/rail-fabric/rail
+License: Apache-2.0
+LicenseUrl: https://github.com/rail-fabric/rail/blob/main/LICENSE-APACHE-2.0
+ShortDescription: Deterministic clearing fabric CLI and MCP gateway for AI agents
+Moniker: rail
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    InstallerUrl: https://github.com/rail-fabric/rail/releases/download/v0.4.0/rail_0.4.0_windows_amd64.zip
+    InstallerSha256: REPLACE_WITH_RELEASE_SHA256
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: rail.exe
+        PortableCommandAlias: rail
+ManifestType: singleton
+ManifestVersion: 1.6.0

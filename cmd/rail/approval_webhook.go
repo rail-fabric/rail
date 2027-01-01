@@ -17,7 +17,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -46,26 +45,7 @@ type approvalWebhookEvent struct {
 	Timestamp   int64  `json:"timestamp"`
 }
 
-// loadApprovalsConfig reads the optional [approvals] / [approvals.webhook]
-// tables from the workspace policy source (rail.toml).
-func loadApprovalsConfig(baseDir string, cfg *workspaceConfig) policyfile.ApprovalsConfig {
-	candidates := []string{}
-	if cfg != nil && strings.TrimSpace(cfg.Policy) != "" {
-		candidates = append(candidates, resolvePath(baseDir, cfg.Policy))
-	}
-	candidates = append(candidates, filepath.Join(baseDir, "rail.toml"))
-	for _, p := range candidates {
-		raw, err := os.ReadFile(p)
-		if err != nil || len(raw) > policyfile.MaxSourceBytes {
-			continue
-		}
-		res := policyfile.CompileAuto(filepath.Base(p), raw)
-		if len(res.Diagnostics) == 0 {
-			return res.Approvals
-		}
-	}
-	return policyfile.ApprovalsConfig{}
-}
+// loadApprovalsConfig is defined in workspace.go via loadPolicyMeta.
 
 func approvalWebhookMessage(ev *approvalWebhookEvent) string {
 	return fmt.Sprintf("Rail escrow approval required: escrow=%s resource=%d amount=%d approve=%s",

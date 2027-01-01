@@ -36,7 +36,7 @@ identifiers starting at `SPEC-021`:
 | `SPEC-039` | Self-sufficient `SKILL.md` workspace, policy, cases, and verification schemas (`GATE-0045`). |
 | `SPEC-040` | Cross-OS DX hardening, native Windows installer, zero-shot `SKILL.md`, and `0.2.2` alignment (`GATE-0046`). |
 | `SPEC-041` | Standard JSON-RPC MCP discovery, Windows ACL remediation, `exec --json` child output, and Apple Silicon CI (`GATE-0048`). |
-| `SPEC-042` | Bounded v0.3.0 security upgrade: native kernel I1 isolation, signed operator escrow approval, selftest probe, and local hygiene (`GATE-0050`). |
+| `SPEC-042` | Bounded v0.4.0 security upgrade: native kernel I1 isolation, signed operator escrow approval, selftest probe, and local hygiene (`GATE-0050`). |
 | `SPEC-043+` | Next free identifiers for the transport, custody, and scale tracks below; each MUST be frozen in a new gate before implementation. |
 
 ## 0A. Phase status (`GATE-0027`–`GATE-0034`)
@@ -62,16 +62,16 @@ identifiers starting at `SPEC-021`:
 - [x] `GATE-0045` — Self-sufficient `SKILL.md` schemas and zero-shot verification (`SPEC-039`).
 - [x] `GATE-0046` — Cross-OS DX hardening, native Windows installer, and `0.2.2` alignment (`SPEC-040`).
 - [x] `GATE-0048` — Standard JSON-RPC MCP discovery, Windows ACL hint, `exec --json` child output, and Apple Silicon CI (`SPEC-041`).
-- [x] `GATE-0050` — Bounded v0.3.0 security upgrade: native kernel I1 isolation, signed operator escrow approval, selftest probe, and local hygiene (`SPEC-042`).
-- [x] `v0.3.0` release cut — `v0.3.0` tagged on `main` with I1-Native isolation and signed operator approval (`SPEC-042`, `GATE-0050`); hosted CI and registry publication remain human-approved release steps.
+- [x] `GATE-0050` — Bounded v0.4.0 security upgrade: native kernel I1 isolation, signed operator escrow approval, selftest probe, and local hygiene (`SPEC-042`).
+- [x] `v0.4.0` release cut — `v0.4.0` tagged on `main` with I1-Native isolation and signed operator approval (`SPEC-042`, `GATE-0050`); hosted CI and registry publication remain human-approved release steps.
 
-## 0B. Enterprise Extensions Roadmap (v0.3.0 -> v0.4.0 -> v0.5.0)
+## 0B. Enterprise Extensions Roadmap (v0.4.0 -> v0.4.0 -> v0.5.0)
 
-`v0.3.0` deliberately stays single-host, bounded, and frictionless. The
+`v0.4.0` deliberately stays single-host, bounded, and frictionless. The
 following items are **recorded here only** and are not implemented or claimed
-in `v0.3.0`; each requires a frozen specification and a new gate.
+in `v0.4.0`; each requires a frozen specification and a new gate.
 
-### v0.3.0 — SHIPPED in v0.3.0 (`SPEC-042`, `GATE-0050`)
+### v0.4.0 — SHIPPED in v0.4.0 (`SPEC-042`, `GATE-0050`)
 
 - Native OS kernel I1 child isolation: Linux namespaces + Landlock + Seccomp,
   Windows AppContainer + Job Object, macOS Seatbelt, with graceful degradation

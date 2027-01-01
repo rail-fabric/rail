@@ -35,7 +35,7 @@ substrate silently weakens I1–I4.
 - **Workload boundary.** The workload is untrusted. It receives a sanitized
   environment (allowlist only), no raw secrets, and no extra file descriptors.
   It talks to the custodian over a local Unix-domain socket using the
-  `RAILCIP1` frame protocol. Since `v0.3.0` (`SPEC-042`), `rail exec`
+  `RAILCIP1` frame protocol. Since `v0.4.0` (`SPEC-042`), `rail exec`
   automatically enforces OS-native kernel I1 isolation: Linux unprivileged
   user/mount/PID/network namespaces + `PR_SET_NO_NEW_PRIVS` + Landlock LSM
   filesystem deny rules for `rail.secret`/`.rail/` + Seccomp-BPF syscall
@@ -161,6 +161,29 @@ substrate silently weakens I1–I4.
   by default and replay is blocked after release. Webhook receivers must
   verify `X-Rail-Signature-Ed25519` against the published workspace attest
   public key and enforce their own timestamp freshness window.
+
+## 2D. Autonomous runtime and local artifacts (`SPEC-045`)
+
+- **Loop circuit breaker and baselines.** Identical `(method, host, path,
+  body_hash)` calls exceeding 15 in 10 s return `429 LOOP_DETECTED`; passive
+  `.rail/baseline.json` records established hosts and read methods; private,
+  loopback, link-local, and metadata hosts are denied; irreversible mutations
+  escalate to escrow. Baselines are local metadata and grant nothing without
+  policy/escrow enforcement.
+- **Bounded retention.** Before pruning expired/oversized receipt artifacts,
+  Rail signs a `RAIL-RETENTION-CHECKPOINT-V1` checkpoint with the workspace
+  Ed25519 log key; WAL, authority state, latest receipt artifacts, and
+  checkpoints are protected from pruning.
+- **Offline HTML verifier.** Exported HTML makes no network requests; the
+  green badge requires a valid Ed25519 detached signature over the embedded
+  entry, matching SHA-256, matching log key, ML-DSA-65 structural length, and
+  Merkle root format. It verifies integrity, not policy intent.
+- **Local root CA.** `rail trust install` generates an owner-only workspace CA
+  key; `--dry-run` prints commands without modifying the OS trust store.
+  Installing a root CA is an explicit operator action and expands the local
+  trust boundary; remove it when no longer using TLS interception.
+- **Flight recorder.** `rail replay` reads local journals only and never
+  re-submits upstream mutations or spends credits.
 
 ## 3. Attackers considered
 

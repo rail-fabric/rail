@@ -26,7 +26,7 @@ labels, and diagnostics cannot inject ANSI or terminal control sequences.
   `rail_<ver>_windows_<arch>.zip`), requires exactly one matching non-zero
   entry in `SHA256SUMS.txt`, verifies SHA-256, and installs atomically.
 - Windows PowerShell: `powershell -ExecutionPolicy Bypass -File
-  scripts/install.ps1 [-Version 0.3.0] [-InstallDir "$env:USERPROFILE\.local\bin"]`
+  scripts/install.ps1 [-Version 0.4.0] [-InstallDir "$env:USERPROFILE\.local\bin"]`
   enforces TLS 1.2, downloads `rail_<ver>_windows_<arch>.zip` and
   `SHA256SUMS.txt` into a cleaned-up temp directory, verifies SHA-256 strictly
   (missing entry or mismatch exits non-zero; there is no `-SkipChecksum`
@@ -80,6 +80,14 @@ rail env import         FILE [--workspace D] [--allow-host HOST] [--delete] [--j
 rail learn              [--workspace D] [--out PATH] [--force] [--json] -- CMD [ARGS...]
 rail mcp install        [--client claude|cursor|windsurf|cline|all] [--config PATH]
                         [--workspace D] [--dry-run] [--restore] [--json]
+rail allow              HOST [--method M]... [--workspace D] [--json]
+rail status             [--workspace D] [--json]
+rail top                [--workspace D] [--once] [--json]
+rail replay             [--workspace D] [--seq N | --last N] [--json]
+rail compact            [--workspace D] [--json]
+rail export             --html OUT.html [--workspace D] [--json]
+rail trust install      [--workspace D] [--dry-run] [--json]
+rail doctor             [--workspace D] [--fix] [--json]
 rail verify receipt     --receipt F --entry F (--pub HEX | --pub-file F)
                         [--mldsa-pub HEX | --mldsa-pub-file F] [--alg 8|19|both]
                         [--json] [--pretty]
@@ -192,6 +200,35 @@ and multi-rule policies; `policy check` and `policy explain` accept both
   (Linux when available and a display is present), or PowerShell
   `NotifyIcon` balloon (Windows). `CI` and headless environments are silent
   no-ops.
+
+### Autonomous runtime & portable verifier (`SPEC-045`)
+
+- **`rail init --preset coding` / `rail wrap --preset coding`** adds
+  `[autonomous] preset="coding" baseline=true loop_threshold=15
+  loop_window_seconds=10` and `[receipts] max_local_mb=250 retain_days=14`.
+  Passive baselines live in `.rail/baseline.json`; identical calls beyond 15 in
+  10 s return `429 LOOP_DETECTED` on the proxy; private/metadata hosts are
+  denied; `DELETE`/`PUT`/`PATCH`/over-policy spend escalate to escrow.
+- **`rail allow HOST [--method M]...`** updates `rail.workspace.json` `hosts` /
+  `allowed_methods`, records the baseline, and recompiles `.rail/policy.bin`.
+- **`rail status`** emits a one-line (or JSON) protection summary with I1-Native
+  mechanism, sealed secret count, loop/SSRF blocks, latest Merkle root and
+  sequence. **`rail top --once`** snapshots calls/allow/deny/escrow/spend.
+  **`rail replay`** deterministically decodes `.rail/cli.ops` with SHA-256
+  digests and no upstream calls. **`rail doctor --fix`** repairs missing
+  directories, stale `*.lock` files, and missing/stale `.rail/policy.bin`.
+- **`rail compact`** (and auto-retention after exec/approve) seals a signed
+  `RetentionCheckpoint` under `.rail/receipts/checkpoints/` before pruning
+  expired/oversized raw artifacts while preserving WAL and latest receipt
+  files.
+- **`rail export --html OUT.html`** writes a zero-network single-file audit
+  report embedding receipt/entry bytes, public keys, detached Ed25519
+  signature, SHA-256 digest, and inline WebCrypto verification with a live
+  green/red badge (plus ML-DSA-65 structural and Merkle root checks).
+- **`rail trust install [--dry-run]`** generates `.rail/ca/rail-root-ca.pem`
+  (ECDSA P-256 root CA, `0600` key) and prints/executes OS-native user trust
+  store commands (`security`, `certutil -user -addstore Root`,
+  `update-ca-certificates`).
 
 ### Policy unit tests and diffs
 

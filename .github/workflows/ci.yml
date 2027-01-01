@@ -78,7 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           bash tools/blackbox/gateway_seal.sh
-      - name: Enterprise v0.3.0 lifecycle drill
+      - name: Enterprise v0.4.0 lifecycle drill
         run: |
           set -euo pipefail
           bash tools/blackbox/e2e_v020_drill.sh
@@ -136,3 +136,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: pwsh -NoProfile -File scripts/dx_smoke_cross_os.ps1
+      - name: SPEC-045 live cross-OS smoke (all commands)
+        shell: bash
+        run: bash scripts/spec045_smoke.sh
+      - name: rail-bench smoke (all 3 OSes)
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd core && go run ./cmd/rail-bench decision --rate 100 --duration 1 --burst-rate 100 --burst-duration 1 --tight-ops 1000)

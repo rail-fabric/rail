@@ -102,7 +102,7 @@ case "$arch" in
   aarch64|arm64) arch="arm64" ;;
   *) fail "unsupported architecture: $arch" ;;
 esac
-ASSET="rail_0.3.0_${os}_${arch}"
+ASSET="rail_0.4.0_${os}_${arch}"
 cp "$BIN/rail" "$ASSETS/$ASSET"
 chmod 0755 "$ASSETS/$ASSET"
 if command -v sha256sum >/dev/null 2>&1; then
@@ -113,7 +113,7 @@ fi
 printf '%s  %s\n' "$HASH" "$ASSET" > "$ASSETS/SHA256SUMS.txt"
 
 set +e
-bash "$REPO/scripts/install.sh" --version 0.3.0 --install-dir "$INSTALL_DIR" --base-url "http://$MOCK_ADDR" > "$ROOT/install.out" 2> "$ROOT/install.err"
+bash "$REPO/scripts/install.sh" --version 0.4.0 --install-dir "$INSTALL_DIR" --base-url "http://$MOCK_ADDR" > "$ROOT/install.out" 2> "$ROOT/install.err"
 INSTALL_CODE=$?
 set -e
 INSTALL_OUT="$(cat "$ROOT/install.out")$(cat "$ROOT/install.err")"
@@ -269,7 +269,7 @@ printf '%s' "$RAIL_STDOUT" | grep -q '"verified":true' || fail "trust-bundle not
 # Standard MCP JSON-RPC 2.0 discovery (initialize + tools/list, no Mcp-Method header).
 curl -fsS -X POST "http://$LISTEN/mcp" -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":"smoke-init","method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"dx-smoke","version":"1"}}}' > "$ROOT/mcp-init.json" || fail "POST /mcp initialize failed"
-"$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d["result"]; assert r["protocolVersion"]=="2026-07-28" and r["serverInfo"]["name"]=="rail-mcp-gateway" and r["serverInfo"]["version"]=="0.3.0" and "tools" in r["capabilities"]' "$ROOT/mcp-init.json" || fail "unexpected initialize result: $(cat "$ROOT/mcp-init.json")"
+"$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d["result"]; assert r["protocolVersion"]=="2026-07-28" and r["serverInfo"]["name"]=="rail-mcp-gateway" and r["serverInfo"]["version"]=="0.4.0" and "tools" in r["capabilities"]' "$ROOT/mcp-init.json" || fail "unexpected initialize result: $(cat "$ROOT/mcp-init.json")"
 curl -fsS -X POST "http://$LISTEN/mcp" -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":"smoke-list","method":"tools/list"}' > "$ROOT/mcp-list.json" || fail "POST /mcp tools/list failed"
 "$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); names=[t["name"] for t in d["result"]["tools"]]; assert "echo" in names' "$ROOT/mcp-list.json" || fail "tools/list missing echo: $(cat "$ROOT/mcp-list.json")"

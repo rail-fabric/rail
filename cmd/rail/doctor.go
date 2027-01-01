@@ -19,6 +19,7 @@ import (
 	"rail/core"
 	"rail/core/hostiso"
 	"rail/core/localipc"
+	"rail/core/policyfile"
 )
 
 const (
@@ -40,12 +41,14 @@ type doctorReport struct {
 	OS        string        `json:"os"`
 	Arch      string        `json:"arch"`
 	Checks    []doctorCheck `json:"checks"`
+	Fixes     []string      `json:"fixes,omitempty"`
 }
 
 func runDoctor(args []string) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	workspace := fs.String("workspace", ".", "workspace directory")
+	fix := fs.Bool("fix", false, "auto-repair missing directories, stale lockfiles, and uncompiled policy")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	if ok, code := parse(fs, args); !ok {
 		return code
@@ -53,7 +56,12 @@ func runDoctor(args []string) int {
 	if ok, code := rejectPositionalArgs(fs); !ok {
 		return code
 	}
+	var fixes []string
+	if *fix {
+		fixes = repairWorkspace(*workspace)
+	}
 	report := buildDoctorReport(*workspace)
+	report.Fixes = fixes
 	if *jsonOut {
 		emitJSON(report)
 	} else {
@@ -78,6 +86,51 @@ func runDoctor(args []string) int {
 		return exitOK
 	}
 	return exitVerify
+}
+
+// repairWorkspace implements `rail doctor --fix` (SPEC-045 §3.3).
+func repairWorkspace(workspace string) []string {
+	baseDir := workspace
+	if strings.TrimSpace(baseDir) == "" {
+		baseDir = "."
+	}
+	if fi, err := os.Stat(baseDir); err == nil && !fi.IsDir() {
+		baseDir = filepath.Dir(baseDir)
+	}
+	fixes := []string{}
+	for _, rel := range []string{".rail", ".rail/receipts", ".rail/pending", ".rail/secrets", ".rail/ca", ".rail/receipts/checkpoints"} {
+		p := filepath.Join(baseDir, filepath.FromSlash(rel))
+		if _, err := os.Stat(p); os.IsNotExist(err) {
+			if os.MkdirAll(p, 0o700) == nil {
+				fixes = append(fixes, "created "+rel)
+			}
+		}
+	}
+	for _, pattern := range []string{filepath.Join(baseDir, ".rail", "*.lock"), filepath.Join(baseDir, ".rail", "pending", "*.lock"), filepath.Join(baseDir, ".rail", "receipts", "*.lock")} {
+		matches, _ := filepath.Glob(pattern)
+		for _, m := range matches {
+			if os.Remove(m) == nil {
+				fixes = append(fixes, "removed stale lock "+filepath.ToSlash(m))
+			}
+		}
+	}
+	tomlPath := filepath.Join(baseDir, "rail.toml")
+	binPath := filepath.Join(baseDir, ".rail", "policy.bin")
+	if raw, err := os.ReadFile(tomlPath); err == nil {
+		need := false
+		if fi, serr := os.Stat(binPath); serr != nil {
+			need = true
+		} else if ti, terr := os.Stat(tomlPath); terr == nil && ti.ModTime().After(fi.ModTime()) {
+			need = true
+		}
+		if need {
+			res := policyfile.CompileAuto(filepath.Base(tomlPath), raw)
+			if len(res.Diagnostics) == 0 && writeFileAtomic(binPath, res.Policy, 0o600) == nil {
+				fixes = append(fixes, "recompiled .rail/policy.bin")
+			}
+		}
+	}
+	return fixes
 }
 
 // keyPermissionsRemediation returns copy-pasteable key-file permission

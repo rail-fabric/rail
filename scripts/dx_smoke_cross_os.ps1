@@ -175,7 +175,7 @@ func main() {
     $stage = Join-Path $Root 'zip stage'
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $Bin 'rail.exe') -Destination (Join-Path $stage 'rail.exe') -Force
-    $asset = "rail_0.3.0_windows_${arch}.zip"
+    $asset = "rail_0.4.0_windows_${arch}.zip"
     $zipPath = Join-Path $Assets $asset
     [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipPath)
     $hash = Get-Sha256Hex -Path $zipPath
@@ -186,7 +186,7 @@ func main() {
     $installErr = Join-Path $Root 'install.err'
     $installProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $installScript + '"'),
-        '-Version', '0.3.0', '-InstallDir', ('"' + $InstallDir + '"'), '-BaseUrl', ('"http://' + $mockAddr + '"')
+        '-Version', '0.4.0', '-InstallDir', ('"' + $InstallDir + '"'), '-BaseUrl', ('"http://' + $mockAddr + '"')
     ) -Wait -PassThru -RedirectStandardOutput $installOut -RedirectStandardError $installErr
     $installText = ''
     if (Test-Path -LiteralPath $installOut) { $installText += [string](Get-Content -LiteralPath $installOut -Raw -ErrorAction SilentlyContinue) }
@@ -323,7 +323,7 @@ func main() {
     $initResp = Invoke-WebRequest -Uri "http://$listen/mcp" -Method Post -ContentType 'application/json' -Body $initBody -UseBasicParsing -ErrorAction Stop
     if ($initResp.StatusCode -ne 200) { Fail "POST /mcp initialize status $($initResp.StatusCode)" }
     try { $initJson = $initResp.Content | ConvertFrom-Json } catch { Fail "initialize response not JSON: $($initResp.Content)" }
-    if ($initJson.result.protocolVersion -ne '2026-07-28' -or $initJson.result.serverInfo.name -ne 'rail-mcp-gateway' -or $initJson.result.serverInfo.version -ne '0.3.0' -or $null -eq $initJson.result.capabilities.tools) {
+    if ($initJson.result.protocolVersion -ne '2026-07-28' -or $initJson.result.serverInfo.name -ne 'rail-mcp-gateway' -or $initJson.result.serverInfo.version -ne '0.4.0' -or $null -eq $initJson.result.capabilities.tools) {
         Fail "unexpected initialize result: $($initResp.Content)"
     }
     $listBody = '{"jsonrpc":"2.0","id":"smoke-list","method":"tools/list"}'

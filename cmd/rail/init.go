@@ -69,6 +69,18 @@ require_escrow = false
 label = "wrap-zero-config"
 `
 
+const codingStarterTOML = initStarterTOML + `
+[autonomous]
+preset = "coding"
+baseline = true
+loop_threshold = 15
+loop_window_seconds = 10
+
+[receipts]
+max_local_mb = 250
+retain_days = 14
+`
+
 type initOutput struct {
 	Initialized            bool     `json:"initialized"`
 	Dir                    string   `json:"dir"`
@@ -95,6 +107,7 @@ func runInit(args []string) int {
 	workspace := fs.String("workspace", "", "workspace directory (alias for --dir)")
 	force := fs.Bool("force", false, "overwrite starter files (keys are preserved)")
 	approvalKey := fs.String("approval-key", "", "operator approval private key path (default: RAIL_APPROVAL_KEY or ~/.rail-operator/approval.key)")
+	preset := fs.String("preset", "", "policy preset (coding)")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	if ok, code := parse(fs, args); !ok {
 		return code
@@ -119,7 +132,16 @@ func runInit(args []string) int {
 	if base == "" {
 		base = "."
 	}
-	out, code := initWorkspace(base, *force, *approvalKey, initStarterTOML, *jsonOut)
+	starter := initStarterTOML
+	switch strings.ToLower(strings.TrimSpace(*preset)) {
+	case "":
+	case "coding":
+		starter = codingStarterTOML
+	default:
+		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": --preset must be coding")
+		return exitUsage
+	}
+	out, code := initWorkspace(base, *force, *approvalKey, starter, *jsonOut)
 	if code != exitOK {
 		return code
 	}

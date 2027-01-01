@@ -125,8 +125,32 @@ func loadWorkspaceConfig(path string) (*workspaceConfig, *core.Error) {
 	return &cfg, nil
 }
 
-// saveWorkspaceConfig atomically writes the workspace configuration with
-// deterministic JSON formatting (shared by init, env import, and learn).
+// loadPolicyMeta reads non-policy metadata ([approvals], [autonomous],
+// [receipts]) from the workspace policy source.
+func loadPolicyMeta(baseDir string, cfg *workspaceConfig) policyfile.Result {
+	candidates := []string{}
+	if cfg != nil && strings.TrimSpace(cfg.Policy) != "" {
+		candidates = append(candidates, resolvePath(baseDir, cfg.Policy))
+	}
+	candidates = append(candidates, filepath.Join(baseDir, "rail.toml"))
+	for _, p := range candidates {
+		raw, err := os.ReadFile(p)
+		if err != nil || len(raw) > policyfile.MaxSourceBytes {
+			continue
+		}
+		res := policyfile.CompileAuto(filepath.Base(p), raw)
+		if len(res.Diagnostics) == 0 {
+			return res
+		}
+	}
+	return policyfile.Result{}
+}
+
+func loadApprovalsConfig(baseDir string, cfg *workspaceConfig) policyfile.ApprovalsConfig {
+	return loadPolicyMeta(baseDir, cfg).Approvals
+}
+
+// saveWorkspaceConfig atomically writes the workspace configuration with// deterministic JSON formatting (shared by init, env import, and learn).
 func saveWorkspaceConfig(path string, cfg *workspaceConfig) *core.Error {
 	if cfg == nil {
 		return errOf(core.ErrInvalidArgument, "workspace config nil")

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"rail/core"
 	"rail/core/policyfile"
@@ -26,6 +27,7 @@ func runWrap(args []string) int {
 	fs := flag.NewFlagSet("wrap", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	workspace := fs.String("workspace", ".", "workspace directory")
+	preset := fs.String("preset", "", "workspace policy preset (coding)")
 	requireI1 := fs.Bool("require-i1", false, "require kernel or external I1 isolation (fail closed)")
 	amount := fs.Int64("amount", 0, "launch authorization amount in minor units")
 	allowLocalWebhook := fs.Bool("allow-local-webhook", false, "allow loopback approval webhooks (local testing)")
@@ -58,7 +60,7 @@ func runWrap(args []string) int {
 		fmt.Fprintln(os.Stderr, "IO_ERROR: cannot resolve workspace")
 		return exitUsage
 	}
-	autoInit, code, werr := ensureWrapWorkspace(absWS)
+	autoInit, code, werr := ensureWrapWorkspace(absWS, strings.ToLower(strings.TrimSpace(*preset)))
 	if werr != nil {
 		fmt.Fprintln(os.Stderr, werr.Code+": "+sanitizeTerminal(werr.Detail))
 		return code
@@ -107,7 +109,14 @@ func runWrap(args []string) int {
 
 // ensureWrapWorkspace initializes a missing workspace and compiles a missing
 // policy binary. It returns the exit code to use on failure.
-func ensureWrapWorkspace(absWS string) (bool, int, *core.Error) {
+func ensureWrapWorkspace(absWS, preset string) (bool, int, *core.Error) {
+	if preset != "" && preset != "coding" {
+		return false, exitUsage, errOf(core.ErrInvalidArgument, "--preset must be coding")
+	}
+	starter := wrapStarterTOML
+	if preset == "coding" {
+		starter = codingStarterTOML
+	}
 	auto := false
 	needInit := false
 	anyExists := false
@@ -119,7 +128,7 @@ func ensureWrapWorkspace(absWS string) (bool, int, *core.Error) {
 		}
 	}
 	if needInit {
-		if _, code := initWorkspace(absWS, anyExists, "", wrapStarterTOML, false); code != exitOK {
+		if _, code := initWorkspace(absWS, anyExists, "", starter, false); code != exitOK {
 			if code == exitVerify {
 				return auto, exitVerify, errOf(core.ErrInvalidArgument, "workspace initialization refused")
 			}
@@ -187,7 +196,17 @@ func startWrapProxy(absWS string, allowLocalWebhook, notify bool) (string, func(
 		return "", nil, errOf("IO_ERROR", "proxy listen failed")
 	}
 	listenAddr := ln.Addr().String()
-	handler := &serveHandler{mcp: rt.mcp, proxy: rt.proxy, discovery: buildAgentPluginDiscovery(rt, listenAddr), rt: rt}
+	meta := loadPolicyMeta(absWS, cfg)
+	var loop *core.LoopDetector
+	if meta.Autonomous.Preset != "" || meta.Autonomous.Baseline {
+		threshold := meta.Autonomous.LoopThreshold
+		windowSec := meta.Autonomous.LoopWindowSeconds
+		if windowSec <= 0 {
+			windowSec = 10
+		}
+		loop = core.NewLoopDetector(threshold, time.Duration(windowSec)*time.Second)
+	}
+	handler := &serveHandler{mcp: rt.mcp, proxy: rt.proxy, discovery: buildAgentPluginDiscovery(rt, listenAddr), rt: rt, loop: loop}
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: serveReadHeaderLimit,

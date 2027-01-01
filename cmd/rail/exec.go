@@ -154,7 +154,13 @@ func runExecWithOptions(args []string, opts execRunOptions) int {
 		return exitUsage
 	}
 	baseDir := filepath.Dir(configPath)
-	approvals := loadApprovalsConfig(baseDir, cfg)
+	policyMeta := loadPolicyMeta(baseDir, cfg)
+	approvals := policyMeta.Approvals
+	if policyMeta.Autonomous.Preset != "" || policyMeta.Autonomous.Baseline {
+		for _, h := range cfg.Hosts {
+			_, _ = core.RecordBaselineCall(filepath.Join(baseDir, ".rail", "baseline.json"), h, "GET")
+		}
+	}
 	wlHex := strings.ToLower(strings.TrimSpace(*workloadHex))
 	if wlHex == "" {
 		wlHex = strings.ToLower(strings.TrimSpace(cfg.WorkloadID))
@@ -369,6 +375,7 @@ func runExecWithOptions(args []string, opts execRunOptions) int {
 				return exitVerify
 			}
 			artifacts = &art
+			autoCompact(baseDir, cfg)
 			if !*jsonOut {
 				fmt.Fprintf(os.Stderr, "rail: launch receipt written: %s\n", sanitizeTerminal(art.ReceiptFile))
 				fmt.Fprintf(os.Stderr, "rail: verify: %s\n", sanitizeTerminal(art.VerifyCommand))

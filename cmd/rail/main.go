@@ -80,6 +80,20 @@ func run(args []string) int {
 		return runLearn(args[1:])
 	case "mcp":
 		return runMCP(args[1:])
+	case "status":
+		return runStatus(args[1:])
+	case "top":
+		return runTop(args[1:])
+	case "replay":
+		return runReplay(args[1:])
+	case "export":
+		return runExport(args[1:])
+	case "trust":
+		return runTrust(args[1:])
+	case "allow":
+		return runAllow(args[1:])
+	case "compact":
+		return runCompact(args[1:])
 	case "__sandbox-init", "--__sandbox-init":
 		return runSandboxInit(args[1:])
 	case "__native-isolate-init", "--__native-isolate-init":
@@ -106,17 +120,16 @@ func runVersion(args []string) int {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `rail — deterministic clearing fabric CLI (v0.3.0)
+	fmt.Fprintln(os.Stderr, `rail — deterministic clearing fabric CLI (v0.4.0)
   rail version
-  rail init [--dir D | --workspace D] [--force] [--json]
+  rail init [--dir D | --workspace D] [--force] [--preset coding] [--json]
   rail policy compile --file F [--out F] [--json]
   rail policy check --file F [--json]
   rail policy explain --file F [--resource ID] [--op OP] [--amount N] [--json|--pretty]
   rail policy test --file F --cases F [--json]
   rail policy diff --old F --new F --cases F [--json]
   rail doctor [--workspace D] [--json]
-  rail recover --workspace D [--dry-run] [--repair-tail] [--json]
-  rail audit query [--since DURATION] [--decision ALLOW|DENY|ESCROW] [--reason CODE] [--workspace D] [--json]
+  rail recover --workspace D [--dry-run] [--repair-tail] [--json]  rail audit query [--since DURATION] [--decision ALLOW|DENY|ESCROW] [--reason CODE] [--workspace D] [--json]
   rail exec [--workspace D] [--config F] [--workload-id HEX32] [--amount N] [--resource N]
             [--idempotency-key HEX32] [--policy F] [--no-policy]
             [--require-i1] [--external-isolation] [--namespace] [--sandbox]
@@ -145,11 +158,19 @@ func usage() {
   rail proof export --url URL --sequence N --out F [--json]
   rail selftest [--substrate unix|vsock|namespace|ebpf] [--require-i1] [--external-isolation]
                 [--force-memory-lock-failure] [--multi-node] [--json]
-  rail wrap [--workspace D] [--require-i1] [--amount N] [--allow-local-webhook] [--notify] [--json] -- CMD [ARGS...]
+  rail wrap [--workspace D] [--preset coding] [--require-i1] [--amount N] [--allow-local-webhook] [--notify] [--json] -- CMD [ARGS...]
   rail env import FILE [--workspace D] [--allow-host HOST] [--delete] [--json]
   rail learn [--workspace D] [--out PATH] [--force] [--json] -- CMD [ARGS...]
   rail mcp install [--client claude|cursor|windsurf|cline|all] [--config PATH] [--workspace D]
-                   [--dry-run] [--restore] [--json]`)
+                   [--dry-run] [--restore] [--json]
+  rail allow HOST [--method M] [--workspace D] [--json]
+  rail status [--workspace D] [--json]
+  rail top [--workspace D] [--once] [--json]
+  rail replay [--workspace D] [--seq N | --last N] [--json]
+  rail compact [--workspace D] [--json]
+  rail export --html OUT.html [--workspace D] [--json]
+  rail trust install [--workspace D] [--dry-run] [--json]
+  rail doctor [--workspace D] [--fix] [--json]`)
 }
 
 func emitJSON(v any) {
