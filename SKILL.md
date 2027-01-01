@@ -30,7 +30,9 @@ rail audit query [--since DURATION] [--decision ALLOW|DENY|ESCROW] [--reason COD
 rail exec [--workspace D] [--config F] [--workload-id HEX32] [--amount N] [--resource N]
           [--idempotency-key HEX32] [--policy F] [--no-policy]
           [--require-i1] [--external-isolation] [--namespace] [--sandbox] [--json] -- CMD [ARGS...]
-rail approve [--workspace D] [--escrow-id HEX32] [--approval-key F] [--no-exec] [--json]
+rail approve [--workspace D] [--escrow-id HEX32] [--approval-key F] [--no-exec]
+             [--qr] [--web-ui OUT.html] [--response TOKEN | --response-file F]
+             [--allow-local-webhook] [--notify] [--json]
 rail approve <HEX32> [--workspace D] [--approval-key F] [--no-exec] [--json]
 rail escrow list|poll <id>|approve <id>|veto <id> --reason TEXT [--workspace D] [--json]
 rail circuit status|reset --lease <id> [--workspace D] [--json]
@@ -80,6 +82,26 @@ rail mcp install [--client claude|cursor|windsurf|cline|all] [--config PATH] [--
   PATH`) rewrites `mcpServers.<name>` to `rail wrap --workspace <abs> -- <cmd>`,
   skips already-wrapped entries, writes `<config>.bak` once, supports
   `--dry-run`, and `--restore` restores the original JSON byte-for-byte.
+
+## Zero-backend escrow approvals (`SPEC-044`)
+
+- **QR challenge:** `rail approve --workspace D --qr` prints
+  `rail://approve?v=1&ws=...&escrow=...&hash=...&exp=...&chal=...` and a
+  terminal QR without releasing. `[approvals] qr = true` also shows it on
+  `exec`/`wrap` escrow holds.
+- **Offline token:** `rail approve --web-ui approve.html` writes a
+  self-contained WebCrypto Ed25519 / ECDSA P-256 / WebAuthn
+  `navigator.credentials.get` page producing
+  `rail-approve-v1.<b64url_payload>.<b64url_sig>`. Verify and release with
+  `rail approve --response <token>` or `--response-file F`; tamper, expiry,
+  and replay exit `2`.
+- **Signed webhooks:** `[approvals.webhook] url = "https://..."` and
+  `format = "generic"|"slack"|"discord"|"ntfy"` in `rail.toml` sends
+  `X-Rail-Signature-Ed25519` TLS 1.3 POSTs on `ESCROW_REQUIRED` from `exec`,
+  `wrap`, and `serve`; loopback/private requires `--allow-local-webhook`.
+- **Desktop notify:** `--notify` or `[approvals] desktop_notify = true`
+  dispatches `osascript` / `notify-send` / PowerShell balloon; headless/CI is
+  a silent no-op.
 
 ## Install (verified, cross-OS)
 

@@ -448,10 +448,5 @@ func updateLearnedWorkspaceConfig(absWS string, observed []learnObs) {
 	if len(methods) > 0 {
 		cfg.AllowedMethods = methods
 	}
-	cfgBytes, jerr := json.MarshalIndent(cfg, "", "  ")
-	if jerr != nil {
-		return
-	}
-	cfgBytes = append(cfgBytes, '\n')
-	_ = writeFileAtomic(cfgPath, cfgBytes, 0o644)
+	_ = saveWorkspaceConfig(cfgPath, cfg)
 }

@@ -853,6 +853,30 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 		}
 		rt.seq.Store(maxSeq)
 	}
+	approvals := loadApprovalsConfig(baseDir, cfg)
+	OnEscrowRequired := func(t core.EscrowTicket) {
+		rt.webhook.Enqueue(WebhookEventEscrowRequired, map[string]any{
+			"escrow_id": t.EscrowID, "request_digest": t.RequestDigest,
+			"release_at_unix_ms": t.ReleaseAtUnixMs, "status": t.Status,
+		})
+		if strings.TrimSpace(approvals.WebhookURL) != "" || approvals.DesktopNotify || cfg.DesktopNotify {
+			var hash [32]byte
+			if raw, derr := hex.DecodeString(strings.TrimSpace(t.RequestDigest)); derr == nil && len(raw) == 32 {
+				copy(hash[:], raw)
+			}
+			if ch, cerr := newApprovalChallenge(cfg.WorkspaceID, t.EscrowID, hash, time.Now()); cerr == nil {
+				ev := approvalWebhookEvent{
+					Event: WebhookEventEscrowRequired, WorkspaceID: cfg.WorkspaceID, EscrowID: t.EscrowID,
+					RequestHash: ch.RequestHash, ResourceID: t.ResourceID, AmountMinor: t.AmountMinor,
+					ExpiresAt: ch.ExpiresAt, ApproveURI: ch.URI(), Timestamp: time.Now().Unix(),
+				}
+				asyncApprovalWebhook(baseDir, cfg, approvals, ev, cfg.AllowLocalWebhook)
+				if approvals.DesktopNotify || cfg.DesktopNotify {
+					dispatchDesktopNotify(notifyGOOS, "Rail escrow approval required", approvalWebhookMessage(&ev))
+				}
+			}
+		}
+	}
 	agentCfg := core.AgentEgressConfig{
 		Pipeline: pipeline, Custodian: cust, AttestationSource: rt.attest,
 		WorkloadID: workload, FencingToken: 1, PolicyEpoch: 1, AuthorityEpoch: 1,
@@ -872,12 +896,7 @@ func newServeRuntime(baseDir string, cfg *workspaceConfig, sender core.EgressSen
 		OnDecision: func(decision uint8, reason core.ReasonCode, latency time.Duration) {
 			rt.observeDecision(decision, reason, latency)
 		},
-		OnEscrowRequired: func(t core.EscrowTicket) {
-			rt.webhook.Enqueue(WebhookEventEscrowRequired, map[string]any{
-				"escrow_id": t.EscrowID, "request_digest": t.RequestDigest,
-				"release_at_unix_ms": t.ReleaseAtUnixMs, "status": t.Status,
-			})
-		},
+		OnEscrowRequired: OnEscrowRequired,
 		OnDeny: func(resourceID uint64, code string) {
 			if code == core.ErrEscrowPending || code == core.ErrVelocityTripped {
 				return
@@ -1258,6 +1277,8 @@ func serve(ctx context.Context, args []string) int {
 	webhookURL := fs.String("webhook-url", "", "signed outbound webhook URL (SPEC-026)")
 	webhookSecretFile := fs.String("webhook-secret-file", "", "file containing webhook HMAC secret (hex or text)")
 	webhookSigningKeyFile := fs.String("webhook-signing-key-file", "", "file containing Ed25519 webhook signing seed (hex)")
+	allowLocalWebhook := fs.Bool("allow-local-webhook", false, "allow loopback approval webhooks (local testing)")
+	notifyFlag := fs.Bool("notify", false, "send native desktop notification on escrow hold")
 	metricsAddrFlag := fs.String("metrics-addr", "", "optional separate listen address for OpenMetrics /metrics (SPEC-027)")
 	jsonOut := fs.Bool("json", false, "emit JSON startup diagnostics")
 	if ok, code := parse(fs, args); !ok {
@@ -1293,6 +1314,12 @@ func serve(ctx context.Context, args []string) int {
 	baseDir := filepath.Dir(configPath)
 	if *allowPrivate {
 		cfg.AllowPrivateHosts = true
+	}
+	if *allowLocalWebhook {
+		cfg.AllowLocalWebhook = true
+	}
+	if *notifyFlag {
+		cfg.DesktopNotify = true
 	}
 	if strings.TrimSpace(*webhookURL) != "" {
 		cfg.WebhookURL = *webhookURL

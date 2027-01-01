@@ -217,6 +217,23 @@ and runs the existing isolated `rail exec` path with a verifiable COSE_Sign1
 receipt. `rail mcp install` is idempotent, writes `<config>.bak` once, and
 `--restore` reproduces the original bytes.
 
+### Zero-backend escrow approvals (`v0.4.0` Phase 2, `SPEC-044`)
+
+```bash
+rail approve --workspace demo --qr                  # canonical rail://approve URI + terminal QR
+rail approve --workspace demo --web-ui approve.html # self-contained offline WebAuthn/P-256/Ed25519 UI
+rail approve --workspace demo --response "<token>"  # verify rail-approve-v1 token and release atomically
+```
+
+Escrow holds can also notify operators directly: `[approvals] qr = true` /
+`desktop_notify = true` and `[approvals.webhook] url = "https://..."` with
+`format = "generic"|"slack"|"discord"|"ntfy"` in `rail.toml` send a signed
+`X-Rail-Signature-Ed25519` webhook (TLS 1.3 + public-IP SSRF filter;
+`--allow-local-webhook` for local tests) and native desktop notifications
+(`--notify`). Offline tokens bind workspace id, escrow id, request hash, and
+expiry, reject tamper/expiry/replay with exit `2`, and release through the
+existing custodian escrow state machine with a COSE_Sign1 receipt.
+
 ## Benchmarks (measured)
 
 Environment: Windows 11 x86-64, 12 logical CPUs (12th Gen Intel Core i5-12450H),

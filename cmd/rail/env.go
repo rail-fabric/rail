@@ -4,7 +4,6 @@
 package main
 
 import (
-	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -226,14 +225,13 @@ func runEnvImport(args []string) int {
 		}
 	}
 	sort.Slice(cfg.EnvSecrets, func(i, j int) bool { return cfg.EnvSecrets[i].Name < cfg.EnvSecrets[j].Name })
-	cfgBytes, jerr := json.MarshalIndent(cfg, "", "  ")
-	if jerr != nil {
-		fmt.Fprintln(os.Stderr, "IO_ERROR: workspace config encode failed")
-		return exitUsage
+	if len(keys) > 0 {
+		// Bind imported secrets to exec/wrap without extra flags: the first
+		// imported key becomes the workspace workload secret file.
+		cfg.SecretFile = ".rail/secrets/" + keys[0]
 	}
-	cfgBytes = append(cfgBytes, '\n')
-	if werr := writeFileAtomic(cfgPath, cfgBytes, 0o644); werr != nil {
-		fmt.Fprintln(os.Stderr, "IO_ERROR: cannot write workspace config")
+	if cerr := saveWorkspaceConfig(cfgPath, cfg); cerr != nil {
+		fmt.Fprintln(os.Stderr, cerr.Code+": "+sanitizeTerminal(cerr.Detail))
 		return exitUsage
 	}
 	deleted := false

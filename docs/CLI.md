@@ -57,7 +57,9 @@ rail exec               [--workspace D] [--config F] [--workload-id HEX32] [--am
                         -- <command...>
 rail policy test        --file F --cases F [--json]
 rail policy diff        --old F --new F --cases F [--json]
-rail approve            [--workspace D] [--escrow-id HEX32] [--approval-key F] [--no-exec] [--json]
+rail approve            [--workspace D] [--escrow-id HEX32] [--approval-key F] [--no-exec]
+                        [--qr] [--web-ui OUT.html] [--response TOKEN | --response-file F]
+                        [--allow-local-webhook] [--notify] [--json]
 rail approve <HEX32>    [--workspace D] [--approval-key F] [--no-exec] [--json]
 rail escrow list|poll <id>|approve <id>|veto <id> --reason TEXT [--workspace D] [--json]
 rail circuit status|reset --lease <id> [--workspace D] [--json]
@@ -156,6 +158,40 @@ and multi-rule policies; `policy check` and `policy explain` accept both
   `rail wrap`. Creates `<config>.bak` once before the first rewrite; `--dry-run`
   plans without touching disk; `--restore` copies `.bak` back byte-for-byte.
   Malformed JSON exits `1`.
+
+### Zero-backend escrow approvals (`SPEC-044`)
+
+- **Challenge URI/QR:** `rail approve [--workspace D] [--escrow-id ID] --qr`
+  prints `rail://approve?v=1&ws=<32hex>&escrow=<32hex>&hash=<64hex>&exp=<unix>&chal=<32hex>`
+  and a Unicode half-block terminal QR without releasing the escrow. `--json`
+  adds `uri`, `workspace_id`, `escrow_id`, `request_hash`, `expires_at`,
+  `challenge`, `qr`, and inline `svg`. `[approvals] qr = true` also prints the
+  QR/URI on `rail exec` / `rail wrap` escrow holds. The pure-Go stdlib QR
+  encoder supports Byte mode, ECC L/M, versions 1–10.
+- **Offline approver:** `rail approve --web-ui <out.html>` writes a fully
+  self-contained HTML file (no external scripts/URLs) that signs the canonical
+  `RAIL-APPROVE-V1` bytes using WebCrypto Ed25519, WebCrypto ECDSA P-256, or
+  `navigator.credentials.get` WebAuthn, producing
+  `rail-approve-v1.<base64url_payload>.<base64url_sig>`. `rail approve
+  --response <token>` or `--response-file <path>` verifies workspace, escrow,
+  request hash, expiry, and signature against the pinned Ed25519 operator key
+  or registered `webauthn_p256_pubkey` / `approval_p256_pubkey`, then releases
+  the escrow atomically. Tampered hash, expired challenge, and replay exit `2`.
+- **Signed webhooks:** `[approvals.webhook]` in `rail.toml` accepts `url`,
+  `format = "generic"|"slack"|"discord"|"ntfy"`, and optional
+  `signing_key_file`. On `ESCROW_REQUIRED` from `exec`, `wrap`, or `serve`,
+  Rail sends a TLS 1.3 HTTPS POST with `X-Rail-Signature-Ed25519` (hex Ed25519
+  over exact body bytes), `X-Rail-Timestamp`, and `X-Rail-Event`, using a
+  public-IP SSRF dial filter. Loopback/private destinations are refused unless
+  `--allow-local-webhook` (or `allow_local_webhook: true`) is set; `http` is
+  only accepted for loopback under that opt-in. Metadata does not change the
+  compiled policy hash.
+- **Desktop notifications:** `--notify` on `exec`/`wrap`/`serve` or
+  `[approvals] desktop_notify = true` dispatches a non-blocking native
+  notification on `ESCROW_REQUIRED`: `osascript` (macOS), `notify-send`
+  (Linux when available and a display is present), or PowerShell
+  `NotifyIcon` balloon (Windows). `CI` and headless environments are silent
+  no-ops.
 
 ### Policy unit tests and diffs
 

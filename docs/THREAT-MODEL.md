@@ -129,6 +129,39 @@ substrate silently weakens I1–I4.
   default-deny NetworkPolicy. The Envoy ext_authz template sets
   `failure_mode_allow: false` and a bounded request body.
 
+## 2C. Zero-backend escrow approvals (`SPEC-044`)
+
+- **Offline approval tokens.** `rail approve --response` accepts compact
+  `rail-approve-v1` tokens bound to workspace id, escrow id, envelope request
+  hash, issuance time, and expiry. Ed25519 tokens verify against the pinned
+  `operator_approval_pubkey`; P-256 and WebAuthn assertion tokens verify
+  against the registered P-256 key. Verification happens before the custodian
+  releases the escrow, and the custodian re-verifies freshness and signature
+  under lock (`ApproveWithOperator`, `ApproveWithOperatorP256`,
+  `ApproveWithOperatorWebAuthn`). Tampered, expired, future-dated, or replayed
+  tokens fail closed with exit `2`; pending escrow files are removed only
+  after the release receipt is written.
+- **Challenge URI/QR.** `rail://approve` URIs contain no secrets and grant
+  nothing without a valid signature; the terminal QR is a transport encoding
+  only. The offline HTML approver makes no network requests and contains only
+  public verification material.
+- **Outbound approval webhooks.** `[approvals.webhook]` posts are signed with
+  `X-Rail-Signature-Ed25519` over the exact body bytes using the workspace
+  Ed25519 key (or configured signing key). The sender requires TLS 1.3, no
+  redirects, a bounded 3 s timeout, and a public-IP SSRF dial filter that
+  rejects loopback, private, link-local, multicast, unspecified, and cloud
+  metadata addresses. Loopback/private delivery requires explicit
+  `--allow-local-webhook` (local testing only). Webhook failure never changes
+  the escrow decision or exit code.
+- **Desktop notifications.** Native notification commands receive only a
+  human-readable escrow summary and approval URI (no secrets); dispatch is
+  best-effort and silent when `CI` is set or no display/command is available.
+- **Residual risk.** A compromised operator device or browser profile can sign
+  a valid approval token within its expiry window; expiry is bounded to 600 s
+  by default and replay is blocked after release. Webhook receivers must
+  verify `X-Rail-Signature-Ed25519` against the published workspace attest
+  public key and enforce their own timestamp freshness window.
+
 ## 3. Attackers considered
 
 | Attacker | Capability | Mitigation / status |

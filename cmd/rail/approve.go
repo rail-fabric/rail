@@ -36,6 +36,15 @@ type pendingEscrowMeta struct {
 	Signature        string   `json:"signature,omitempty"`
 }
 
+type pendingEscrowContext struct {
+	id         string
+	idem       [16]byte
+	envBytes   []byte
+	view       core.EnvelopeView
+	meta       pendingEscrowMeta
+	pendingDir string
+}
+
 func pendingWorkingDirDigest(dir string) string {
 	sum := sha256.Sum256([]byte("RAIL-PENDING-CWD-V1" + dir))
 	return hex.EncodeToString(sum[:])
@@ -130,6 +139,83 @@ func verifyPendingEscrow(baseDir string, cfg *workspaceConfig, m *pendingEscrowM
 	return nil
 }
 
+// resolvePendingEscrow resolves and validates the pending escrow context for
+// approve, --qr, --web-ui, and --response paths (shared helper).
+func resolvePendingEscrow(baseDir string, cfg *workspaceConfig, idFlag string) (*pendingEscrowContext, int) {
+	pendingDir := resolvePath(baseDir, cfg.PendingDir)
+	if pendingDir == "" {
+		pendingDir = filepath.Join(baseDir, ".rail", "pending")
+	}
+	id := strings.ToLower(strings.TrimSpace(idFlag))
+	if id == "" {
+		entries, rerr := os.ReadDir(pendingDir)
+		if rerr != nil {
+			fmt.Fprintln(os.Stderr, "FILE_NOT_FOUND: no pending escrow")
+			return nil, exitVerify
+		}
+		names := []string{}
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".env") {
+				names = append(names, strings.TrimSuffix(e.Name(), ".env"))
+			}
+		}
+		if len(names) == 0 {
+			fmt.Fprintln(os.Stderr, "FILE_NOT_FOUND: no pending escrow")
+			return nil, exitVerify
+		}
+		if len(names) > 1 {
+			fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": multiple pending escrows; specify --escrow-id")
+			return nil, exitVerify
+		}
+		id = names[0]
+	}
+	idBytes, derr := hex.DecodeString(id)
+	if derr != nil || len(idBytes) != 16 {
+		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": escrow id must be 32 hex chars")
+		return nil, exitUsage
+	}
+	var idem [16]byte
+	copy(idem[:], idBytes)
+	envHex, rerr := readLimited(filepath.Join(pendingDir, id+".env"), 20000)
+	if rerr != nil {
+		fmt.Fprintln(os.Stderr, "FILE_NOT_FOUND: pending escrow envelope missing")
+		return nil, exitVerify
+	}
+	envBytes, herr := hex.DecodeString(strings.TrimSpace(string(envHex)))
+	if herr != nil {
+		fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending envelope is not hex")
+		return nil, exitVerify
+	}
+	view, pcode := core.ParseEnvelope(envBytes)
+	if pcode != core.ReasonOK {
+		fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending envelope malformed")
+		return nil, exitVerify
+	}
+	if hex.EncodeToString(view.IdempotencyKey[:]) != id {
+		fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending envelope id mismatch")
+		return nil, exitVerify
+	}
+	var pmeta pendingEscrowMeta
+	metaRaw, merr := readLimited(filepath.Join(pendingDir, id+".json"), 1<<20)
+	if merr != nil {
+		fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending metadata missing")
+		return nil, exitVerify
+	}
+	if jerr := json.Unmarshal(metaRaw, &pmeta); jerr != nil {
+		fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending metadata malformed")
+		return nil, exitVerify
+	}
+	if pmeta.EscrowID != id {
+		fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending metadata escrow id mismatch")
+		return nil, exitVerify
+	}
+	if verr := verifyPendingEscrow(baseDir, cfg, &pmeta); verr != nil {
+		fmt.Fprintln(os.Stderr, verr.Code+": "+sanitizeTerminal(verr.Detail))
+		return nil, exitVerify
+	}
+	return &pendingEscrowContext{id: id, idem: idem, envBytes: envBytes, view: view, meta: pmeta, pendingDir: pendingDir}, exitOK
+}
+
 func runApprove(args []string) int {
 	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -137,7 +223,15 @@ func runApprove(args []string) int {
 	escrowID := fs.String("escrow-id", "", "pending escrow id (32 hex)")
 	approvalKey := fs.String("approval-key", "", "operator approval private key path (default: RAIL_APPROVAL_KEY or ~/.rail-operator/approval.key)")
 	noExec := fs.Bool("no-exec", false, "write the approval receipt without executing the held workload")
+	qrFlag := fs.Bool("qr", false, "print canonical approval challenge URI and terminal QR without releasing")
+	webUI := fs.String("web-ui", "", "write self-contained offline approval HTML to path without releasing")
+	response := fs.String("response", "", "signed rail-approve-v1 approval token")
+	responseFile := fs.String("response-file", "", "file containing a signed rail-approve-v1 approval token")
+	allowLocalWebhook := fs.Bool("allow-local-webhook", false, "allow loopback approval webhooks (local testing)")
+	notifyFlag := fs.Bool("notify", false, "send native desktop notification on escrow hold")
 	jsonOut := fs.Bool("json", false, "emit JSON")
+	_ = allowLocalWebhook
+	_ = notifyFlag
 	parseArgs := args
 	leadingID := ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -158,6 +252,16 @@ func runApprove(args []string) int {
 		*escrowID = pos[0]
 	} else if len(pos) > 0 {
 		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": unexpected positional arguments")
+		return exitUsage
+	}
+	modes := 0
+	for _, set := range []bool{*qrFlag, strings.TrimSpace(*webUI) != "", strings.TrimSpace(*response) != "", strings.TrimSpace(*responseFile) != ""} {
+		if set {
+			modes++
+		}
+	}
+	if modes > 1 {
+		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": --qr, --web-ui, --response, and --response-file are mutually exclusive")
 		return exitUsage
 	}
 	baseDir := *workspace
@@ -190,40 +294,80 @@ func runApprove(args []string) int {
 		}
 		return exitVerify
 	}
-	pendingDir := resolvePath(baseDir, cfg.PendingDir)
-	if pendingDir == "" {
-		pendingDir = filepath.Join(baseDir, ".rail", "pending")
+	ctx, pcode := resolvePendingEscrow(baseDir, cfg, *escrowID)
+	if pcode != exitOK {
+		return pcode
 	}
-	id := strings.ToLower(strings.TrimSpace(*escrowID))
-	if id == "" {
-		entries, rerr := os.ReadDir(pendingDir)
+	id := ctx.id
+	idem := ctx.idem
+	view := ctx.view
+	envBytes := ctx.envBytes
+	pmeta := ctx.meta
+	pendingDir := ctx.pendingDir
+	requestHash := view.RequestDigest
+
+	if *qrFlag {
+		ch, cerr := newApprovalChallenge(cfg.WorkspaceID, id, requestHash, time.Now())
+		if cerr != nil {
+			fmt.Fprintln(os.Stderr, cerr.Code+": "+sanitizeTerminal(cerr.Detail))
+			return exitVerify
+		}
+		terminal, svg, qerr := approvalChallengeQR(ch.URI())
+		if qerr != nil {
+			fmt.Fprintln(os.Stderr, qerr.Code+": "+sanitizeTerminal(qerr.Detail))
+			return exitVerify
+		}
+		if *jsonOut {
+			emitJSON(map[string]any{
+				"uri": ch.URI(), "workspace_id": ch.WorkspaceID, "escrow_id": ch.EscrowID,
+				"request_hash": ch.RequestHash, "expires_at": ch.ExpiresAt, "challenge": ch.Challenge,
+				"qr": terminal, "svg": svg,
+			})
+			return exitOK
+		}
+		fmt.Print(terminal)
+		fmt.Print(formatChallengeBlock(ch))
+		return exitOK
+	}
+	if strings.TrimSpace(*webUI) != "" {
+		ch, cerr := newApprovalChallenge(cfg.WorkspaceID, id, requestHash, time.Now())
+		if cerr != nil {
+			fmt.Fprintln(os.Stderr, cerr.Code+": "+sanitizeTerminal(cerr.Detail))
+			return exitVerify
+		}
+		if werr := writeApprovalWebUI(*webUI, cfg, ch, requestHash, time.Now()); werr != nil {
+			fmt.Fprintln(os.Stderr, werr.Code+": "+sanitizeTerminal(werr.Detail))
+			return exitUsage
+		}
+		if *jsonOut {
+			emitJSON(map[string]any{
+				"web_ui": filepath.ToSlash(*webUI), "uri": ch.URI(), "expires_at": ch.ExpiresAt,
+				"escrow_id": ch.EscrowID, "request_hash": ch.RequestHash,
+			})
+			return exitOK
+		}
+		fmt.Printf("wrote offline approval UI: %s\napprove_uri: %s\nexpires_at: %d\n", sanitizeTerminal(*webUI), ch.URI(), ch.ExpiresAt)
+		return exitOK
+	}
+	var verified *verifiedApproval
+	token := strings.TrimSpace(*response)
+	if strings.TrimSpace(*responseFile) != "" {
+		raw, rerr := readLimited(*responseFile, 8192)
 		if rerr != nil {
-			fmt.Fprintln(os.Stderr, "FILE_NOT_FOUND: no pending escrow")
-			return exitVerify
+			fmt.Fprintln(os.Stderr, "IO_ERROR: cannot read response file")
+			return exitUsage
 		}
-		names := []string{}
-		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(e.Name(), ".env") {
-				names = append(names, strings.TrimSuffix(e.Name(), ".env"))
-			}
-		}
-		if len(names) == 0 {
-			fmt.Fprintln(os.Stderr, "FILE_NOT_FOUND: no pending escrow")
-			return exitVerify
-		}
-		if len(names) > 1 {
-			fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": multiple pending escrows; specify --escrow-id")
-			return exitVerify
-		}
-		id = names[0]
+		token = strings.TrimSpace(string(raw))
 	}
-	idBytes, derr := hex.DecodeString(id)
-	if derr != nil || len(idBytes) != 16 {
-		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": escrow id must be 32 hex chars")
-		return exitUsage
+	if token != "" {
+		v, verr := verifyApprovalToken(cfg, token, cfg.WorkspaceID, id, requestHash, time.Now().Unix())
+		if verr != nil {
+			fmt.Fprintln(os.Stderr, verr.Code+": "+sanitizeTerminal(verr.Detail))
+			return exitVerify
+		}
+		verified = v
 	}
-	var idem [16]byte
-	copy(idem[:], idBytes)
+
 	la, serr := setupLaunchAuthority(baseDir, cfg, policy, policyBytes)
 	if serr != nil {
 		fmt.Fprintln(os.Stderr, serr.Code+": "+sanitizeTerminal(serr.Detail))
@@ -232,43 +376,6 @@ func runApprove(args []string) int {
 	defer la.Close()
 	if la.usedEscrows[idem] {
 		fmt.Fprintln(os.Stderr, "ESCROW_ALREADY_RELEASED: escrow has already been released in this workspace")
-		return exitVerify
-	}
-	envHex, rerr := readLimited(filepath.Join(pendingDir, id+".env"), 20000)
-	if rerr != nil {
-		fmt.Fprintln(os.Stderr, "FILE_NOT_FOUND: pending escrow envelope missing")
-		return exitVerify
-	}
-	envBytes, herr := hex.DecodeString(strings.TrimSpace(string(envHex)))
-	if herr != nil {
-		fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending envelope is not hex")
-		return exitVerify
-	}
-	view, pcode := core.ParseEnvelope(envBytes)
-	if pcode != core.ReasonOK {
-		fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending envelope malformed")
-		return exitVerify
-	}
-	if hex.EncodeToString(view.IdempotencyKey[:]) != id {
-		fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending envelope id mismatch")
-		return exitVerify
-	}
-	var pmeta pendingEscrowMeta
-	metaRaw, merr := readLimited(filepath.Join(pendingDir, id+".json"), 1<<20)
-	if merr != nil {
-		fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending metadata missing")
-		return exitVerify
-	}
-	if jerr := json.Unmarshal(metaRaw, &pmeta); jerr != nil {
-		fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending metadata malformed")
-		return exitVerify
-	}
-	if pmeta.EscrowID != id {
-		fmt.Fprintln(os.Stderr, core.ErrEscrowInvalid+": pending metadata escrow id mismatch")
-		return exitVerify
-	}
-	if verr := verifyPendingEscrow(baseDir, cfg, &pmeta); verr != nil {
-		fmt.Fprintln(os.Stderr, verr.Code+": "+sanitizeTerminal(verr.Detail))
 		return exitVerify
 	}
 	apprPriv, apprID, aerr := loadApprover(baseDir, cfg)
@@ -308,7 +415,18 @@ func runApprove(args []string) int {
 	}
 	apprRaw := core.EncodeApproval(appr)
 	var approveErr *core.Error
-	if strings.TrimSpace(cfg.OperatorApprovalPubkey) != "" {
+	if verified != nil {
+		switch verified.Alg {
+		case "ed25519":
+			approveErr = la.approveNewWithOperator(verified.OP, apprRaw[:])
+		case "p256":
+			approveErr = la.approveNewWithP256(verified.P256Pub, verified.OP, apprRaw[:])
+		case "webauthn-p256":
+			approveErr = la.approveNewWithWebAuthn(verified.P256Pub, verified.OP, verified.AuthData, verified.ClientData, verified.WebAuthnSig, apprRaw[:])
+		default:
+			approveErr = errOf(core.ErrApprovalInvalid, "approval token algorithm unsupported")
+		}
+	} else if strings.TrimSpace(cfg.OperatorApprovalPubkey) != "" {
 		opPub, perr := parseOperatorApprovalPubkey(cfg.OperatorApprovalPubkey)
 		if perr != nil {
 			fmt.Fprintln(os.Stderr, perr.Code+": "+sanitizeTerminal(perr.Detail))

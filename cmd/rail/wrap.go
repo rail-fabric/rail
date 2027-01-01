@@ -28,6 +28,8 @@ func runWrap(args []string) int {
 	workspace := fs.String("workspace", ".", "workspace directory")
 	requireI1 := fs.Bool("require-i1", false, "require kernel or external I1 isolation (fail closed)")
 	amount := fs.Int64("amount", 0, "launch authorization amount in minor units")
+	allowLocalWebhook := fs.Bool("allow-local-webhook", false, "allow loopback approval webhooks (local testing)")
+	notifyFlag := fs.Bool("notify", false, "send native desktop notification on escrow hold")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	if ok, code := parse(fs, args); !ok {
 		return code
@@ -61,7 +63,7 @@ func runWrap(args []string) int {
 		fmt.Fprintln(os.Stderr, werr.Code+": "+sanitizeTerminal(werr.Detail))
 		return code
 	}
-	proxyURL, closeProxy, perr := startWrapProxy(absWS)
+	proxyURL, closeProxy, perr := startWrapProxy(absWS, *allowLocalWebhook, *notifyFlag)
 	if perr != nil {
 		fmt.Fprintln(os.Stderr, perr.Code+": "+sanitizeTerminal(perr.Detail))
 		if perr.Code == core.ErrInvalidArgument || perr.Code == "IO_ERROR" {
@@ -81,6 +83,12 @@ func runWrap(args []string) int {
 	}
 	if amountSet {
 		execArgs = append(execArgs, "--amount", strconv.FormatInt(*amount, 10))
+	}
+	if *allowLocalWebhook {
+		execArgs = append(execArgs, "--allow-local-webhook")
+	}
+	if *notifyFlag {
+		execArgs = append(execArgs, "--notify")
 	}
 	if *jsonOut {
 		execArgs = append(execArgs, "--json")
@@ -140,10 +148,16 @@ func ensureWrapWorkspace(absWS string) (bool, int, *core.Error) {
 
 // startWrapProxy starts an ephemeral rail serve HTTP/CONNECT proxy bound to
 // 127.0.0.1:0 using the workspace configuration and policy.
-func startWrapProxy(absWS string) (string, func(), *core.Error) {
+func startWrapProxy(absWS string, allowLocalWebhook, notify bool) (string, func(), *core.Error) {
 	cfg, cerr := loadWorkspaceConfig(filepath.Join(absWS, "rail.workspace.json"))
 	if cerr != nil {
 		return "", nil, cerr
+	}
+	if allowLocalWebhook {
+		cfg.AllowLocalWebhook = true
+	}
+	if notify {
+		cfg.DesktopNotify = true
 	}
 	ports := []uint16{443}
 	if cfg.AllowPrivateHosts {
