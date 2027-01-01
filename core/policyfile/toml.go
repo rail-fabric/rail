@@ -22,6 +22,7 @@ type tomlParser struct {
 	diags   []Diagnostic
 	inRule  bool
 	ruleIdx int
+	table   string
 }
 
 func (p *tomlParser) err(line, col int, field, code, msg string) {
@@ -82,8 +83,32 @@ func (p *tomlParser) parseLine(line []byte, lineNo int) bool {
 func (p *tomlParser) parseHeader(line []byte, i, lineNo int) bool {
 	col := i + 1
 	if i+1 >= len(line) || line[i+1] != '[' {
-		p.err(lineNo, col, "", CodeSyntax, "expected [[rules]] header")
-		return false
+		// Single-bracket table headers: [approvals] / [approvals.webhook].
+		j := skipWS(line, i+1)
+		start := j
+		for j < len(line) && line[j] != ']' && line[j] != ' ' && line[j] != '\t' && line[j] != '#' {
+			j++
+		}
+		name := string(line[start:j])
+		j = skipWS(line, j)
+		if j >= len(line) || line[j] != ']' {
+			p.err(lineNo, col, "", CodeSyntax, "unknown table header")
+			return false
+		}
+		j = skipWS(line, j+1)
+		if j < len(line) && line[j] != '#' {
+			p.err(lineNo, j+1, "", CodeSyntax, "trailing characters after header")
+			return false
+		}
+		switch name {
+		case "approvals", "approvals.webhook", "autonomous", "receipts":
+			p.table = name
+			p.inRule = false
+			return true
+		default:
+			p.err(lineNo, col, "", CodeSyntax, "unknown table header")
+			return false
+		}
 	}
 	i = skipWS(line, i+2)
 	const name = "rules"
@@ -108,6 +133,7 @@ func (p *tomlParser) parseHeader(line []byte, i, lineNo int) bool {
 	p.raw.rules = append(p.raw.rules, rawRule{line: lineNo, col: col})
 	p.inRule = true
 	p.ruleIdx = len(p.raw.rules) - 1
+	p.table = ""
 	return true
 }
 
@@ -142,7 +168,137 @@ func (p *tomlParser) parseKV(line []byte, i, lineNo int) bool {
 		p.err(lineNo, i+1, "", CodeSyntax, "trailing characters after value")
 		return false
 	}
+	switch p.table {
+	case "approvals":
+		return p.assignApprovals(key, v, lineNo, keyCol, valCol)
+	case "approvals.webhook":
+		return p.assignApprovalWebhook(key, v, lineNo, keyCol, valCol)
+	case "autonomous":
+		return p.assignAutonomous(key, v, lineNo, keyCol, valCol)
+	case "receipts":
+		return p.assignReceipts(key, v, lineNo, keyCol, valCol)
+	}
 	return p.assign(key, v, lineNo, keyCol, valCol)
+}
+
+func (p *tomlParser) assignAutonomous(key string, v tval, lineNo, keyCol, valCol int) bool {
+	field := "autonomous." + key
+	switch key {
+	case "preset":
+		if v.kind != 's' || (v.str != "coding" && v.str != "strict" && v.str != "observe") {
+			p.err(lineNo, valCol, field, CodeField, "preset must be coding|strict|observe")
+			return false
+		}
+		p.raw.autonomous.Preset = v.str
+		return true
+	case "baseline":
+		if v.kind != 'b' {
+			p.err(lineNo, valCol, field, CodeField, "expected boolean")
+			return false
+		}
+		p.raw.autonomous.Baseline = v.b
+		return true
+	case "loop_threshold", "loop_window_seconds":
+		if v.kind != 'i' {
+			p.err(lineNo, valCol, field, CodeField, "expected integer")
+			return false
+		}
+		n, st := parseU64Token(v.num)
+		if st != 0 || n == 0 || n > 1000000 {
+			p.err(lineNo, valCol, field, CodeRange, "out of range")
+			return false
+		}
+		if key == "loop_threshold" {
+			p.raw.autonomous.LoopThreshold = int(n)
+		} else {
+			p.raw.autonomous.LoopWindowSeconds = int(n)
+		}
+		return true
+	default:
+		p.err(lineNo, keyCol, field, CodeUnknownKey, "unknown key")
+		return false
+	}
+}
+
+func (p *tomlParser) assignReceipts(key string, v tval, lineNo, keyCol, valCol int) bool {
+	field := "receipts." + key
+	if v.kind != 'i' {
+		p.err(lineNo, valCol, field, CodeField, "expected integer")
+		return false
+	}
+	n, st := parseU64Token(v.num)
+	if st != 0 || n == 0 || n > 100000000 {
+		p.err(lineNo, valCol, field, CodeRange, "out of range")
+		return false
+	}
+	switch key {
+	case "max_local_mb":
+		p.raw.receipts.MaxLocalMB = int(n)
+	case "retain_days":
+		p.raw.receipts.RetainDays = int(n)
+	default:
+		p.err(lineNo, keyCol, field, CodeUnknownKey, "unknown key")
+		return false
+	}
+	return true
+}
+
+func (p *tomlParser) assignApprovals(key string, v tval, lineNo, keyCol, valCol int) bool {
+	field := "approvals." + key
+	switch key {
+	case "qr":
+		if v.kind != 'b' {
+			p.err(lineNo, valCol, field, CodeField, "expected boolean")
+			return false
+		}
+		p.raw.approvals.QR = v.b
+		return true
+	case "desktop_notify":
+		if v.kind != 'b' {
+			p.err(lineNo, valCol, field, CodeField, "expected boolean")
+			return false
+		}
+		p.raw.approvals.DesktopNotify = v.b
+		return true
+	default:
+		p.err(lineNo, keyCol, field, CodeUnknownKey, "unknown key")
+		return false
+	}
+}
+
+func (p *tomlParser) assignApprovalWebhook(key string, v tval, lineNo, keyCol, valCol int) bool {
+	field := "approvals.webhook." + key
+	switch key {
+	case "url", "format", "signing_key_file", "ca_cert":
+		if v.kind != 's' {
+			p.err(lineNo, valCol, field, CodeField, "expected string")
+			return false
+		}
+		if len(v.str) > 2048 {
+			p.err(lineNo, valCol, field, CodeRange, "value exceeds 2048 bytes")
+			return false
+		}
+		switch key {
+		case "url":
+			p.raw.approvals.WebhookURL = v.str
+		case "format":
+			switch v.str {
+			case "generic", "slack", "discord", "ntfy":
+				p.raw.approvals.WebhookFormat = v.str
+			default:
+				p.err(lineNo, valCol, field, CodeField, "format must be generic|slack|discord|ntfy")
+				return false
+			}
+		case "signing_key_file":
+			p.raw.approvals.WebhookSigningKeyFile = v.str
+		case "ca_cert":
+			p.raw.approvals.WebhookCACert = v.str
+		}
+		return true
+	default:
+		p.err(lineNo, keyCol, field, CodeUnknownKey, "unknown key")
+		return false
+	}
 }
 
 func (p *tomlParser) parseValue(line []byte, i, lineNo int) (tval, int, bool) {

@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -31,6 +32,8 @@ type workspaceConfig struct {
 	WorkspaceID                string            `json:"workspace_id,omitempty"`
 	WorkloadID                 string            `json:"workload_id,omitempty"`
 	OperatorApprovalPubkey     string            `json:"operator_approval_pubkey,omitempty"`
+	WebAuthnP256Pubkey         string            `json:"webauthn_p256_pubkey,omitempty"`
+	ApprovalP256Pubkey         string            `json:"approval_p256_pubkey,omitempty"`
 	Policy                     string            `json:"policy,omitempty"`
 	SecretFile                 string            `json:"secret_file"`
 	HeaderName                 string            `json:"header_name"`
@@ -66,8 +69,21 @@ type workspaceConfig struct {
 	WebhookURL                 string            `json:"webhook_url,omitempty"`
 	WebhookSecretFile          string            `json:"webhook_secret_file,omitempty"`
 	WebhookSigningKeyFile      string            `json:"webhook_signing_key_file,omitempty"`
+	WebhookCACert              string            `json:"webhook_ca_cert,omitempty"`
 	ScrubResponseSecrets       bool              `json:"scrub_response_secrets,omitempty"`
 	CanaryTokens               []string          `json:"canary_tokens,omitempty"`
+	EnvSecrets                 []envSecretRef    `json:"env_secrets,omitempty"`
+	AllowLocalWebhook          bool              `json:"allow_local_webhook,omitempty"`
+	DesktopNotify              bool              `json:"desktop_notify,omitempty"`
+}
+
+// envSecretRef is the value-free workspace secret store index entry written by
+// `rail env import` (SPEC-043). Raw values live only in the referenced
+// owner-only file under .rail/secrets/.
+type envSecretRef struct {
+	Name  string   `json:"name"`
+	File  string   `json:"file"`
+	Hosts []string `json:"hosts,omitempty"`
 }
 
 // serveToolConfig binds one MCP tool name to a policy resource and a pinned
@@ -108,6 +124,47 @@ func loadWorkspaceConfig(path string) (*workspaceConfig, *core.Error) {
 		return nil, errOf(core.ErrInvalidArgument, "invalid config JSON")
 	}
 	return &cfg, nil
+}
+
+// loadPolicyMeta reads non-policy metadata ([approvals], [autonomous],
+// [receipts]) from the workspace policy source.
+func loadPolicyMeta(baseDir string, cfg *workspaceConfig) policyfile.Result {
+	candidates := []string{}
+	if cfg != nil && strings.TrimSpace(cfg.Policy) != "" {
+		candidates = append(candidates, resolvePath(baseDir, cfg.Policy))
+	}
+	candidates = append(candidates, filepath.Join(baseDir, "rail.toml"))
+	for _, p := range candidates {
+		raw, err := os.ReadFile(p)
+		if err != nil || len(raw) > policyfile.MaxSourceBytes {
+			continue
+		}
+		res := policyfile.CompileAuto(filepath.Base(p), raw)
+		if len(res.Diagnostics) == 0 {
+			return res
+		}
+	}
+	return policyfile.Result{}
+}
+
+func loadApprovalsConfig(baseDir string, cfg *workspaceConfig) policyfile.ApprovalsConfig {
+	return loadPolicyMeta(baseDir, cfg).Approvals
+}
+
+// saveWorkspaceConfig atomically writes the workspace configuration with// deterministic JSON formatting (shared by init, env import, and learn).
+func saveWorkspaceConfig(path string, cfg *workspaceConfig) *core.Error {
+	if cfg == nil {
+		return errOf(core.ErrInvalidArgument, "workspace config nil")
+	}
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return errOf("IO_ERROR", "workspace config encode failed")
+	}
+	raw = append(raw, '\n')
+	if werr := writeFileAtomic(path, raw, 0o644); werr != nil {
+		return errOf("IO_ERROR", "cannot write workspace config")
+	}
+	return nil
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
@@ -533,6 +590,30 @@ func (la *launchAuthority) approveNew(approval []byte) *core.Error {
 
 func (la *launchAuthority) approveNewWithOperator(op *core.OperatorApproval, approval []byte) *core.Error {
 	if aerr := la.auth.ApproveWithOperator(op, approval); aerr != nil {
+		return aerr
+	}
+	newSize, jerr := appendCLIOp(la.opsPath, "approve", approval)
+	if jerr != nil {
+		return jerr
+	}
+	la.opsSize = newSize
+	return nil
+}
+
+func (la *launchAuthority) approveNewWithP256(pub *ecdsa.PublicKey, op *core.OperatorApproval, approval []byte) *core.Error {
+	if aerr := la.auth.ApproveWithOperatorP256(pub, op, approval); aerr != nil {
+		return aerr
+	}
+	newSize, jerr := appendCLIOp(la.opsPath, "approve", approval)
+	if jerr != nil {
+		return jerr
+	}
+	la.opsSize = newSize
+	return nil
+}
+
+func (la *launchAuthority) approveNewWithWebAuthn(pub *ecdsa.PublicKey, op *core.OperatorApproval, authData, clientData, sig, approval []byte) *core.Error {
+	if aerr := la.auth.ApproveWithOperatorWebAuthn(pub, op, authData, clientData, sig, approval); aerr != nil {
 		return aerr
 	}
 	newSize, jerr := appendCLIOp(la.opsPath, "approve", approval)

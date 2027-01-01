@@ -1,9 +1,9 @@
-# Rail Skill (`v0.3.0`)
+# Rail Skill (`v0.4.0`)
 
 Canonical agent/operator skill for the compiled `rail` CLI and `rail serve`
 gateway. Every command, flag, exit code, and fail-closed rule below matches
 `rail --help`, each subcommand `--help`, and [`docs/CLI.md`](docs/CLI.md) at
-`0.3.0` (`SPEC-042`).
+`0.4.0` (`SPEC-042`).
 
 ## Exit codes
 
@@ -30,7 +30,9 @@ rail audit query [--since DURATION] [--decision ALLOW|DENY|ESCROW] [--reason COD
 rail exec [--workspace D] [--config F] [--workload-id HEX32] [--amount N] [--resource N]
           [--idempotency-key HEX32] [--policy F] [--no-policy]
           [--require-i1] [--external-isolation] [--namespace] [--sandbox] [--json] -- CMD [ARGS...]
-rail approve [--workspace D] [--escrow-id HEX32] [--approval-key F] [--no-exec] [--json]
+rail approve [--workspace D] [--escrow-id HEX32] [--approval-key F] [--no-exec]
+             [--qr] [--web-ui OUT.html] [--response TOKEN | --response-file F]
+             [--allow-local-webhook] [--notify] [--json]
 rail approve <HEX32> [--workspace D] [--approval-key F] [--no-exec] [--json]
 rail escrow list|poll <id>|approve <id>|veto <id> --reason TEXT [--workspace D] [--json]
 rail circuit status|reset --lease <id> [--workspace D] [--json]
@@ -53,7 +55,65 @@ rail serve [--workspace D] [--config F] [--listen ADDR] [--allow-private-hosts]
 rail proof export --url URL --sequence N --out F [--json]
 rail selftest [--substrate unix|vsock|namespace|ebpf] [--require-i1] [--external-isolation]
               [--force-memory-lock-failure] [--multi-node] [--json]
+rail wrap [--workspace D] [--require-i1] [--amount N] [--json] -- CMD [ARGS...]
+rail env import FILE [--workspace D] [--allow-host HOST] [--delete] [--json]
+rail learn [--workspace D] [--out PATH] [--force] [--json] -- CMD [ARGS...]
+rail mcp install [--client claude|cursor|windsurf|cline|all] [--config PATH] [--workspace D]
+                 [--dry-run] [--restore] [--json]
 ```
+
+## Zero-config workflows (`SPEC-043`)
+
+- **Wrap anything:** `rail wrap --workspace . -- <cmd>` auto-initializes a
+  missing workspace with 60 req/min circuit-breaker defaults, starts an
+  ephemeral `127.0.0.1:0` proxy, injects `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`
+  into the sanitized child, and runs `rail exec` with a COSE_Sign1 receipt.
+  `--json` adds `proxy_url`, `workspace`, and `auto_initialized`.
+- **Import `.env` safely:** `rail env import .env --delete --json` stores each
+  key owner-only under `.rail/secrets/<KEY>`, binds `--allow-host` values into
+  `rail.workspace.json`, never prints secret values, zero-overwrites and removes
+  the source file, and returns
+  `{"imported_count":N,"keys":[...],"deleted_source":bool}`.
+- **Learn a policy:** `rail learn -- <cmd>` records observed upstream
+  `host:port`/methods in `.rail/learn.json` and writes a compilable locked-down
+  `rail.toml` (or `rail.learned.toml` when `rail.toml` exists unless `--force`).
+  `--json` keeps stdout a single JSON document.
+- **Install into MCP clients:** `rail mcp install --client all` (or `--config
+  PATH`) rewrites `mcpServers.<name>` to `rail wrap --workspace <abs> -- <cmd>`,
+  skips already-wrapped entries, writes `<config>.bak` once, supports
+  `--dry-run`, and `--restore` restores the original JSON byte-for-byte.
+
+## Zero-backend escrow approvals (`SPEC-044`)
+
+- **QR challenge:** `rail approve --workspace D --qr` prints
+  `rail://approve?v=1&ws=...&escrow=...&hash=...&exp=...&chal=...` and a
+  terminal QR without releasing. `[approvals] qr = true` also shows it on
+  `exec`/`wrap` escrow holds.
+- **Offline token:** `rail approve --web-ui approve.html` writes a
+  self-contained WebCrypto Ed25519 / ECDSA P-256 / WebAuthn
+  `navigator.credentials.get` page producing
+  `rail-approve-v1.<b64url_payload>.<b64url_sig>`. Verify and release with
+  `rail approve --response <token>` or `--response-file F`; tamper, expiry,
+  and replay exit `2`.
+- **Signed webhooks:** `[approvals.webhook] url = "https://..."` and
+  `format = "generic"|"slack"|"discord"|"ntfy"` in `rail.toml` sends
+  `X-Rail-Signature-Ed25519` TLS 1.3 POSTs on `ESCROW_REQUIRED` from `exec`,
+  `wrap`, and `serve`; loopback/private requires `--allow-local-webhook`.
+- **Desktop notify:** `--notify` or `[approvals] desktop_notify = true`
+  dispatches `osascript` / `notify-send` / PowerShell balloon; headless/CI is
+  a silent no-op.
+
+## Autonomous runtime & offline verifier (`SPEC-045`)
+
+- `rail init --preset coding` / `rail wrap --preset coding` enable passive
+  baseline, loop breaker (15 identical calls/10 s → `LOOP_DETECTED`), and
+  `[receipts]` retention. `rail allow HOST [--method M]` updates allowlist and
+  recompiles policy.
+- `rail status [--json]`, `rail top --once [--json]`, `rail replay
+  [--seq N|--last N] [--json]`, `rail compact [--json]`, `rail doctor --fix`,
+  `rail export --html OUT.html`, `rail trust install [--dry-run]`.
+- Offline HTML verifier embeds receipt/entry/public keys and inline WebCrypto
+  Ed25519 + ML-DSA-65 structural/hash-chain checks with green/red badge.
 
 ## Install (verified, cross-OS)
 
@@ -63,13 +123,13 @@ entry, and install into `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows).
 
 ```bash
 # Linux / macOS / Git Bash (POSIX shells)
-bash scripts/install.sh --version 0.3.0
+bash scripts/install.sh --version 0.4.0
 ```
 
 ```powershell
 # Windows PowerShell (downloads rail_<ver>_windows_<arch>.zip, verifies SHA-256)
 powershell -ExecutionPolicy Bypass -File scripts/install.ps1
-# optional: -Version 0.3.0 -InstallDir "$env:USERPROFILE\.local\bin"
+# optional: -Version 0.4.0 -InstallDir "$env:USERPROFILE\.local\bin"
 ```
 
 If the install directory is not on `PATH`, the installers print copy-pasteable
@@ -84,7 +144,7 @@ $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
 [Environment]::SetEnvironmentVariable("Path", "$env:USERPROFILE\.local\bin;" + [Environment]::GetEnvironmentVariable("Path","User"), "User")
 ```
 
-## Complete Self-Contained Workspace & Policy Schemas (`v0.3.0`)
+## Complete Self-Contained Workspace & Policy Schemas (`v0.4.0`)
 
 Everything below is grounded in `SPEC-006` (§3.1 workspace/policy) and
 `SPEC-025` (§3.1 escrow/velocity rules). `rail init --dir .` scaffolds all
@@ -95,7 +155,7 @@ files; use these exact key names — unknown policy keys are rejected
 
 Outbound host allowlisting lives ONLY in `rail.workspace.json` under
 `"hosts"` (plus per-tool `serve_tools[].host` for `rail serve`), NOT in
-`rail.toml`. There is no `allowed_hosts` key in v0.3.0; adding one has no
+`rail.toml`. There is no `allowed_hosts` key in v0.4.0; adding one has no
 effect and an empty/missing `hosts` fails closed (`config requires
 secret_file, header_name, hosts`). Exact version-1 shape:
 

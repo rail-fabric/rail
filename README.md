@@ -29,7 +29,7 @@ action.
   offline. "Un-bypassable" is always relative to the threat model in
   [`specs/SPEC-000.md`](specs/SPEC-000.md).
 
-> **Security model (`v0.3.0`, `SPEC-042`).** `rail exec` automatically enforces
+> **Security model (`v0.4.0`, `SPEC-042`).** `rail exec` automatically enforces
 > OS-native kernel I1 isolation without Docker or a VM:
 >
 > - **Linux:** unprivileged user/mount/PID/network namespaces
@@ -102,7 +102,7 @@ action.
 
   offline verification (no network, no secrets):
     rail verify receipt|bundle|trust-bundle|checkpoint
-    rail-verify 0.3.0 (Rust) · @rail-fabric/sdk 0.3.0 (Node) · rail-sdk 0.3.0
+    rail-verify 0.4.0 (Rust) · @rail-fabric/sdk 0.4.0 (Node) · rail-sdk 0.4.0
 ```
 
 Deep architecture, cross-OS matrix, attestation providers, and benchmark
@@ -114,16 +114,16 @@ reference: [`docs/CLI.md`](docs/CLI.md). Threat model and residual risks:
 
 ```bash
 # Verified binary install (checks SHA256SUMS.txt; no skip-verification flag).
-bash scripts/install.sh --version 0.3.0
+bash scripts/install.sh --version 0.4.0
 
 # Read-only 3 AM diagnostic with concrete next actions (redacts secrets).
 rail doctor --workspace .
 
 # Hardened container: distroless, non-root, read-only-rootfs compatible.
-docker build -t rail:0.3.0 .
+docker build -t rail:0.4.0 .
 docker run --rm --read-only --cap-drop=ALL --security-opt no-new-privileges \
   -v rail-state:/workspace -v "$PWD/rail.toml:/workspace/rail.toml:ro" \
-  rail:0.3.0 doctor --workspace /workspace
+  rail:0.4.0 doctor --workspace /workspace
 ```
 
 ```powershell
@@ -157,10 +157,10 @@ See [`docs/CLI.md`](docs/CLI.md) for `rail doctor` and
 
 | Package | Registry | Install |
 |---------|----------|---------|
-| `rail` CLI `v0.3.0` | [GitHub Releases v0.3.0](https://github.com/rail-fabric/rail/releases/tag/v0.3.0) | `bash scripts/install.sh --version 0.3.0` · `powershell -ExecutionPolicy Bypass -File scripts/install.ps1` |
-| `rail-verify` (Rust) | [crates.io/crates/rail-verify](https://crates.io/crates/rail-verify) | `cargo add rail-verify@0.3.0` |
-| `@rail-fabric/sdk` (Node.js) | [npmjs.com/package/@rail-fabric/sdk](https://www.npmjs.com/package/@rail-fabric/sdk) | `npm install @rail-fabric/sdk@0.3.0` |
-| `@rail-fabric/rail-wire` (Node.js) | [npmjs.com/package/@rail-fabric/rail-wire](https://www.npmjs.com/package/@rail-fabric/rail-wire) | `npm install @rail-fabric/rail-wire@0.3.0` |
+| `rail` CLI `v0.4.0` | [GitHub Releases v0.4.0](https://github.com/rail-fabric/rail/releases/tag/v0.4.0) | `bash scripts/install.sh --version 0.4.0` · `powershell -ExecutionPolicy Bypass -File scripts/install.ps1` |
+| `rail-verify` (Rust) | [crates.io/crates/rail-verify](https://crates.io/crates/rail-verify) | `cargo add rail-verify@0.4.0` |
+| `@rail-fabric/sdk` (Node.js) | [npmjs.com/package/@rail-fabric/sdk](https://www.npmjs.com/package/@rail-fabric/sdk) | `npm install @rail-fabric/sdk@0.4.0` |
+| `@rail-fabric/rail-wire` (Node.js) | [npmjs.com/package/@rail-fabric/rail-wire](https://www.npmjs.com/package/@rail-fabric/rail-wire) | `npm install @rail-fabric/rail-wire@0.4.0` |
 
 ## 20-second quickstart
 
@@ -201,6 +201,63 @@ prints `RAIL RECEIPT VERIFIED` and exits `0` (tampered input exits `2`). The
 success; `1` usage/I/O/config; `2` verification, policy, denial, escrow, or
 refusal negative; `3` unsupported substrate or refused I1/I4 gate.
 
+### Zero-config commands (`v0.4.0` Phase 1, `SPEC-043`)
+
+```bash
+rail wrap -- echo "hello"                 # auto-init workspace + proxy + isolated exec + receipt
+rail env import .env --delete --json      # import secrets into .rail/secrets, never print values
+rail learn -- curl https://api.example.com # observe traffic, write locked-down rail.toml
+rail mcp install --client all --json      # wrap MCP client servers through rail wrap (backup + --restore)
+```
+
+`rail wrap` bootstraps a missing workspace with conservative 60 req/min
+circuit-breaker defaults, injects `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` into
+the sanitized child pointing at an ephemeral `127.0.0.1:0` `rail serve` proxy,
+and runs the existing isolated `rail exec` path with a verifiable COSE_Sign1
+receipt. `rail mcp install` is idempotent, writes `<config>.bak` once, and
+`--restore` reproduces the original bytes.
+
+### Zero-backend escrow approvals (`v0.4.0` Phase 2, `SPEC-044`)
+
+```bash
+rail approve --workspace demo --qr                  # canonical rail://approve URI + terminal QR
+rail approve --workspace demo --web-ui approve.html # self-contained offline WebAuthn/P-256/Ed25519 UI
+rail approve --workspace demo --response "<token>"  # verify rail-approve-v1 token and release atomically
+```
+
+Escrow holds can also notify operators directly: `[approvals] qr = true` /
+`desktop_notify = true` and `[approvals.webhook] url = "https://..."` with
+`format = "generic"|"slack"|"discord"|"ntfy"` in `rail.toml` send a signed
+`X-Rail-Signature-Ed25519` webhook (TLS 1.3 + public-IP SSRF filter;
+`--allow-local-webhook` for local tests) and native desktop notifications
+(`--notify`). Offline tokens bind workspace id, escrow id, request hash, and
+expiry, reject tamper/expiry/replay with exit `2`, and release through the
+existing custodian escrow state machine with a COSE_Sign1 receipt.
+
+### Autonomous runtime, flight recorder & offline verifier (`v0.4.0` Phase 3, `SPEC-045`)
+
+```bash
+rail init --preset coding                  # coding preset: passive baseline, loop breaker, retention
+rail allow api.github.com --method GET     # allowlist host + auto-recompile policy
+rail status --workspace demo --json        # 1-line protection summary
+rail top --workspace demo --once --json    # call/decision/spend snapshot
+rail replay --workspace demo --last 5      # deterministic offline flight-recorder replay
+rail compact --workspace demo              # signed checkpoint before pruning receipts
+rail export --html audit.html              # standalone offline WebCrypto receipt verifier
+rail trust install --workspace demo --dry-run
+rail doctor --workspace demo --fix         # auto-repair dirs, lockfiles, policy.bin
+```
+
+The coding preset passively records established hosts/read methods in
+`.rail/baseline.json`, trips `LOOP_DETECTED` after >15 identical calls in 10 s,
+and escalates only irreversible mutations (`DELETE`/`PUT`/`PATCH`, over-policy
+spend). `[receipts] max_local_mb`/`retain_days` keep `.rail/receipts/` bounded
+by sealing a signed Merkle checkpoint before pruning. `rail export --html`
+embeds the receipt bundle and inline Ed25519/ML-DSA-65 verification logic that
+renders a green/red badge offline. Ecosystem helpers ship in
+`.github/actions/verify/action.yml`, `packages/python/rail_sdk/protect.py`,
+`packages/node/src/protect.ts`, and `packaging/`.
+
 ## Benchmarks (measured)
 
 Environment: Windows 11 x86-64, 12 logical CPUs (12th Gen Intel Core i5-12450H),
@@ -228,14 +285,14 @@ Full benchmark and verification evidence: [`docs/ARCHITECTURE.md`](docs/ARCHITEC
 | [`docs/CLI.md`](docs/CLI.md) | Full CLI reference, exit codes, gateway and proxy endpoints, proxy amount/idempotency rules, SDK integration, offline proof export, local checks |
 | [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md) | Assets, attackers, trust boundaries, I1–I5 invariants, I1-Native isolation model, attestation levels, residual risks |
 | [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Kubernetes/Helm chart, Kustomize base, Envoy ext_authz template, probes, metrics, crash recovery, and audit query |
-| [`CHANGELOG.md`](CHANGELOG.md) | Release notes for `v0.3.0` (`GATE-0050`), `v0.2.3` (`GATE-0048`), `v0.2.2` (`GATE-0046`), `v0.2.1` (`GATE-0044`), `v0.2.0` (`GATE-0035`), and the `v0.1.4` (`GATE-0026`) baseline |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release notes for `v0.4.0` (`GATE-0050`), `v0.2.3` (`GATE-0048`), `v0.2.2` (`GATE-0046`), `v0.2.1` (`GATE-0044`), `v0.2.0` (`GATE-0035`), and the `v0.1.4` (`GATE-0026`) baseline |
 | [`specs/SPEC-000.md`](specs/SPEC-000.md) | Frozen governing specification and threat model |
 | [`specs/`](specs/) | Frozen specifications `SPEC-000`–`SPEC-020` plus new post-MVP specs `SPEC-021+` and the hash-chained gate ledger |
 | [`LICENSING.md`](LICENSING.md) | Plain-English open-core boundary: `AGPL-3.0-only` core vs. permissive `Apache-2.0` |
 | [`ROADMAP.md`](ROADMAP.md) | Post-MVP roadmap and sequential spec-ID policy |
 | [`SECURITY.md`](SECURITY.md) | Vulnerability reporting process, supported `0.3.x` versions, cryptographic disclosure expectations |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | DCO `Signed-off-by`, SPDX header rules, Apache-2.0 vs AGPL-3.0-only boundary, conformance tests, gate trailers |
-| [`SKILL.md`](SKILL.md) | Canonical agent skill: exact `v0.3.0` CLI commands, flags, exit codes, and fail-closed rules |
+| [`SKILL.md`](SKILL.md) | Canonical agent skill: exact `v0.4.0` CLI commands, flags, exit codes, and fail-closed rules |
 
 ## License in one line
 

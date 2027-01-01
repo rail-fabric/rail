@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Rail Contributors
+# SPDX-License-Identifier: Apache-2.0
+name: Verified by Rail
+description: Verify Rail receipt bundles in CI and publish a step summary badge.
+inputs:
+  receipt:
+    description: Path to receipt.bin
+    required: true
+  entry:
+    description: Path to entry.bin
+    required: true
+  pub:
+    description: Log Ed25519 public key hex
+    required: false
+    default: ""
+  pub-file:
+    description: File containing the log Ed25519 public key hex
+    required: false
+    default: ""
+  mldsa-pub-file:
+    description: File containing the ML-DSA-65 public key hex
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Verify receipt bundle
+      shell: bash
+      run: |
+        set -euo pipefail
+        args=(verify receipt --receipt "${{ inputs.receipt }}" --entry "${{ inputs.entry }}" --json)
+        if [ -n "${{ inputs.pub }}" ]; then args+=(--pub "${{ inputs.pub }}"); fi
+        if [ -n "${{ inputs.pub-file }}" ]; then args+=(--pub-file "${{ inputs.pub-file }}"); fi
+        if [ -n "${{ inputs.mldsa-pub-file }}" ]; then args+=(--mldsa-pub-file "${{ inputs.mldsa-pub-file }}"); fi
+        out="$(rail "${args[@]}")"
+        echo "$out"
+        echo "### Verified by Rail ✅" >> "$GITHUB_STEP_SUMMARY"
+        echo "" >> "$GITHUB_STEP_SUMMARY"
+        echo '```json' >> "$GITHUB_STEP_SUMMARY"
+        echo "$out" >> "$GITHUB_STEP_SUMMARY"
+        echo '```' >> "$GITHUB_STEP_SUMMARY"

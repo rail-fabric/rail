@@ -98,7 +98,17 @@ func deriveLaunchIdempotency(wl [16]byte, resourceID uint64, amount int64) [16]b
 	return id
 }
 
+// execRunOptions carries internal, non-CLI extensions used by `rail wrap`.
+type execRunOptions struct {
+	extraEnv  map[string]string
+	extraMeta map[string]any
+}
+
 func runExec(args []string) int {
+	return runExecWithOptions(args, execRunOptions{})
+}
+
+func runExecWithOptions(args []string, opts execRunOptions) int {
 	fs := flag.NewFlagSet("exec", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	cfgPath := fs.String("config", "", "exec config JSON (default rail.workspace.json when present)")
@@ -113,6 +123,8 @@ func runExec(args []string) int {
 	external := fs.Bool("external-isolation", false, "declare external isolation boundary")
 	namespace := fs.Bool("namespace", false, "run child in Linux user/net/mount namespaces")
 	sandbox := fs.Bool("sandbox", false, "run child in Linux user/mount/PID/net namespace + seccomp sandbox")
+	allowLocalWebhook := fs.Bool("allow-local-webhook", false, "allow loopback approval webhooks (local testing)")
+	notifyFlag := fs.Bool("notify", false, "send native desktop notification on escrow hold")
 	jsonOut := fs.Bool("json", false, "emit startup JSON (stderr diagnostics only)")
 	if ok, code := parse(fs, args); !ok {
 		return code
@@ -142,6 +154,13 @@ func runExec(args []string) int {
 		return exitUsage
 	}
 	baseDir := filepath.Dir(configPath)
+	policyMeta := loadPolicyMeta(baseDir, cfg)
+	approvals := policyMeta.Approvals
+	if policyMeta.Autonomous.Preset != "" || policyMeta.Autonomous.Baseline {
+		for _, h := range cfg.Hosts {
+			_, _ = core.RecordBaselineCall(filepath.Join(baseDir, ".rail", "baseline.json"), h, "GET")
+		}
+	}
 	wlHex := strings.ToLower(strings.TrimSpace(*workloadHex))
 	if wlHex == "" {
 		wlHex = strings.ToLower(strings.TrimSpace(cfg.WorkloadID))
@@ -277,7 +296,9 @@ func runExec(args []string) int {
 				if pendingDir == "" {
 					pendingDir = filepath.Join(baseDir, ".rail", "pending")
 				}
-				pendingEnv := filepath.Join(pendingDir, hex.EncodeToString(idem[:])+".env")
+				idHex := hex.EncodeToString(idem[:])
+				pendingEnv := filepath.Join(pendingDir, idHex+".env")
+				var holdView core.EnvelopeView
 				if _, serr := os.Stat(pendingEnv); serr != nil {
 					seq := la.holdSeq[idem]
 					if seq == 0 {
@@ -292,13 +313,14 @@ func runExec(args []string) int {
 						fmt.Fprintln(os.Stderr, werr.Code+": "+sanitizeTerminal(werr.Detail))
 						return exitVerify
 					}
+					holdView, _ = core.ParseEnvelope(env)
+				} else if rawEnv, rerr := readLimited(pendingEnv, 20000); rerr == nil {
+					if decoded, derr := hex.DecodeString(strings.TrimSpace(string(rawEnv))); derr == nil {
+						holdView, _ = core.ParseEnvelope(decoded)
+					}
 				}
-				idHex := hex.EncodeToString(idem[:])
-				printGuidance(guidance{
-					title: "action held in escrow", reasonCode: uint16(core.ReasonEscrowRequired), reason: core.ReasonName(core.ReasonEscrowRequired),
-					resourceID: fmt.Sprintf("%d", resourceID), policyRule: describeRule(p, resourceID), requestID: idHex,
-					next: "rail approve --workspace " + shellQuote(baseDir) + " --escrow-id " + idHex,
-				})
+				printEscrowGuidance(baseDir, p, idHex, resourceID, amount)
+				emitEscrowNotifications(baseDir, cfg, approvals, idHex, holdView.RequestDigest, resourceID, amount, *allowLocalWebhook, *notifyFlag, false)
 				return exitVerify
 			}
 			fmt.Fprintln(os.Stderr, "REPLAY_DETECTED: launch idempotency key already used in this workspace; pass a new --idempotency-key for a new launch")
@@ -334,11 +356,9 @@ func runExec(args []string) int {
 				return exitVerify
 			}
 			idHex := hex.EncodeToString(idem[:])
-			printGuidance(guidance{
-				title: "action held in escrow", reasonCode: uint16(core.ReasonEscrowRequired), reason: core.ReasonName(core.ReasonEscrowRequired),
-				resourceID: fmt.Sprintf("%d", resourceID), policyRule: describeRule(p, resourceID), requestID: idHex,
-				next: "rail approve --workspace " + shellQuote(baseDir) + " --escrow-id " + idHex,
-			})
+			printEscrowGuidance(baseDir, p, idHex, resourceID, amount)
+			holdView, _ := core.ParseEnvelope(env)
+			emitEscrowNotifications(baseDir, cfg, approvals, idHex, holdView.RequestDigest, resourceID, amount, *allowLocalWebhook, *notifyFlag, false)
 			return exitVerify
 		case core.DecisionAllow:
 			receiptsDir := resolvePath(baseDir, cfg.ReceiptsDir)
@@ -355,6 +375,7 @@ func runExec(args []string) int {
 				return exitVerify
 			}
 			artifacts = &art
+			autoCompact(baseDir, cfg)
 			if !*jsonOut {
 				fmt.Fprintf(os.Stderr, "rail: launch receipt written: %s\n", sanitizeTerminal(art.ReceiptFile))
 				fmt.Fprintf(os.Stderr, "rail: verify: %s\n", sanitizeTerminal(art.VerifyCommand))
@@ -400,16 +421,29 @@ func runExec(args []string) int {
 			m["receipt"] = artifacts
 			m["verify_command"] = artifacts.VerifyCommand
 		}
+		for k, v := range opts.extraMeta {
+			if _, exists := m[k]; !exists {
+				m[k] = v
+			}
+		}
 		resultMeta = m
 		started = true
 	}
-	code := runChildWorkload(baseDir, cfg, wlHex, childArgs, *external, *requireI1, *namespace, effectiveSandbox, "", childStdout, childStderr, childCap, beforeRun)
+	code := runChildWorkload(baseDir, cfg, wlHex, childArgs, *external, *requireI1, *namespace, effectiveSandbox, "", childStdout, childStderr, childCap, opts.extraEnv, beforeRun)
 	if *jsonOut && started && resultMeta != nil {
 		resultMeta["child_stdout"] = childCap.Stdout()
 		resultMeta["child_stderr"] = childCap.Stderr()
 		emitJSON(resultMeta)
 	}
 	return code
+}
+
+func printEscrowGuidance(baseDir string, p *core.CompiledPolicy, idHex string, resourceID uint64, amount int64) {
+	printGuidance(guidance{
+		title: "action held in escrow", reasonCode: uint16(core.ReasonEscrowRequired), reason: core.ReasonName(core.ReasonEscrowRequired),
+		resourceID: fmt.Sprintf("%d", resourceID), policyRule: describeRule(p, resourceID), requestID: idHex,
+		next: "rail approve --workspace " + shellQuote(baseDir) + " --escrow-id " + idHex + " (or --qr / --web-ui / --response <token>)",
+	})
 }
 
 func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPolicy, idem [16]byte, env []byte, wlHex string, resourceID uint64, amount int64, fencing uint64, childArgs []string, namespace, sandbox bool) *core.Error {
@@ -443,7 +477,7 @@ func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPo
 	return nil
 }
 
-func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childArgs []string, external, requireI1, namespace, sandbox bool, workingDir string, stdout, stderr io.Writer, capture *childOutputCapture, beforeRun func(sockPath string)) int {
+func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childArgs []string, external, requireI1, namespace, sandbox bool, workingDir string, stdout, stderr io.Writer, capture *childOutputCapture, extraEnv map[string]string, beforeRun func(sockPath string)) int {
 	if herr := validateWorkspaceHygiene(baseDir, cfg); herr != nil {
 		fmt.Fprintln(os.Stderr, herr.Code+": "+sanitizeTerminal(herr.Detail))
 		return exitUsage
@@ -715,6 +749,14 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 		}
 	} else if cfg.AttestKeyFile != "" {
 		childExtra["RAIL_ATTEST_KEY_FILE"] = resolvePath(baseDir, cfg.AttestKeyFile)
+	}
+	// Internal callers (rail wrap) may add proxy environment variables. The
+	// reserved RAIL_ namespace can never be overridden from outside.
+	for k, v := range extraEnv {
+		if strings.HasPrefix(strings.ToUpper(k), "RAIL_") {
+			continue
+		}
+		childExtra[k] = v
 	}
 	childEnv, envErr := buildChildEnv(os.Environ(), childExtra)
 	if envErr != nil {

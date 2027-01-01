@@ -46,6 +46,15 @@ func summarize(samples []int64) (p50, p99, p999, max int64) {
 	return percentile(cp, 0.50), percentile(cp, 0.99), percentile(cp, 0.999), cp[len(cp)-1]
 }
 
+// finiteFloat guarantees JSON-encodable float64 values; encoding/json rejects
+// NaN and +/-Inf with "unsupported value".
+func finiteFloat(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
+
 func benchPolicy() (*core.CompiledPolicy, *core.Snapshot, error) {
 	rules := []core.PolicyRule{{
 		ResourceID:           7,
@@ -123,6 +132,15 @@ type decisionReport struct {
 	BudgetB12         bool    `json:"budget_b12"`
 }
 
+func (r *decisionReport) sanitize() {
+	r.AllocsPerDecision = finiteFloat(r.AllocsPerDecision)
+	r.TightNS = finiteFloat(r.TightNS)
+	r.TightOpsPerSec = finiteFloat(r.TightOpsPerSec)
+	r.CPUSeconds = finiteFloat(r.CPUSeconds)
+	r.CPUPercent = finiteFloat(r.CPUPercent)
+	r.WallSeconds = finiteFloat(r.WallSeconds)
+}
+
 func runDecision(args []string) int {
 	fs := flag.NewFlagSet("decision", flag.ContinueOnError)
 	rate := fs.Int("rate", 5000, "sustained decisions per second")
@@ -161,8 +179,15 @@ func runDecision(args []string) int {
 	}
 	tightDur := time.Since(startTight)
 	runtime.KeepAlive(&out)
-	tightNS := float64(tightDur.Nanoseconds()) / float64(*tightOps)
-	tightOpsSec := float64(*tightOps) / tightDur.Seconds()
+	tightNS, tightOpsSec := 0.0, 0.0
+	if *tightOps > 0 {
+		elapsedNS := tightDur.Nanoseconds()
+		if elapsedNS <= 0 {
+			elapsedNS = 1
+		}
+		tightNS = float64(elapsedNS) / float64(*tightOps)
+		tightOpsSec = float64(*tightOps) * 1e9 / float64(elapsedNS)
+	}
 
 	// Batch-of-64 tail sample (100,000 batches = 6.4M decisions? use 10,000 batches = 640k).
 	const batchSize = 64
@@ -178,6 +203,9 @@ func runDecision(args []string) int {
 	bp50, bp99, bp999, bmax := summarize(batchSamples)
 
 	runPaced := func(r, sec int) (int64, int64, int64, int64, int, float64) {
+		if r <= 0 || sec <= 0 {
+			return 0, 0, 0, 0, 0, 0
+		}
 		total := r * sec
 		if total <= 0 {
 			return 0, 0, 0, 0, 0, 0
@@ -222,6 +250,7 @@ func runDecision(args []string) int {
 		BudgetB2:  allocsPerDecision == 0,
 		BudgetB12: tightOpsSec >= 5000 && bdecisions > 0 && cpuPercent <= 25.0,
 	}
+	rep.sanitize()
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(rep); err != nil {
@@ -274,6 +303,10 @@ type merkleReport struct {
 	ConsistencyMaxNS     int64   `json:"consistency_max_ns"`
 	ReceiptWithinTypical bool    `json:"receipt_within_typical_4k"`
 	BudgetB7             bool    `json:"budget_b7"`
+}
+
+func (r *merkleReport) sanitize() {
+	r.BuildMS = finiteFloat(r.BuildMS)
 }
 
 func runMerkle(args []string) int {
@@ -372,6 +405,7 @@ func runMerkle(args []string) int {
 			return 1
 		}
 	}
+	rep.sanitize()
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(rep); err != nil {

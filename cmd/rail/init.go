@@ -44,6 +44,43 @@ require_escrow = false
 label = "starter"
 `
 
+// wrapStarterTOML is the zero-config policy written by `rail wrap` when a
+// workspace has no rail.toml yet. It adds conservative runaway-loop
+// circuit-breaker defaults (60 requests/minute) and an escrow threshold.
+const wrapStarterTOML = `# Rail zero-config wrap policy (SPEC-043). Edit and run ` + "`rail policy compile --file rail.toml`" + `.
+policy_epoch = 1
+authority_epoch = 1
+min_policy_epoch = 1
+lease_ttl = 5000
+max_escrow_ticks = 900000
+default_allowed_ops = ["read", "authorize_mutation", "escrow_release"]
+
+[[rules]]
+resource_id = 1
+ops = ["read", "authorize_mutation", "escrow_release"]
+max_amount_minor = 1000
+spend_limit_minor = 5000
+# max_requests_per_minute = 60 expressed as a sliding-window velocity cap.
+rate_limit = 60
+max_calls_per_window = 60
+window_ms = 60000
+escrow_threshold_minor = 500
+require_escrow = false
+label = "wrap-zero-config"
+`
+
+const codingStarterTOML = initStarterTOML + `
+[autonomous]
+preset = "coding"
+baseline = true
+loop_threshold = 15
+loop_window_seconds = 10
+
+[receipts]
+max_local_mb = 250
+retain_days = 14
+`
+
 type initOutput struct {
 	Initialized            bool     `json:"initialized"`
 	Dir                    string   `json:"dir"`
@@ -70,6 +107,7 @@ func runInit(args []string) int {
 	workspace := fs.String("workspace", "", "workspace directory (alias for --dir)")
 	force := fs.Bool("force", false, "overwrite starter files (keys are preserved)")
 	approvalKey := fs.String("approval-key", "", "operator approval private key path (default: RAIL_APPROVAL_KEY or ~/.rail-operator/approval.key)")
+	preset := fs.String("preset", "", "policy preset (coding)")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	if ok, code := parse(fs, args); !ok {
 		return code
@@ -94,24 +132,61 @@ func runInit(args []string) int {
 	if base == "" {
 		base = "."
 	}
+	starter := initStarterTOML
+	switch strings.ToLower(strings.TrimSpace(*preset)) {
+	case "":
+	case "coding":
+		starter = codingStarterTOML
+	default:
+		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": --preset must be coding")
+		return exitUsage
+	}
+	out, code := initWorkspace(base, *force, *approvalKey, starter, *jsonOut)
+	if code != exitOK {
+		return code
+	}
+	if *jsonOut {
+		emitJSON(out)
+		return exitOK
+	}
+	fmt.Printf("initialized Rail workspace in %s\n", sanitizeTerminal(out.Dir))
+	for _, f := range out.Files {
+		fmt.Printf("  created %s\n", sanitizeTerminal(f))
+	}
+	fmt.Printf("  policy_hash %s\n", out.PolicyHash)
+	fmt.Printf("  workload_id %s\n", out.WorkloadID)
+	fmt.Printf("  operator_approval_pubkey %s\n", out.OperatorApprovalPubkey)
+	fmt.Println("next:")
+	for _, n := range out.Next {
+		fmt.Printf("  %s\n", sanitizeTerminal(n))
+	}
+	return exitOK
+}
+
+// initWorkspace creates or completes a Rail workspace without printing
+// success output, so internal callers (rail wrap) can initialize silently.
+func initWorkspace(base string, force bool, approvalKey, starterTOML string, jsonOut bool) (initOutput, int) {
+	if starterTOML == "" {
+		starterTOML = initStarterTOML
+	}
 	if fi, err := os.Stat(base); err == nil && !fi.IsDir() {
 		fmt.Fprintln(os.Stderr, core.ErrInvalidArgument+": target is not a directory")
-		return exitUsage
+		return initOutput{}, exitUsage
 	}
 	if err := os.MkdirAll(base, 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, "IO_ERROR: cannot create workspace directory")
-		return exitUsage
+		return initOutput{}, exitUsage
 	}
 	// Refuse before any write when a target exists and --force is absent.
 	existingTargets := []string{"rail.toml", "rail.workspace.json", "rail.secret", filepath.Join(".rail", "approver.key")}
-	if !*force {
+	if !force {
 		for _, rel := range existingTargets {
 			if _, err := os.Stat(filepath.Join(base, rel)); err == nil {
-				if *jsonOut {
+				if jsonOut {
 					emitJSON(map[string]any{"initialized": false, "error": "FILE_EXISTS: " + sanitizeTerminal(rel)})
 				}
 				fmt.Fprintln(os.Stderr, "FILE_EXISTS: "+sanitizeTerminal(rel)+" already exists (use --force to overwrite)")
-				return exitVerify
+				return initOutput{}, exitVerify
 			}
 		}
 	}
@@ -120,7 +195,7 @@ func runInit(args []string) int {
 	approverPriv, approverPub, kerr := ensureHexKey(approverKeyPath)
 	if kerr != nil {
 		fmt.Fprintln(os.Stderr, kerr.Code+": "+kerr.Detail)
-		return exitUsage
+		return initOutput{}, exitUsage
 	}
 	_ = approverPriv
 	var approverHash [32]byte
@@ -137,13 +212,13 @@ func runInit(args []string) int {
 	_, attestPub, aerr := ensureHexKey(attestKeyPath)
 	if aerr != nil {
 		fmt.Fprintln(os.Stderr, aerr.Code+": "+aerr.Detail)
-		return exitUsage
+		return initOutput{}, exitUsage
 	}
 	measurement := sha256.Sum256(attestPub)
 	mldsaSeed, mserr := ensureSeed32(filepath.Join(base, ".rail", "mldsa.key"))
 	if mserr != nil {
 		fmt.Fprintln(os.Stderr, mserr.Code+": "+mserr.Detail)
-		return exitUsage
+		return initOutput{}, exitUsage
 	}
 	mldsaPub := core.MLDSA65PublicFromSeed(mldsaSeed)
 	// Operator approval keypair (SPEC-042 R2): public key is pinned in
@@ -161,14 +236,14 @@ func runInit(args []string) int {
 		workspaceID, werr = newWorkspaceID()
 		if werr != nil {
 			fmt.Fprintln(os.Stderr, werr.Code+": "+sanitizeTerminal(werr.Detail))
-			return exitUsage
+			return initOutput{}, exitUsage
 		}
 	}
-	approvalKeyPath := resolveOperatorApprovalKeyPath(*approvalKey)
+	approvalKeyPath := resolveOperatorApprovalKeyPath(approvalKey)
 	_, operatorPub, oerr := loadOperatorApprovalKey(approvalKeyPath, true)
 	if oerr != nil {
 		fmt.Fprintln(os.Stderr, oerr.Code+": "+sanitizeTerminal(oerr.Detail))
-		return exitUsage
+		return initOutput{}, exitUsage
 	}
 	operatorPubHex := hex.EncodeToString(operatorPub)
 	cfg := workspaceConfig{
@@ -200,13 +275,13 @@ func runInit(args []string) int {
 	cfgBytes, jerr := json.MarshalIndent(cfg, "", "  ")
 	if jerr != nil {
 		fmt.Fprintln(os.Stderr, "IO_ERROR: workspace config encode failed")
-		return exitUsage
+		return initOutput{}, exitUsage
 	}
 	cfgBytes = append(cfgBytes, '\n')
 	files := []string{}
 	writeIf := func(rel string, data []byte, perm os.FileMode) bool {
 		path := filepath.Join(base, rel)
-		if !*force {
+		if !force {
 			if _, err := os.Stat(path); err == nil {
 				return true
 			}
@@ -218,21 +293,21 @@ func runInit(args []string) int {
 		files = append(files, filepath.ToSlash(rel))
 		return true
 	}
-	if !writeIf("rail.toml", []byte(initStarterTOML), 0o644) {
-		return exitUsage
+	if !writeIf("rail.toml", []byte(starterTOML), 0o644) {
+		return initOutput{}, exitUsage
 	}
 	if !writeIf("rail.workspace.json", cfgBytes, 0o644) {
-		return exitUsage
+		return initOutput{}, exitUsage
 	}
 	secretPath := filepath.Join(base, "rail.secret")
 	if _, err := os.Stat(secretPath); os.IsNotExist(err) {
 		token := make([]byte, 32)
 		if _, rerr := rand.Read(token); rerr != nil {
 			fmt.Fprintln(os.Stderr, "IO_ERROR: random source unavailable")
-			return exitUsage
+			return initOutput{}, exitUsage
 		}
 		if !writeIf("rail.secret", []byte(hex.EncodeToString(token)+"\n"), 0o600) {
-			return exitUsage
+			return initOutput{}, exitUsage
 		}
 		for i := range token {
 			token[i] = 0
@@ -241,24 +316,24 @@ func runInit(args []string) int {
 		files = append(files, "rail.secret")
 	}
 	if !writeIf(filepath.Join(".rail", "approver.pub"), []byte(hex.EncodeToString(approverPub)+"\n"), 0o644) {
-		return exitUsage
+		return initOutput{}, exitUsage
 	}
 	if !writeIf(filepath.Join(".rail", "attest.pub"), []byte(hex.EncodeToString(attestPub)+"\n"), 0o644) {
-		return exitUsage
+		return initOutput{}, exitUsage
 	}
 	if !writeIf(filepath.Join(".rail", "mldsa.pub"), []byte(hex.EncodeToString(mldsaPub)+"\n"), 0o644) {
-		return exitUsage
+		return initOutput{}, exitUsage
 	}
 	if !writeIf(filepath.Join(".rail", ".gitignore"), []byte("*\n"), 0o644) {
-		return exitUsage
+		return initOutput{}, exitUsage
 	}
 	for _, d := range []string{filepath.Join(".rail", "receipts"), filepath.Join(".rail", "pending")} {
 		if err := os.MkdirAll(filepath.Join(base, d), 0o700); err != nil {
 			fmt.Fprintln(os.Stderr, "IO_ERROR: cannot create workspace directory")
-			return exitUsage
+			return initOutput{}, exitUsage
 		}
 	}
-	compiled := policyfile.CompileTOML([]byte(initStarterTOML))
+	compiled := policyfile.CompileTOML([]byte(starterTOML))
 	policyHash := ""
 	if len(compiled.Diagnostics) == 0 {
 		policyHash = hex.EncodeToString(compiled.PolicyHash[:])
@@ -280,22 +355,7 @@ func runInit(args []string) int {
 		Initialized: true, Dir: filepath.ToSlash(base), Files: files, PolicyHash: policyHash,
 		WorkloadID: cfg.WorkloadID, OperatorApprovalPubkey: operatorPubHex, Next: next,
 	}
-	if *jsonOut {
-		emitJSON(out)
-		return exitOK
-	}
-	fmt.Printf("initialized Rail workspace in %s\n", sanitizeTerminal(out.Dir))
-	for _, f := range files {
-		fmt.Printf("  created %s\n", sanitizeTerminal(f))
-	}
-	fmt.Printf("  policy_hash %s\n", policyHash)
-	fmt.Printf("  workload_id %s\n", cfg.WorkloadID)
-	fmt.Printf("  operator_approval_pubkey %s\n", operatorPubHex)
-	fmt.Println("next:")
-	for _, n := range next {
-		fmt.Printf("  %s\n", sanitizeTerminal(n))
-	}
-	return exitOK
+	return out, exitOK
 }
 
 func int64Ptr(v int64) *int64 { return &v }

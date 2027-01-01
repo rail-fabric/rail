@@ -26,7 +26,7 @@ labels, and diagnostics cannot inject ANSI or terminal control sequences.
   `rail_<ver>_windows_<arch>.zip`), requires exactly one matching non-zero
   entry in `SHA256SUMS.txt`, verifies SHA-256, and installs atomically.
 - Windows PowerShell: `powershell -ExecutionPolicy Bypass -File
-  scripts/install.ps1 [-Version 0.3.0] [-InstallDir "$env:USERPROFILE\.local\bin"]`
+  scripts/install.ps1 [-Version 0.4.0] [-InstallDir "$env:USERPROFILE\.local\bin"]`
   enforces TLS 1.2, downloads `rail_<ver>_windows_<arch>.zip` and
   `SHA256SUMS.txt` into a cleaned-up temp directory, verifies SHA-256 strictly
   (missing entry or mismatch exits non-zero; there is no `-SkipChecksum`
@@ -57,7 +57,9 @@ rail exec               [--workspace D] [--config F] [--workload-id HEX32] [--am
                         -- <command...>
 rail policy test        --file F --cases F [--json]
 rail policy diff        --old F --new F --cases F [--json]
-rail approve            [--workspace D] [--escrow-id HEX32] [--approval-key F] [--no-exec] [--json]
+rail approve            [--workspace D] [--escrow-id HEX32] [--approval-key F] [--no-exec]
+                        [--qr] [--web-ui OUT.html] [--response TOKEN | --response-file F]
+                        [--allow-local-webhook] [--notify] [--json]
 rail approve <HEX32>    [--workspace D] [--approval-key F] [--no-exec] [--json]
 rail escrow list|poll <id>|approve <id>|veto <id> --reason TEXT [--workspace D] [--json]
 rail circuit status|reset --lease <id> [--workspace D] [--json]
@@ -73,6 +75,19 @@ rail serve              [--workspace D] [--config F] [--listen ADDR] [--allow-pr
                         [--webhook-url URL] [--webhook-secret-file F]
                         [--webhook-signing-key-file F] [--metrics-addr ADDR] [--json]
 rail proof export       --url URL --sequence N --out F [--json]
+rail wrap               [--workspace D] [--require-i1] [--amount N] [--json] -- CMD [ARGS...]
+rail env import         FILE [--workspace D] [--allow-host HOST] [--delete] [--json]
+rail learn              [--workspace D] [--out PATH] [--force] [--json] -- CMD [ARGS...]
+rail mcp install        [--client claude|cursor|windsurf|cline|all] [--config PATH]
+                        [--workspace D] [--dry-run] [--restore] [--json]
+rail allow              HOST [--method M]... [--workspace D] [--json]
+rail status             [--workspace D] [--json]
+rail top                [--workspace D] [--once] [--json]
+rail replay             [--workspace D] [--seq N | --last N] [--json]
+rail compact            [--workspace D] [--json]
+rail export             --html OUT.html [--workspace D] [--json]
+rail trust install      [--workspace D] [--dry-run] [--json]
+rail doctor             [--workspace D] [--fix] [--json]
 rail verify receipt     --receipt F --entry F (--pub HEX | --pub-file F)
                         [--mldsa-pub HEX | --mldsa-pub-file F] [--alg 8|19|both]
                         [--json] [--pretty]
@@ -114,6 +129,109 @@ always emits the canonical `RAILPOL2` arena (up to 100,000 rules), so
 and multi-rule policies; `policy check` and `policy explain` accept both
 `RAILPOL1` and `RAILPOL2`, and `@rail-fabric/rail-wire` (Node.js) and
 `rail-wire` (Rust) decode and validate the same `RAILPOL2` wire format.
+
+### Zero-config commands (`SPEC-043`)
+
+- **`rail wrap [--workspace D] [--require-i1] [--amount N] [--json] -- CMD [ARGS...]`**
+  Auto-initializes a missing workspace (`rail.toml`, `rail.workspace.json`,
+  `rail.secret`) with conservative circuit-breaker defaults (60 requests/minute
+  via `max_calls_per_window = 60` / `window_ms = 60000`, `escrow_threshold_minor
+  = 500`), compiles `.rail/policy.bin` when missing, starts an ephemeral
+  `rail serve` HTTP/CONNECT proxy on `127.0.0.1:0`, injects `HTTP_PROXY`,
+  `HTTPS_PROXY`, `ALL_PROXY` and lowercase variants into the sanitized child
+  environment, and runs the existing isolated `rail exec` launch path with a
+  COSE_Sign1 receipt. `--json` emits the `rail exec --json` object plus
+  `proxy_url`, `workspace`, and `auto_initialized`. Policy compile diagnostics
+  exit `2`; native `--require-i1` refusal exits `2` (SPEC-042 semantics).
+- **`rail env import FILE [--workspace D] [--allow-host HOST] [--delete] [--json]`**
+  Parses `KEY=VALUE`, optional `export`, `#` comments, and single/double-quoted
+  values. Each secret is written owner-only to `.rail/secrets/<KEY>` and indexed
+  in `rail.workspace.json` `env_secrets` without values; `--allow-host`
+  (repeatable) adds hosts to `hosts`. Secret values are never printed.
+  `--delete` zero-overwrites the source `.env` before removal. JSON:
+  `{"imported_count":N,"keys":[...],"deleted_source":bool}`.
+- **`rail learn [--workspace D] [--out PATH] [--force] [--json] -- CMD [ARGS...]`**
+  Runs `CMD` through a local observation-mode HTTP/CONNECT proxy, records
+  distinct upstream `host:port`, method, and request counts in
+  `.rail/learn.json`, and writes a compilable `rail.toml` (default; or
+  `rail.learned.toml` when `rail.toml` exists unless `--force`). Observed
+  hosts/methods are recorded as comments and narrow `hosts` / `allowed_methods`
+  in an existing `rail.workspace.json`. `--json` keeps stdout a single JSON
+  document (child stdout goes to stderr).
+- **`rail mcp install [--client claude|cursor|windsurf|cline|all] [--config PATH] [--workspace D] [--dry-run] [--restore] [--json]`**
+  Detects Claude Desktop, Cursor, Windsurf, and Cline configs across Linux,
+  macOS, and Windows, or targets `--config PATH`. Rewrites each
+  `mcpServers.<name>` to `command: "rail"`, `args: ["wrap","--workspace",
+  "<abs-workspace>","--","<orig-cmd>",...]`, skipping entries already wrapped by
+  `rail wrap`. Creates `<config>.bak` once before the first rewrite; `--dry-run`
+  plans without touching disk; `--restore` copies `.bak` back byte-for-byte.
+  Malformed JSON exits `1`.
+
+### Zero-backend escrow approvals (`SPEC-044`)
+
+- **Challenge URI/QR:** `rail approve [--workspace D] [--escrow-id ID] --qr`
+  prints `rail://approve?v=1&ws=<32hex>&escrow=<32hex>&hash=<64hex>&exp=<unix>&chal=<32hex>`
+  and a Unicode half-block terminal QR without releasing the escrow. `--json`
+  adds `uri`, `workspace_id`, `escrow_id`, `request_hash`, `expires_at`,
+  `challenge`, `qr`, and inline `svg`. `[approvals] qr = true` also prints the
+  QR/URI on `rail exec` / `rail wrap` escrow holds. The pure-Go stdlib QR
+  encoder supports Byte mode, ECC L/M, versions 1–10.
+- **Offline approver:** `rail approve --web-ui <out.html>` writes a fully
+  self-contained HTML file (no external scripts/URLs) that signs the canonical
+  `RAIL-APPROVE-V1` bytes using WebCrypto Ed25519, WebCrypto ECDSA P-256, or
+  `navigator.credentials.get` WebAuthn, producing
+  `rail-approve-v1.<base64url_payload>.<base64url_sig>`. `rail approve
+  --response <token>` or `--response-file <path>` verifies workspace, escrow,
+  request hash, expiry, and signature against the pinned Ed25519 operator key
+  or registered `webauthn_p256_pubkey` / `approval_p256_pubkey`, then releases
+  the escrow atomically. Tampered hash, expired challenge, and replay exit `2`.
+- **Signed webhooks:** `[approvals.webhook]` in `rail.toml` accepts `url`,
+  `format = "generic"|"slack"|"discord"|"ntfy"`, optional
+  `signing_key_file`, and optional `ca_cert` (PEM CA bundle; workspace
+  `webhook_ca_cert` / `tls_ca_file` are fallbacks). TLS 1.3 certificate
+  verification is always enforced; verification is never disabled. On
+  `ESCROW_REQUIRED` from `exec`, `wrap`, or `serve`,
+  Rail sends a TLS 1.3 HTTPS POST with `X-Rail-Signature-Ed25519` (hex Ed25519
+  over exact body bytes), `X-Rail-Timestamp`, and `X-Rail-Event`, using a
+  public-IP SSRF dial filter. Loopback/private destinations are refused unless
+  `--allow-local-webhook` (or `allow_local_webhook: true`) is set; `http` is
+  only accepted for loopback under that opt-in. Metadata does not change the
+  compiled policy hash.
+- **Desktop notifications:** `--notify` on `exec`/`wrap`/`serve` or
+  `[approvals] desktop_notify = true` dispatches a non-blocking native
+  notification on `ESCROW_REQUIRED`: `osascript` (macOS), `notify-send`
+  (Linux when available and a display is present), or PowerShell
+  `NotifyIcon` balloon (Windows). `CI` and headless environments are silent
+  no-ops.
+
+### Autonomous runtime & portable verifier (`SPEC-045`)
+
+- **`rail init --preset coding` / `rail wrap --preset coding`** adds
+  `[autonomous] preset="coding" baseline=true loop_threshold=15
+  loop_window_seconds=10` and `[receipts] max_local_mb=250 retain_days=14`.
+  Passive baselines live in `.rail/baseline.json`; identical calls beyond 15 in
+  10 s return `429 LOOP_DETECTED` on the proxy; private/metadata hosts are
+  denied; `DELETE`/`PUT`/`PATCH`/over-policy spend escalate to escrow.
+- **`rail allow HOST [--method M]...`** updates `rail.workspace.json` `hosts` /
+  `allowed_methods`, records the baseline, and recompiles `.rail/policy.bin`.
+- **`rail status`** emits a one-line (or JSON) protection summary with I1-Native
+  mechanism, sealed secret count, loop/SSRF blocks, latest Merkle root and
+  sequence. **`rail top --once`** snapshots calls/allow/deny/escrow/spend.
+  **`rail replay`** deterministically decodes `.rail/cli.ops` with SHA-256
+  digests and no upstream calls. **`rail doctor --fix`** repairs missing
+  directories, stale `*.lock` files, and missing/stale `.rail/policy.bin`.
+- **`rail compact`** (and auto-retention after exec/approve) seals a signed
+  `RetentionCheckpoint` under `.rail/receipts/checkpoints/` before pruning
+  expired/oversized raw artifacts while preserving WAL and latest receipt
+  files.
+- **`rail export --html OUT.html`** writes a zero-network single-file audit
+  report embedding receipt/entry bytes, public keys, detached Ed25519
+  signature, SHA-256 digest, and inline WebCrypto verification with a live
+  green/red badge (plus ML-DSA-65 structural and Merkle root checks).
+- **`rail trust install [--dry-run]`** generates `.rail/ca/rail-root-ca.pem`
+  (ECDSA P-256 root CA, `0600` key) and prints/executes OS-native user trust
+  store commands (`security`, `certutil -user -addstore Root`,
+  `update-ca-certificates`).
 
 ### Policy unit tests and diffs
 

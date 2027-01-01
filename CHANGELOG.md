@@ -3,6 +3,49 @@
 
 # Changelog
 
+## [0.4.0] — 2027-01-01 — GATE-0058
+
+`v0.4.0` autonomous runtime, zero-config UX, zero-backend escrow approvals,
+bounded local storage, and portable offline verification (`SPEC-043`–`SPEC-045`).
+No new third-party Go dependencies; frozen `SPEC-000`–`SPEC-044` preserved.
+
+### Added
+
+- **Zero-config UX (`SPEC-043`, Phase 1):** `rail wrap` (auto-init workspace +
+  ephemeral `127.0.0.1:0` proxy + I1-Native isolated exec + COSE_Sign1 receipt),
+  `rail env import` (dotenv subset into owner-only `.rail/secrets`, never prints
+  values, zero-overwrites `--delete`), `rail learn` (observation proxy +
+  compilable locked-down `rail.toml`), and `rail mcp install` (idempotent
+  Claude/Cursor/Windsurf/Cline wrapping with `.bak`/`--restore`).
+- **Zero-backend escrow approvals (`SPEC-044`, Phase 2):** canonical
+  `rail://approve?v=1` challenge URI + pure-Go QR (Byte mode, ECC L/M, v1–10,
+  Unicode half-blocks + SVG); offline single-file WebCrypto/WebAuthn approver
+  (`rail approve --web-ui` / `--response` / `--response-file`) with Ed25519,
+  ECDSA P-256, and WebAuthn assertion tokens; `[approvals.webhook]` signed
+  `X-Rail-Signature-Ed25519` TLS 1.3 + SSRF-filtered webhooks
+  (`generic|slack|discord|ntfy`); cross-OS native desktop notifications.
+- **Autonomous runtime & retention (`SPEC-045`, Phase 3):** `--preset coding`
+  with passive `.rail/baseline.json` baselines, deterministic loop circuit
+  breaker (`LOOP_DETECTED`, >15 identical calls in 10s), adaptive blast-radius
+  classifier; `rail allow`; `[receipts] max_local_mb`/`retain_days` auto
+  checkpoint-before-prune retention and `rail compact`; `rail status`,
+  `rail top --once`, deterministic `rail replay`, `rail doctor --fix`;
+  standalone offline HTML receipt verifier (`rail export --html`) with inline
+  WebCrypto Ed25519 + ML-DSA-65 structural/hash-chain checks; transparent local
+  root CA (`rail trust install [--dry-run]`).
+- **Ecosystem primers:** composite GitHub Action `.github/actions/verify`,
+  `packages/python/rail_sdk/protect.py`, `packages/node/src/protect.ts`,
+  Homebrew/WinGet 0.4.0 manifest templates, and cross-OS CI smoke coverage for
+  all commands plus `rail-bench`.
+
+### Changed
+
+- Version bumped to `0.4.0` across Go, Rust, npm, Python, deploy manifests,
+  installers, and active documentation.
+- Cross-OS DX smoke workflow now builds the real binary and exercises live
+  init/policy/exec/serve/verify/export/wrap/env/learn/mcp/approve/status/top/
+  replay/allow/compact/trust flows plus a `rail-bench` smoke check.
+
 ## [0.3.0] — 2026-12-31 — GATE-0050
 
 `v0.3.0` bounded security upgrade (`SPEC-042`). Single-host, frictionless

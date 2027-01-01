@@ -56,11 +56,41 @@ type RuleInfo struct {
 
 // Result is the deterministic output of a compile.
 type Result struct {
-	Policy      []byte       `json:"-"`
-	PolicyHash  [32]byte     `json:"-"`
-	RuleCount   int          `json:"rule_count"`
-	Rules       []RuleInfo   `json:"-"`
-	Diagnostics []Diagnostic `json:"diagnostics,omitempty"`
+	Policy      []byte           `json:"-"`
+	PolicyHash  [32]byte         `json:"-"`
+	RuleCount   int              `json:"rule_count"`
+	Rules       []RuleInfo       `json:"-"`
+	Diagnostics []Diagnostic     `json:"diagnostics,omitempty"`
+	Approvals   ApprovalsConfig  `json:"approvals,omitempty"`
+	Autonomous  AutonomousConfig `json:"autonomous,omitempty"`
+	Receipts    ReceiptsConfig   `json:"receipts,omitempty"`
+}
+
+// AutonomousConfig is optional [autonomous] metadata (SPEC-045).
+type AutonomousConfig struct {
+	Preset            string `json:"preset,omitempty"`
+	LoopThreshold     int    `json:"loop_threshold,omitempty"`
+	LoopWindowSeconds int    `json:"loop_window_seconds,omitempty"`
+	Baseline          bool   `json:"baseline,omitempty"`
+}
+
+// ReceiptsConfig is optional [receipts] retention metadata (SPEC-045).
+type ReceiptsConfig struct {
+	MaxLocalMB int `json:"max_local_mb,omitempty"`
+	RetainDays int `json:"retain_days,omitempty"`
+}
+
+// ApprovalsConfig is non-policy metadata parsed from the optional
+// [approvals] / [approvals.webhook] tables in rail.toml (SPEC-044). It is
+// intentionally excluded from compiled policy bytes so policy hashes remain
+// stable for identical rules.
+type ApprovalsConfig struct {
+	QR                    bool   `json:"qr,omitempty"`
+	DesktopNotify         bool   `json:"desktop_notify,omitempty"`
+	WebhookURL            string `json:"webhook_url,omitempty"`
+	WebhookFormat         string `json:"webhook_format,omitempty"`
+	WebhookSigningKeyFile string `json:"webhook_signing_key_file,omitempty"`
+	WebhookCACert         string `json:"webhook_ca_cert,omitempty"`
 }
 
 // Op names mapped to SPEC-002 opcode bits.
@@ -161,6 +191,9 @@ type rawPolicy struct {
 	rules           []rawRule
 	line, col       int
 	minLine, minCol int
+	approvals       ApprovalsConfig
+	autonomous      AutonomousConfig
+	receipts        ReceiptsConfig
 }
 
 // CompileTOML compiles a strict-subset TOML policy source.
@@ -429,6 +462,9 @@ func compileRaw(raw rawPolicy) Result {
 		PolicyHash: core.PolicyHash(out),
 		RuleCount:  parsed.RuleCount,
 		Rules:      infos,
+		Approvals:  raw.approvals,
+		Autonomous: raw.autonomous,
+		Receipts:   raw.receipts,
 	}
 }
 
