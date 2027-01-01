@@ -72,6 +72,14 @@ func run(args []string) int {
 		return runRecover(args[1:])
 	case "audit":
 		return runAudit(args[1:])
+	case "wrap":
+		return runWrap(args[1:])
+	case "env":
+		return runEnv(args[1:])
+	case "learn":
+		return runLearn(args[1:])
+	case "mcp":
+		return runMCP(args[1:])
 	case "__sandbox-init", "--__sandbox-init":
 		return runSandboxInit(args[1:])
 	case "__native-isolate-init", "--__native-isolate-init":
@@ -133,7 +141,12 @@ func usage() {
              [--metrics-addr ADDR] [--json]
   rail proof export --url URL --sequence N --out F [--json]
   rail selftest [--substrate unix|vsock|namespace|ebpf] [--require-i1] [--external-isolation]
-                [--force-memory-lock-failure] [--multi-node] [--json]`)
+                [--force-memory-lock-failure] [--multi-node] [--json]
+  rail wrap [--workspace D] [--require-i1] [--amount N] [--json] -- CMD [ARGS...]
+  rail env import FILE [--workspace D] [--allow-host HOST] [--delete] [--json]
+  rail learn [--workspace D] [--out PATH] [--force] [--json] -- CMD [ARGS...]
+  rail mcp install [--client claude|cursor|windsurf|cline|all] [--config PATH] [--workspace D]
+                   [--dry-run] [--restore] [--json]`)
 }
 
 func emitJSON(v any) {

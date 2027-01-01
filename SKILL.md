@@ -53,7 +53,33 @@ rail serve [--workspace D] [--config F] [--listen ADDR] [--allow-private-hosts]
 rail proof export --url URL --sequence N --out F [--json]
 rail selftest [--substrate unix|vsock|namespace|ebpf] [--require-i1] [--external-isolation]
               [--force-memory-lock-failure] [--multi-node] [--json]
+rail wrap [--workspace D] [--require-i1] [--amount N] [--json] -- CMD [ARGS...]
+rail env import FILE [--workspace D] [--allow-host HOST] [--delete] [--json]
+rail learn [--workspace D] [--out PATH] [--force] [--json] -- CMD [ARGS...]
+rail mcp install [--client claude|cursor|windsurf|cline|all] [--config PATH] [--workspace D]
+                 [--dry-run] [--restore] [--json]
 ```
+
+## Zero-config workflows (`SPEC-043`)
+
+- **Wrap anything:** `rail wrap --workspace . -- <cmd>` auto-initializes a
+  missing workspace with 60 req/min circuit-breaker defaults, starts an
+  ephemeral `127.0.0.1:0` proxy, injects `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`
+  into the sanitized child, and runs `rail exec` with a COSE_Sign1 receipt.
+  `--json` adds `proxy_url`, `workspace`, and `auto_initialized`.
+- **Import `.env` safely:** `rail env import .env --delete --json` stores each
+  key owner-only under `.rail/secrets/<KEY>`, binds `--allow-host` values into
+  `rail.workspace.json`, never prints secret values, zero-overwrites and removes
+  the source file, and returns
+  `{"imported_count":N,"keys":[...],"deleted_source":bool}`.
+- **Learn a policy:** `rail learn -- <cmd>` records observed upstream
+  `host:port`/methods in `.rail/learn.json` and writes a compilable locked-down
+  `rail.toml` (or `rail.learned.toml` when `rail.toml` exists unless `--force`).
+  `--json` keeps stdout a single JSON document.
+- **Install into MCP clients:** `rail mcp install --client all` (or `--config
+  PATH`) rewrites `mcpServers.<name>` to `rail wrap --workspace <abs> -- <cmd>`,
+  skips already-wrapped entries, writes `<config>.bak` once, supports
+  `--dry-run`, and `--restore` restores the original JSON byte-for-byte.
 
 ## Install (verified, cross-OS)
 

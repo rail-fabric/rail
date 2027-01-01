@@ -98,7 +98,17 @@ func deriveLaunchIdempotency(wl [16]byte, resourceID uint64, amount int64) [16]b
 	return id
 }
 
+// execRunOptions carries internal, non-CLI extensions used by `rail wrap`.
+type execRunOptions struct {
+	extraEnv  map[string]string
+	extraMeta map[string]any
+}
+
 func runExec(args []string) int {
+	return runExecWithOptions(args, execRunOptions{})
+}
+
+func runExecWithOptions(args []string, opts execRunOptions) int {
 	fs := flag.NewFlagSet("exec", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	cfgPath := fs.String("config", "", "exec config JSON (default rail.workspace.json when present)")
@@ -400,10 +410,15 @@ func runExec(args []string) int {
 			m["receipt"] = artifacts
 			m["verify_command"] = artifacts.VerifyCommand
 		}
+		for k, v := range opts.extraMeta {
+			if _, exists := m[k]; !exists {
+				m[k] = v
+			}
+		}
 		resultMeta = m
 		started = true
 	}
-	code := runChildWorkload(baseDir, cfg, wlHex, childArgs, *external, *requireI1, *namespace, effectiveSandbox, "", childStdout, childStderr, childCap, beforeRun)
+	code := runChildWorkload(baseDir, cfg, wlHex, childArgs, *external, *requireI1, *namespace, effectiveSandbox, "", childStdout, childStderr, childCap, opts.extraEnv, beforeRun)
 	if *jsonOut && started && resultMeta != nil {
 		resultMeta["child_stdout"] = childCap.Stdout()
 		resultMeta["child_stderr"] = childCap.Stderr()
@@ -443,7 +458,7 @@ func writePendingEscrow(baseDir string, cfg *workspaceConfig, p *core.CompiledPo
 	return nil
 }
 
-func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childArgs []string, external, requireI1, namespace, sandbox bool, workingDir string, stdout, stderr io.Writer, capture *childOutputCapture, beforeRun func(sockPath string)) int {
+func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childArgs []string, external, requireI1, namespace, sandbox bool, workingDir string, stdout, stderr io.Writer, capture *childOutputCapture, extraEnv map[string]string, beforeRun func(sockPath string)) int {
 	if herr := validateWorkspaceHygiene(baseDir, cfg); herr != nil {
 		fmt.Fprintln(os.Stderr, herr.Code+": "+sanitizeTerminal(herr.Detail))
 		return exitUsage
@@ -715,6 +730,14 @@ func runChildWorkload(baseDir string, cfg *workspaceConfig, wlHex string, childA
 		}
 	} else if cfg.AttestKeyFile != "" {
 		childExtra["RAIL_ATTEST_KEY_FILE"] = resolvePath(baseDir, cfg.AttestKeyFile)
+	}
+	// Internal callers (rail wrap) may add proxy environment variables. The
+	// reserved RAIL_ namespace can never be overridden from outside.
+	for k, v := range extraEnv {
+		if strings.HasPrefix(strings.ToUpper(k), "RAIL_") {
+			continue
+		}
+		childExtra[k] = v
 	}
 	childEnv, envErr := buildChildEnv(os.Environ(), childExtra)
 	if envErr != nil {

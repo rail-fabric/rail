@@ -201,6 +201,22 @@ prints `RAIL RECEIPT VERIFIED` and exits `0` (tampered input exits `2`). The
 success; `1` usage/I/O/config; `2` verification, policy, denial, escrow, or
 refusal negative; `3` unsupported substrate or refused I1/I4 gate.
 
+### Zero-config commands (`v0.4.0` Phase 1, `SPEC-043`)
+
+```bash
+rail wrap -- echo "hello"                 # auto-init workspace + proxy + isolated exec + receipt
+rail env import .env --delete --json      # import secrets into .rail/secrets, never print values
+rail learn -- curl https://api.example.com # observe traffic, write locked-down rail.toml
+rail mcp install --client all --json      # wrap MCP client servers through rail wrap (backup + --restore)
+```
+
+`rail wrap` bootstraps a missing workspace with conservative 60 req/min
+circuit-breaker defaults, injects `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` into
+the sanitized child pointing at an ephemeral `127.0.0.1:0` `rail serve` proxy,
+and runs the existing isolated `rail exec` path with a verifiable COSE_Sign1
+receipt. `rail mcp install` is idempotent, writes `<config>.bak` once, and
+`--restore` reproduces the original bytes.
+
 ## Benchmarks (measured)
 
 Environment: Windows 11 x86-64, 12 logical CPUs (12th Gen Intel Core i5-12450H),

@@ -73,6 +73,11 @@ rail serve              [--workspace D] [--config F] [--listen ADDR] [--allow-pr
                         [--webhook-url URL] [--webhook-secret-file F]
                         [--webhook-signing-key-file F] [--metrics-addr ADDR] [--json]
 rail proof export       --url URL --sequence N --out F [--json]
+rail wrap               [--workspace D] [--require-i1] [--amount N] [--json] -- CMD [ARGS...]
+rail env import         FILE [--workspace D] [--allow-host HOST] [--delete] [--json]
+rail learn              [--workspace D] [--out PATH] [--force] [--json] -- CMD [ARGS...]
+rail mcp install        [--client claude|cursor|windsurf|cline|all] [--config PATH]
+                        [--workspace D] [--dry-run] [--restore] [--json]
 rail verify receipt     --receipt F --entry F (--pub HEX | --pub-file F)
                         [--mldsa-pub HEX | --mldsa-pub-file F] [--alg 8|19|both]
                         [--json] [--pretty]
@@ -114,6 +119,43 @@ always emits the canonical `RAILPOL2` arena (up to 100,000 rules), so
 and multi-rule policies; `policy check` and `policy explain` accept both
 `RAILPOL1` and `RAILPOL2`, and `@rail-fabric/rail-wire` (Node.js) and
 `rail-wire` (Rust) decode and validate the same `RAILPOL2` wire format.
+
+### Zero-config commands (`SPEC-043`)
+
+- **`rail wrap [--workspace D] [--require-i1] [--amount N] [--json] -- CMD [ARGS...]`**
+  Auto-initializes a missing workspace (`rail.toml`, `rail.workspace.json`,
+  `rail.secret`) with conservative circuit-breaker defaults (60 requests/minute
+  via `max_calls_per_window = 60` / `window_ms = 60000`, `escrow_threshold_minor
+  = 500`), compiles `.rail/policy.bin` when missing, starts an ephemeral
+  `rail serve` HTTP/CONNECT proxy on `127.0.0.1:0`, injects `HTTP_PROXY`,
+  `HTTPS_PROXY`, `ALL_PROXY` and lowercase variants into the sanitized child
+  environment, and runs the existing isolated `rail exec` launch path with a
+  COSE_Sign1 receipt. `--json` emits the `rail exec --json` object plus
+  `proxy_url`, `workspace`, and `auto_initialized`. Policy compile diagnostics
+  exit `2`; native `--require-i1` refusal exits `2` (SPEC-042 semantics).
+- **`rail env import FILE [--workspace D] [--allow-host HOST] [--delete] [--json]`**
+  Parses `KEY=VALUE`, optional `export`, `#` comments, and single/double-quoted
+  values. Each secret is written owner-only to `.rail/secrets/<KEY>` and indexed
+  in `rail.workspace.json` `env_secrets` without values; `--allow-host`
+  (repeatable) adds hosts to `hosts`. Secret values are never printed.
+  `--delete` zero-overwrites the source `.env` before removal. JSON:
+  `{"imported_count":N,"keys":[...],"deleted_source":bool}`.
+- **`rail learn [--workspace D] [--out PATH] [--force] [--json] -- CMD [ARGS...]`**
+  Runs `CMD` through a local observation-mode HTTP/CONNECT proxy, records
+  distinct upstream `host:port`, method, and request counts in
+  `.rail/learn.json`, and writes a compilable `rail.toml` (default; or
+  `rail.learned.toml` when `rail.toml` exists unless `--force`). Observed
+  hosts/methods are recorded as comments and narrow `hosts` / `allowed_methods`
+  in an existing `rail.workspace.json`. `--json` keeps stdout a single JSON
+  document (child stdout goes to stderr).
+- **`rail mcp install [--client claude|cursor|windsurf|cline|all] [--config PATH] [--workspace D] [--dry-run] [--restore] [--json]`**
+  Detects Claude Desktop, Cursor, Windsurf, and Cline configs across Linux,
+  macOS, and Windows, or targets `--config PATH`. Rewrites each
+  `mcpServers.<name>` to `command: "rail"`, `args: ["wrap","--workspace",
+  "<abs-workspace>","--","<orig-cmd>",...]`, skipping entries already wrapped by
+  `rail wrap`. Creates `<config>.bak` once before the first rewrite; `--dry-run`
+  plans without touching disk; `--restore` copies `.bak` back byte-for-byte.
+  Malformed JSON exits `1`.
 
 ### Policy unit tests and diffs
 

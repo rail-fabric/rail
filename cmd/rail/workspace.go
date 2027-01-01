@@ -68,6 +68,16 @@ type workspaceConfig struct {
 	WebhookSigningKeyFile      string            `json:"webhook_signing_key_file,omitempty"`
 	ScrubResponseSecrets       bool              `json:"scrub_response_secrets,omitempty"`
 	CanaryTokens               []string          `json:"canary_tokens,omitempty"`
+	EnvSecrets                 []envSecretRef    `json:"env_secrets,omitempty"`
+}
+
+// envSecretRef is the value-free workspace secret store index entry written by
+// `rail env import` (SPEC-043). Raw values live only in the referenced
+// owner-only file under .rail/secrets/.
+type envSecretRef struct {
+	Name  string   `json:"name"`
+	File  string   `json:"file"`
+	Hosts []string `json:"hosts,omitempty"`
 }
 
 // serveToolConfig binds one MCP tool name to a policy resource and a pinned

@@ -387,7 +387,7 @@ func runApprove(args []string) int {
 			// Keep stdout as a single JSON document; child diagnostics go to stderr.
 			stdout = os.Stderr
 		}
-		childExit = runChildWorkload(baseDir, cfg, hex.EncodeToString(view.WorkloadID[:]), pmeta.Command, false, false, pmeta.Namespace, pmeta.Sandbox, pmeta.WorkingDir, stdout, os.Stderr, nil, nil)
+		childExit = runChildWorkload(baseDir, cfg, hex.EncodeToString(view.WorkloadID[:]), pmeta.Command, false, false, pmeta.Namespace, pmeta.Sandbox, pmeta.WorkingDir, stdout, os.Stderr, nil, nil, nil)
 	}
 	if *jsonOut {
 		emitJSON(map[string]any{
